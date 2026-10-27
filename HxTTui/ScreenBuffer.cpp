@@ -1,0 +1,164 @@
+#include "ScreenBuffer.h"
+#include "Utf8.h"
+
+#include <algorithm>
+
+Rect Rect::inset(int n) const
+{
+    return { x + n, y + n, std::max(0, width - 2 * n), std::max(0, height - 2 * n) };
+}
+
+Rect Rect::intersect(const Rect& other) const
+{
+    int left = std::max(x, other.x);
+    int top = std::max(y, other.y);
+    int right = std::min(x + width, other.x + other.width);
+    int bottom = std::min(y + height, other.y + other.height);
+    return { left, top, std::max(0, right - left), std::max(0, bottom - top) };
+}
+
+void ScreenBuffer::resize(int width, int height)
+{
+    w = std::max(0, width);
+    h = std::max(0, height);
+    cells.assign(static_cast<size_t>(w) * h, Cell{});
+}
+
+void ScreenBuffer::clear()
+{
+    std::fill(cells.begin(), cells.end(), Cell{});
+}
+
+void ScreenBuffer::set(int x, int y, char32_t ch, const Style& style)
+{
+    if (x < 0 || y < 0 || x >= w || y >= h)
+        return;
+    cells[static_cast<size_t>(y) * w + x] = { ch, style };
+}
+
+std::u32string ScreenBuffer::row(int y) const
+{
+    std::u32string s;
+    if (y < 0 || y >= h)
+        return s;
+    for (int x = 0; x < w; ++x)
+        s += at(x, y).ch;
+    return s;
+}
+
+Painter::Painter(ScreenBuffer& buffer, Rect clip)
+    : buffer(buffer), area(clip.intersect({ 0, 0, buffer.width(), buffer.height() }))
+{
+}
+
+void Painter::put(int x, int y, char32_t ch, const Style& style)
+{
+    if (area.contains(x, y))
+        buffer.set(x, y, ch, style);
+}
+
+int Painter::text(int x, int y, std::u32string_view s, const Style& style)
+{
+    for (size_t i = 0; i < s.size(); ++i)
+        put(x + static_cast<int>(i), y, s[i], style);
+    return static_cast<int>(s.size());
+}
+
+void Painter::fill(const Rect& r, char32_t ch, const Style& style)
+{
+    Rect target = area.intersect(r);
+    for (int y = target.y; y < target.y + target.height; ++y)
+        for (int x = target.x; x < target.x + target.width; ++x)
+            buffer.set(x, y, ch, style);
+}
+
+void Painter::box(const Rect& r, const Style& style)
+{
+    if (r.width < 2 || r.height < 2)
+        return;
+
+    int right = r.x + r.width - 1;
+    int bottom = r.y + r.height - 1;
+    for (int x = r.x + 1; x < right; ++x) {
+        put(x, r.y, U'\u2500', style);
+        put(x, bottom, U'\u2500', style);
+    }
+    for (int y = r.y + 1; y < bottom; ++y) {
+        put(r.x, y, U'\u2502', style);
+        put(right, y, U'\u2502', style);
+    }
+    put(r.x, r.y, U'\u256D', style);
+    put(right, r.y, U'\u256E', style);
+    put(r.x, bottom, U'\u2570', style);
+    put(right, bottom, U'\u256F', style);
+}
+
+namespace {
+    void appendColor(std::string& out, int base, Color color)
+    {
+        out += ';';
+        out += std::to_string(base);
+        out += ";2;";
+        out += std::to_string((color >> 16) & 0xFF);
+        out += ';';
+        out += std::to_string((color >> 8) & 0xFF);
+        out += ';';
+        out += std::to_string(color & 0xFF);
+    }
+
+    void appendStyle(std::string& out, const Style& style)
+    {
+        // Always reset first: shorter code, and no attribute leaks from the previous cell.
+        out += "\x1b[0";
+        if (style.attrs & Attr::Bold)
+            out += ";1";
+        if (style.attrs & Attr::Underline)
+            out += ";4";
+        if (style.attrs & Attr::Reverse)
+            out += ";7";
+        if (style.fg != DefaultColor)
+            appendColor(out, 38, style.fg);
+        if (style.bg != DefaultColor)
+            appendColor(out, 48, style.bg);
+        out += 'm';
+    }
+}
+
+std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
+{
+    std::string out;
+    bool full = front.width() != back.width() || front.height() != back.height();
+    if (full)
+        out += "\x1b[0m\x1b[2J";
+
+    int cursorX = -1;
+    int cursorY = -1;
+    bool styleKnown = false;
+    Style current;
+
+    for (int y = 0; y < back.height(); ++y) {
+        for (int x = 0; x < back.width(); ++x) {
+            const Cell& cell = back.at(x, y);
+            if (!full && front.at(x, y) == cell)
+                continue;
+
+            if (x != cursorX || y != cursorY) {
+                out += "\x1b[" + std::to_string(y + 1) + ";" + std::to_string(x + 1) + "H";
+                cursorX = x;
+                cursorY = y;
+            }
+            if (!styleKnown || !(cell.style == current)) {
+                appendStyle(out, cell.style);
+                current = cell.style;
+                styleKnown = true;
+            }
+
+            Utf8::append(out, cell.ch);
+            ++cursorX;
+        }
+    }
+
+    if (styleKnown)
+        out += "\x1b[0m";
+    return out;
+}

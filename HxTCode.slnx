@@ -5,4 +5,5 @@
   </Configurations>
   <Project Path="HxTTui/HxTTui.vcxproj" Id="dd5aae8f-2a41-41db-bbd9-e613bde4d53c" />
   <Project Path="HxTTui_TestConsole/HxTTui_TestConsole.vcxproj" Id="9d85815d-09fc-414d-84b7-1680a2186b22" />
+  <Project Path="HxTTui_Tests/HxTTui_Tests.vcxproj" Id="8fe287ef-086e-4b3e-9e30-36267d1f29f1" />
 </Solution>

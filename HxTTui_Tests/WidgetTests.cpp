@@ -1,0 +1,275 @@
+#include "TestHelpers.h"
+#include "Widgets.h"
+
+#include <vector>
+
+using namespace Microsoft::VisualStudio::CppUnitTestFramework;
+
+namespace {
+    std::vector<std::u32string> wrap(const char32_t* text, int width)
+    {
+        return wrapText(text, width);
+    }
+}
+
+TEST_CLASS(LayoutTests)
+{
+public:
+    TEST_METHOD(ColumnGivesFixedSizeThenFlexRest)
+    {
+        Panel root(1);
+        Panel* body = root.add(std::make_unique<Panel>(2));
+        Panel* input = root.add(std::make_unique<Panel>(3));
+        input->fixedSize = 3;
+
+        root.layout({ 0, 0, 40, 20 });
+
+        Assert::IsTrue(Rect{ 0, 0, 40, 17 } == body->rect());
+        Assert::IsTrue(Rect{ 0, 17, 40, 3 } == input->rect());
+    }
+
+    TEST_METHOD(RowSplitsByFlexWeightAndLastTakesRemainder)
+    {
+        Panel root(1);
+        root.direction = Direction::Row;
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        Panel* b = root.add(std::make_unique<Panel>(3));
+        b->flex = 2;
+
+        root.layout({ 0, 0, 10, 5 });
+
+        Assert::AreEqual(3, a->rect().width);
+        Assert::AreEqual(7, b->rect().width);
+        Assert::AreEqual(3, b->rect().x);
+    }
+
+    TEST_METHOD(BorderInsetsChildren)
+    {
+        Panel root(1);
+        root.border = true;
+        Panel* child = root.add(std::make_unique<Panel>(2));
+
+        root.layout({ 0, 0, 10, 6 });
+
+        Assert::IsTrue(Rect{ 1, 1, 8, 4 } == child->rect());
+    }
+
+    TEST_METHOD(HiddenChildTakesNoSpace)
+    {
+        Panel root(1);
+        Panel* hidden = root.add(std::make_unique<Panel>(2));
+        Panel* shown = root.add(std::make_unique<Panel>(3));
+        hidden->visible = false;
+
+        root.layout({ 0, 0, 10, 10 });
+
+        Assert::AreEqual(10, shown->rect().height);
+        Assert::IsTrue(hidden->rect().empty());
+    }
+
+    TEST_METHOD(ZeroFlexTrailingChildGetsNothing)
+    {
+        Panel root(1);
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        Panel* b = root.add(std::make_unique<Panel>(3));
+        b->flex = 0;
+
+        root.layout({ 0, 0, 10, 10 });
+
+        Assert::AreEqual(10, a->rect().height);
+        Assert::AreEqual(0, b->rect().height);
+    }
+
+    TEST_METHOD(FixedSizesClampWhenSpaceRunsOut)
+    {
+        Panel root(1);
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        Panel* b = root.add(std::make_unique<Panel>(3));
+        a->fixedSize = 4;
+        b->fixedSize = 4;
+
+        root.layout({ 0, 0, 10, 6 });
+
+        Assert::AreEqual(4, a->rect().height);
+        Assert::AreEqual(2, b->rect().height);
+    }
+};
+
+TEST_CLASS(WrapTextTests)
+{
+public:
+    TEST_METHOD(BreaksAtSpaces)
+    {
+        auto lines = wrap(U"hello big world", 9);
+
+        Assert::AreEqual<size_t>(2, lines.size());
+        Assert::AreEqual(std::u32string(U"hello big"), lines[0]);
+        Assert::AreEqual(std::u32string(U"world"), lines[1]);
+    }
+
+    TEST_METHOD(SplitsWordsLongerThanALine)
+    {
+        auto lines = wrap(U"abcdefgh", 3);
+
+        Assert::AreEqual<size_t>(3, lines.size());
+        Assert::AreEqual(std::u32string(U"abc"), lines[0]);
+        Assert::AreEqual(std::u32string(U"gh"), lines[2]);
+    }
+
+    TEST_METHOD(KeepsEmptyLinesAndDropsCarriageReturns)
+    {
+        auto lines = wrap(U"a\r\n\nb", 10);
+
+        Assert::AreEqual<size_t>(3, lines.size());
+        Assert::AreEqual(std::u32string(U"a"), lines[0]);
+        Assert::AreEqual(std::u32string(), lines[1]);
+        Assert::AreEqual(std::u32string(U"b"), lines[2]);
+    }
+
+    TEST_METHOD(ZeroWidthGivesNoLines)
+    {
+        Assert::AreEqual<size_t>(0, wrap(U"abc", 0).size());
+    }
+};
+
+TEST_CLASS(TextBoxTests)
+{
+public:
+    TEST_METHOD(TypesAndEditsAtCaret)
+    {
+        TextBox box(2);
+        UiEvents out;
+        for (int ch : { 'a', 'c' })
+            box.onKey(keyEvent(ch), out);
+        box.onKey(keyEvent(Key::Left), out);
+        box.onKey(keyEvent('b'), out);
+
+        Assert::AreEqual(std::string("abc"), box.text());
+        Assert::AreEqual(2, box.cursorPos());
+
+        box.onKey(keyEvent('\b'), out);
+        box.onKey(keyEvent(Key::Home), out);
+        box.onKey(keyEvent(Key::Delete), out);
+
+        Assert::AreEqual(std::string("c"), box.text());
+        Assert::AreEqual<size_t>(0, out.size());
+    }
+
+    TEST_METHOD(EnterSubmitsAndClears)
+    {
+        TextBox box(7);
+        box.setText("hi \xC3\xA8");
+        UiEvents out;
+
+        Assert::IsTrue(box.onKey(keyEvent('\r'), out));
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Submit);
+        Assert::AreEqual(7L, out[0].source);
+        Assert::AreEqual(std::string("hi \xC3\xA8"), out[0].text);
+        Assert::AreEqual(std::string(), box.text());
+    }
+
+    TEST_METHOD(EnterOnEmptyBoxSubmitsNothing)
+    {
+        TextBox box(2);
+        UiEvents out;
+        box.onKey(keyEvent('\r'), out);
+
+        Assert::AreEqual<size_t>(0, out.size());
+    }
+
+    TEST_METHOD(LeavesShortcutsAndControlCharsToTheApp)
+    {
+        TextBox box(2);
+        UiEvents out;
+
+        Assert::IsFalse(box.onKey(keyEvent('c', Modifier::Ctrl), out));
+        Assert::IsFalse(box.onKey(keyEvent(0x03), out));
+        Assert::IsFalse(box.onKey(keyEvent(Key::F5), out));
+        Assert::AreEqual(std::string(), box.text());
+    }
+
+    TEST_METHOD(ShiftedCharsAreTyped)
+    {
+        TextBox box(2);
+        UiEvents out;
+
+        Assert::IsTrue(box.onKey(keyEvent('A', Modifier::Shift), out));
+        Assert::AreEqual(std::string("A"), box.text());
+    }
+
+    TEST_METHOD(ScrollsToKeepCaretVisible)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 5, 1 });
+        box.setText("abcdefgh");
+
+        int x = 0, y = 0;
+        Assert::IsTrue(box.cursor(x, y));
+        Assert::AreEqual(4, x);
+
+        ScreenBuffer buffer;
+        buffer.resize(5, 1);
+        Painter painter(buffer, { 0, 0, 5, 1 });
+        box.draw(painter, true);
+        Assert::AreEqual(std::u32string(U"efgh"), trimRight(buffer.row(0)));
+    }
+};
+
+TEST_CLASS(TextViewTests)
+{
+public:
+    TEST_METHOD(FollowsTailWhileTextIsAppended)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 10, 2 });
+        view.setText("1\n2\n3");
+        view.append("\n4");
+
+        Assert::AreEqual(2, view.scrollTop());
+    }
+
+    TEST_METHOD(ScrollingUpStopsFollowingUntilBackAtBottom)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 10, 2 });
+        view.setText("1\n2\n3\n4");
+        UiEvents out;
+
+        view.onKey(keyEvent(Key::Up), out);
+        view.append("\n5");
+        Assert::AreEqual(1, view.scrollTop());
+
+        view.onKey(keyEvent(Key::End), out);
+        view.append("\n6");
+        Assert::AreEqual(4, view.scrollTop());
+    }
+
+    TEST_METHOD(WheelScrolls)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 10, 2 });
+        view.setText("1\n2\n3\n4\n5\n6\n7\n8");
+        UiEvents out;
+
+        Assert::IsTrue(view.onMouse(mouseEvent(MouseButton::WheelUp, 0, 0), out));
+        Assert::AreEqual(3, view.scrollTop());
+    }
+
+    TEST_METHOD(DrawsVisibleLinesInsideBorder)
+    {
+        TextView view(2);
+        view.border = true;
+        view.layout({ 0, 0, 6, 4 });
+        view.setText("aa\nbb\ncc");
+
+        ScreenBuffer buffer;
+        buffer.resize(6, 4);
+        Painter painter(buffer, { 0, 0, 6, 4 });
+        view.draw(painter, false);
+
+        Assert::AreEqual<uint32_t>('b', buffer.at(1, 1).ch);
+        Assert::AreEqual<uint32_t>('c', buffer.at(1, 2).ch);
+    }
+};

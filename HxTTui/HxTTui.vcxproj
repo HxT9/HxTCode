@@ -163,6 +163,10 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="Widgets.h" />
+    <ClInclude Include="Utf8.h" />
+    <ClInclude Include="Ui.h" />
+    <ClInclude Include="ScreenBuffer.h" />
     <ClInclude Include="HxTTui.h" />
     <ClInclude Include="Terminal.h" />
     <ClInclude Include="TerminalFactory.h" />
@@ -170,6 +174,9 @@
     <ClInclude Include="TerminalWindows.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Widgets.cpp" />
+    <ClCompile Include="Ui.cpp" />
+    <ClCompile Include="ScreenBuffer.cpp" />
     <ClCompile Include="HxTTui.cpp" />
     <ClCompile Include="TerminalFactory.cpp" />
     <ClCompile Include="TerminalWindows.cpp" />
