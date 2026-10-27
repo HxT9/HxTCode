@@ -1,0 +1,57 @@
+#pragma once
+#include "Terminal.h"
+
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+
+#include <atomic>
+#include <deque>
+
+class TerminalWindows : public Terminal {
+public:
+    ~TerminalWindows() override;
+
+    bool initialize() override;
+    void shutdown() override;
+
+    TerminalSize getSize() override;
+
+    // Blocks until an event is available. Returns false only on a console error.
+    bool readEvent(TerminalEvent& event) override;
+
+    // Expects UTF-8, may contain VT escape sequences.
+    void writeOutput(const std::string& text) override;
+
+private:
+    static BOOL WINAPI ctrlHandler(DWORD ctrlType);
+
+    void translate(const INPUT_RECORD& record);
+    void translateKey(const KEY_EVENT_RECORD& key);
+    void translateMouse(const MOUSE_EVENT_RECORD& mouse);
+    void checkResize();
+
+    HANDLE in = INVALID_HANDLE_VALUE;
+    HANDLE out = INVALID_HANDLE_VALUE;
+    DWORD originalInMode = 0;
+    DWORD originalOutMode = 0;
+    UINT originalInCodePage = 0;
+    UINT originalOutCodePage = 0;
+    bool initialized = false;
+
+    TerminalSize lastSize{ 0, 0 };
+    wchar_t pendingHighSurrogate = 0;
+    std::deque<TerminalEvent> pending;
+
+    // Ctrl handler runs on its own thread and may outlive the instance, so its state is static.
+    inline static std::atomic<bool> closeRequested{ false };
+    inline static HANDLE shutdownDone = nullptr;
+};
+
+#endif

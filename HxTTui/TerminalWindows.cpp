@@ -1,0 +1,310 @@
+#include "TerminalWindows.h"
+
+#ifdef _WIN32
+
+#include <algorithm>
+
+namespace {
+    int translateModifiers(DWORD state)
+    {
+        int mods = Modifier::None;
+        if (state & SHIFT_PRESSED)
+            mods |= Modifier::Shift;
+        if (state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED))
+            mods |= Modifier::Alt;
+        if (state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED))
+            mods |= Modifier::Ctrl;
+        return mods;
+    }
+
+    int translateVirtualKey(WORD vk)
+    {
+        switch (vk) {
+        case VK_UP:     return Key::Up;
+        case VK_DOWN:   return Key::Down;
+        case VK_LEFT:   return Key::Left;
+        case VK_RIGHT:  return Key::Right;
+        case VK_HOME:   return Key::Home;
+        case VK_END:    return Key::End;
+        case VK_PRIOR:  return Key::PageUp;
+        case VK_NEXT:   return Key::PageDown;
+        case VK_INSERT: return Key::Insert;
+        case VK_DELETE: return Key::Delete;
+        }
+        if (vk >= VK_F1 && vk <= VK_F12)
+            return Key::F1 + (vk - VK_F1);
+        return 0;
+    }
+}
+
+TerminalWindows::~TerminalWindows()
+{
+    shutdown();
+}
+
+bool TerminalWindows::initialize()
+{
+    if (initialized)
+        return true;
+
+    in = GetStdHandle(STD_INPUT_HANDLE);
+    out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (in == INVALID_HANDLE_VALUE || in == nullptr || out == INVALID_HANDLE_VALUE || out == nullptr)
+        return false;
+
+    // Fails when stdin/stdout are redirected: we need a real console.
+    if (!GetConsoleMode(in, &originalInMode) || !GetConsoleMode(out, &originalOutMode))
+        return false;
+
+    originalInCodePage = GetConsoleCP();
+    originalOutCodePage = GetConsoleOutputCP();
+
+    DWORD outMode = originalOutMode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN;
+    if (!SetConsoleMode(out, outMode))
+        return false;
+
+    // Raw input: no line buffering, no echo, Ctrl+C delivered as a key, quick edit off so the mouse reaches us.
+    DWORD inMode = ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS;
+    if (!SetConsoleMode(in, inMode)) {
+        SetConsoleMode(out, originalOutMode);
+        return false;
+    }
+
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
+
+    if (!shutdownDone)
+        shutdownDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    ResetEvent(shutdownDone);
+    closeRequested = false;
+    SetConsoleCtrlHandler(ctrlHandler, TRUE);
+
+    FlushConsoleInputBuffer(in);
+    pending.clear();
+    pendingHighSurrogate = 0;
+    initialized = true;
+
+    // Alternate screen buffer, so the user's scrollback is untouched on exit.
+    writeOutput("\x1b[?1049h\x1b[2J\x1b[H");
+    lastSize = getSize();
+    return true;
+}
+
+void TerminalWindows::shutdown()
+{
+    if (!initialized)
+        return;
+
+    writeOutput("\x1b[0m\x1b[?25h\x1b[?1049l");
+
+    SetConsoleMode(in, originalInMode);
+    SetConsoleMode(out, originalOutMode);
+    SetConsoleCP(originalInCodePage);
+    SetConsoleOutputCP(originalOutCodePage);
+
+    initialized = false;
+
+    // Release a pending close handler before unregistering it.
+    SetEvent(shutdownDone);
+    SetConsoleCtrlHandler(ctrlHandler, FALSE);
+}
+
+TerminalSize TerminalWindows::getSize()
+{
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(out, &info))
+        return { 0, 0 };
+
+    return {
+        info.srWindow.Right - info.srWindow.Left + 1,
+        info.srWindow.Bottom - info.srWindow.Top + 1
+    };
+}
+
+bool TerminalWindows::readEvent(TerminalEvent& event)
+{
+    if (!initialized)
+        return false;
+
+    while (pending.empty()) {
+        if (closeRequested) {
+            event = { TerminalEventType::Quit };
+            return true;
+        }
+
+        // Some hosts resize the window without sending a buffer size event, so poll too.
+        checkResize();
+        if (!pending.empty())
+            break;
+
+        DWORD wait = WaitForSingleObject(in, 100);
+        if (wait == WAIT_TIMEOUT)
+            continue;
+        if (wait != WAIT_OBJECT_0)
+            return false;
+
+        INPUT_RECORD records[64];
+        DWORD count = 0;
+        if (!ReadConsoleInputW(in, records, static_cast<DWORD>(std::size(records)), &count))
+            return false;
+
+        for (DWORD i = 0; i < count; ++i)
+            translate(records[i]);
+    }
+
+    event = pending.front();
+    pending.pop_front();
+    return true;
+}
+
+void TerminalWindows::writeOutput(const std::string& text)
+{
+    if (out == INVALID_HANDLE_VALUE || out == nullptr)
+        return;
+
+    // WriteFile reports bytes written; WriteConsoleA under CP_UTF8 can report characters instead.
+    const char* data = text.data();
+    size_t left = text.size();
+    while (left > 0) {
+        DWORD chunk = static_cast<DWORD>(std::min<size_t>(left, 1 << 20));
+        DWORD written = 0;
+        if (!WriteFile(out, data, chunk, &written, nullptr) || written == 0)
+            return;
+        data += written;
+        left -= written;
+    }
+}
+
+BOOL WINAPI TerminalWindows::ctrlHandler(DWORD ctrlType)
+{
+    switch (ctrlType) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+        closeRequested = true;
+        return TRUE;
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        closeRequested = true;
+        // The process is killed as soon as this returns: give the app time to restore the console.
+        WaitForSingleObject(shutdownDone, 4000);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+void TerminalWindows::translate(const INPUT_RECORD& record)
+{
+    switch (record.EventType) {
+    case KEY_EVENT:
+        translateKey(record.Event.KeyEvent);
+        break;
+    case MOUSE_EVENT:
+        translateMouse(record.Event.MouseEvent);
+        break;
+    case WINDOW_BUFFER_SIZE_EVENT:
+        checkResize();
+        break;
+    }
+}
+
+void TerminalWindows::translateKey(const KEY_EVENT_RECORD& key)
+{
+    wchar_t ch = key.uChar.UnicodeChar;
+
+    // Alt+Numpad composition delivers the character on the Alt key-up.
+    bool altComposed = !key.bKeyDown && key.wVirtualKeyCode == VK_MENU && ch != 0;
+    if (!key.bKeyDown && !altComposed)
+        return;
+
+    int mods = translateModifiers(key.dwControlKeyState);
+    int code = translateVirtualKey(key.wVirtualKeyCode);
+
+    if (code == 0) {
+        if (ch == 0)
+            return; // modifier-only press, dead key, etc.
+
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+            pendingHighSurrogate = ch;
+            return;
+        }
+        if (ch >= 0xDC00 && ch <= 0xDFFF) {
+            if (!pendingHighSurrogate)
+                return;
+            code = 0x10000 + ((pendingHighSurrogate - 0xD800) << 10) + (ch - 0xDC00);
+        }
+        else {
+            code = ch;
+        }
+        pendingHighSurrogate = 0;
+
+        // AltGr is reported as Ctrl+RightAlt: drop both when it produced a printable char (e.g. '@' on IT layouts).
+        bool altGr = (key.dwControlKeyState & RIGHT_ALT_PRESSED) && (key.dwControlKeyState & LEFT_CTRL_PRESSED);
+        if (altGr && code >= 0x20)
+            mods &= ~(Modifier::Ctrl | Modifier::Alt);
+        if (altComposed)
+            mods &= ~Modifier::Alt;
+    }
+
+    TerminalEvent event{ TerminalEventType::Key };
+    event.key = code;
+    event.modifiers = mods;
+
+    WORD repeat = std::max<WORD>(key.wRepeatCount, 1);
+    for (WORD i = 0; i < repeat; ++i)
+        pending.push_back(event);
+}
+
+void TerminalWindows::translateMouse(const MOUSE_EVENT_RECORD& mouse)
+{
+    if (mouse.dwEventFlags & MOUSE_HWHEELED)
+        return;
+
+    TerminalEvent event{ TerminalEventType::Mouse };
+    event.modifiers = translateModifiers(mouse.dwControlKeyState);
+
+    if (mouse.dwEventFlags & MOUSE_WHEELED) {
+        short delta = static_cast<short>(HIWORD(mouse.dwButtonState));
+        event.key = delta > 0 ? MouseButton::WheelUp : MouseButton::WheelDown;
+    }
+    else {
+        if (mouse.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)
+            event.key |= MouseButton::Left;
+        if (mouse.dwButtonState & RIGHTMOST_BUTTON_PRESSED)
+            event.key |= MouseButton::Right;
+        if (mouse.dwButtonState & FROM_LEFT_2ND_BUTTON_PRESSED)
+            event.key |= MouseButton::Middle;
+
+        // Hover without buttons is noise for now.
+        if ((mouse.dwEventFlags & MOUSE_MOVED) && event.key == MouseButton::None)
+            return;
+    }
+
+    // Mouse coordinates are buffer-relative; convert to the visible window.
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    SHORT left = 0, top = 0;
+    if (GetConsoleScreenBufferInfo(out, &info)) {
+        left = info.srWindow.Left;
+        top = info.srWindow.Top;
+    }
+    event.x = mouse.dwMousePosition.X - left;
+    event.y = mouse.dwMousePosition.Y - top;
+
+    pending.push_back(event);
+}
+
+void TerminalWindows::checkResize()
+{
+    TerminalSize size = getSize();
+    if (size.width == lastSize.width && size.height == lastSize.height)
+        return;
+
+    lastSize = size;
+
+    TerminalEvent event{ TerminalEventType::Resize };
+    event.width = size.width;
+    event.height = size.height;
+    pending.push_back(event);
+}
+
+#endif

@@ -1,0 +1,77 @@
+#pragma once
+#include <string>
+
+struct TerminalSize {
+    int width;
+    int height;
+};
+
+enum class TerminalEventType {
+    Key,
+    Mouse,
+    Resize,
+    Quit
+};
+
+// Non-character keys live above the Unicode range so they never clash with a code point.
+namespace Key {
+    enum : int {
+        Up = 0x110000,
+        Down,
+        Left,
+        Right,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        Insert,
+        Delete,
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12
+    };
+}
+
+// For Mouse events `key` holds the currently held buttons (bitmask) or a wheel value.
+namespace MouseButton {
+    enum : int {
+        None = 0,
+        Left = 1 << 0,
+        Right = 1 << 1,
+        Middle = 1 << 2,
+        WheelUp = 1 << 8,
+        WheelDown = 1 << 9
+    };
+}
+
+namespace Modifier {
+    enum : int {
+        None = 0,
+        Shift = 1 << 0,
+        Alt = 1 << 1,
+        Ctrl = 1 << 2
+    };
+}
+
+struct TerminalEvent {
+    TerminalEventType type;
+    // Key: Unicode code point or a Key:: value. Mouse: MouseButton:: value.
+    int key = 0;
+    int modifiers = 0;
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
+class Terminal {
+public:
+    virtual ~Terminal() = default;
+
+    virtual bool initialize() = 0;
+    virtual void shutdown() = 0;
+
+    virtual TerminalSize getSize() = 0;
+
+    virtual bool readEvent(TerminalEvent& event) = 0;
+
+    virtual void writeOutput(const std::string& text) = 0;
+};
