@@ -40,6 +40,8 @@ namespace {
 TerminalWindows::~TerminalWindows()
 {
     shutdown();
+    if (wakeEvent)
+        CloseHandle(wakeEvent);
 }
 
 bool TerminalWindows::initialize()
@@ -77,6 +79,10 @@ bool TerminalWindows::initialize()
         shutdownDone = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     ResetEvent(shutdownDone);
     closeRequested = false;
+
+    if (!wakeEvent)
+        wakeEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ResetEvent(wakeEvent);
     SetConsoleCtrlHandler(ctrlHandler, TRUE);
 
     FlushConsoleInputBuffer(in);
@@ -137,10 +143,12 @@ bool TerminalWindows::readEvent(TerminalEvent& event)
         if (!pending.empty())
             break;
 
-        DWORD wait = WaitForSingleObject(in, 100);
+        // Wake event first, so interrupt() wins over pending input.
+        HANDLE handles[] = { wakeEvent, in };
+        DWORD wait = WaitForMultipleObjects(2, handles, FALSE, 100);
         if (wait == WAIT_TIMEOUT)
             continue;
-        if (wait != WAIT_OBJECT_0)
+        if (wait != WAIT_OBJECT_0 + 1)
             return false;
 
         INPUT_RECORD records[64];
@@ -155,6 +163,12 @@ bool TerminalWindows::readEvent(TerminalEvent& event)
     event = pending.front();
     pending.pop_front();
     return true;
+}
+
+void TerminalWindows::interrupt()
+{
+    if (wakeEvent)
+        SetEvent(wakeEvent);
 }
 
 void TerminalWindows::writeOutput(const std::string& text)

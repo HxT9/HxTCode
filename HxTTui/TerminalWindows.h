@@ -23,8 +23,8 @@ public:
 
     TerminalSize getSize() override;
 
-    // Blocks until an event is available. Returns false only on a console error.
     bool readEvent(TerminalEvent& event) override;
+    void interrupt() override;
 
     // Expects UTF-8, may contain VT escape sequences.
     void writeOutput(const std::string& text) override;
@@ -44,6 +44,7 @@ private:
     UINT originalInCodePage = 0;
     UINT originalOutCodePage = 0;
     bool initialized = false;
+    HANDLE wakeEvent = nullptr;
 
     TerminalSize lastSize{ 0, 0 };
     wchar_t pendingHighSurrogate = 0;

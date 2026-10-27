@@ -71,7 +71,11 @@ public:
 
     virtual TerminalSize getSize() = 0;
 
+    // Blocks until an event is available. Returns false on error or after interrupt().
     virtual bool readEvent(TerminalEvent& event) = 0;
+
+    // Thread-safe: wakes a blocked readEvent, which then returns false.
+    virtual void interrupt() = 0;
 
     virtual void writeOutput(const std::string& text) = 0;
 };
