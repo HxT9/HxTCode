@@ -2,6 +2,7 @@
 #include "ScreenBuffer.h"
 #include "Terminal.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -9,12 +10,21 @@
 
 // What the UI hands to the app: a terminal event no widget used, or something a widget produced.
 struct UiEvent {
-    enum class Kind { Terminal, Submit };
+    enum class Kind {
+        Terminal,
+        // Text box / text area: Enter pressed, `text` holds the content.
+        Submit,
+        // List: selection moved, `index` is the new one.
+        Select,
+        // List: Enter or a click on the selected item.
+        Activate
+    };
 
     Kind kind = Kind::Terminal;
     long source = 0;
     TerminalEvent terminal{ TerminalEventType::Key };
     std::string text;
+    int index = -1;
 };
 
 using UiEvents = std::vector<UiEvent>;
@@ -24,6 +34,8 @@ enum class Direction { Column, Row };
 namespace Theme {
     constexpr Color BorderFocused = 0x5FAFFF;
     constexpr Color Border = 0x585858;
+    constexpr Color Selection = 0x264F78;
+    constexpr Color Spinner = 0x5FAFFF;
 }
 
 class Panel {
@@ -35,6 +47,8 @@ public:
     Panel* parent() const { return parentPanel; }
     const std::vector<std::unique_ptr<Panel>>& children() const { return childPanels; }
     Panel* add(std::unique_ptr<Panel> child);
+    // Detaches a direct child and hands it back (nullptr if it isn't one).
+    std::unique_ptr<Panel> remove(Panel* child);
 
     // Layout, set by the app. fixedSize > 0 takes that many cells along the parent's direction,
     // otherwise the panel shares the leftover space by flex weight.
@@ -56,11 +70,16 @@ public:
     virtual void draw(Painter& painter, bool focused) const;
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
-    virtual bool onKey(const TerminalEvent& event, UiEvents& out) { return false; }
-    virtual bool onMouse(const TerminalEvent& event, UiEvents& out) { return false; }
+    virtual bool onKey(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
+    virtual bool onMouse(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
 
     // Absolute cursor position while focused; false hides the cursor.
-    virtual bool cursor(int& x, int& y) const { return false; }
+    virtual bool cursor(int& /*x*/, int& /*y*/) const { return false; }
+
+    // Animated widgets: while animating() is true the UI calls animate() on a timer.
+    // animate returns true when the widget needs a redraw.
+    virtual bool animating() const { return false; }
+    virtual bool animate(int64_t /*nowMs*/) { return false; }
 
 private:
     long panelId;
@@ -69,17 +88,28 @@ private:
     Rect area;
 };
 
-// Word-wraps text to `width` columns. Words longer than a line are split.
+// A wrapped row: [start, end) indices into the source text.
+struct LineSpan {
+    size_t start;
+    size_t end;
+};
+
+// Word-wraps text to `width` columns (wide chars count double). Words longer than a line are split.
+std::vector<LineSpan> wrapLines(std::u32string_view text, int width);
 std::vector<std::u32string> wrapText(std::u32string_view text, int width);
 
 // Scrollable read-only text, sticks to the bottom while new text arrives (chat log style).
+// Each char carries its own style; with `markdown` on, the text is rendered as markdown.
 class TextView : public Panel {
 public:
     using Panel::Panel;
 
     void setText(std::string_view utf8);
-    void append(std::string_view utf8);
+    void append(std::string_view utf8, const Style& style = {});
     const std::u32string& text() const { return content; }
+
+    void setMarkdown(bool enabled);
+    bool markdown() const { return markdownEnabled; }
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -90,12 +120,28 @@ public:
     int scrollTop() const;
 
 private:
+    struct Rendered {
+        std::u32string text;
+        std::vector<Style> styles;
+        std::vector<LineSpan> lines;
+    };
+
+    // Display text and wrapped lines, cached per content version and width.
+    const Rendered& rendered() const;
     void scrollBy(int lines);
     int maxScroll() const;
+    void changed() { ++version; }
 
     std::u32string content;
+    std::vector<Style> styles;
+    bool markdownEnabled = false;
     int scroll = 0;
     bool followTail = true;
+
+    uint64_t version = 0;
+    mutable Rendered cache;
+    mutable uint64_t cacheVersion = UINT64_MAX;
+    mutable int cacheWidth = -1;
 };
 
 // Single-line input. Enter submits the text and clears the box.
@@ -118,4 +164,80 @@ private:
     std::u32string content;
     int caret = 0;
     mutable int scrollX = 0;
+};
+
+// Multi-line input that wraps. Enter submits; Shift+Enter or Ctrl+Enter inserts a newline.
+// Up/Down at the first/last line are left to the app (e.g. for prompt history).
+class TextArea : public Panel {
+public:
+    using Panel::Panel;
+
+    void setText(std::string_view utf8);
+    std::string text() const;
+    int cursorPos() const { return caret; }
+
+    bool focusable() const override { return canFocus; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool cursor(int& x, int& y) const override;
+
+private:
+    // Wrapped row holding the caret and the caret's column in it.
+    void caretRowColumn(const std::vector<LineSpan>& lines, int& row, int& column) const;
+    bool moveVertical(int delta);
+    int viewTop(int caretRow) const;
+
+    std::u32string content;
+    int caret = 0;
+    mutable int scrollY = 0;
+};
+
+// Selectable list of single-line items.
+class ListView : public Panel {
+public:
+    using Panel::Panel;
+
+    int addItem(std::string_view utf8);
+    void setItem(int index, std::string_view utf8);
+    void removeItem(int index);
+    void clear();
+    int count() const { return static_cast<int>(items.size()); }
+
+    int selected() const { return selection; }
+    // Emits Select into `out` when the selection changes and `out` is given.
+    void select(int index, UiEvents* out = nullptr);
+
+    bool focusable() const override { return canFocus; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+
+    int scrollTop() const;
+
+private:
+    std::vector<std::u32string> items;
+    int selection = -1;
+    mutable int scroll = 0;
+};
+
+// Activity indicator with a label. Spins while active.
+class Spinner : public Panel {
+public:
+    using Panel::Panel;
+
+    static constexpr int FrameMs = 80;
+
+    void setLabel(std::string_view utf8);
+    void setActive(bool active);
+    bool active() const { return running; }
+    int frame() const { return currentFrame; }
+
+    void draw(Painter& painter, bool focused) const override;
+    bool animating() const override { return running; }
+    bool animate(int64_t nowMs) override;
+
+private:
+    std::u32string label;
+    bool running = true;
+    int currentFrame = 0;
 };

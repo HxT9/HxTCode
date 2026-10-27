@@ -1,4 +1,5 @@
 #include "ScreenBuffer.h"
+#include "Unicode.h"
 #include "Utf8.h"
 
 #include <algorithm>
@@ -29,11 +30,39 @@ void ScreenBuffer::clear()
     std::fill(cells.begin(), cells.end(), Cell{});
 }
 
+void ScreenBuffer::splitWide(int x, int y)
+{
+    Cell& cell = cellAt(x, y);
+    if (cell.ch == Cell::WideTail) {
+        if (x > 0)
+            cellAt(x - 1, y).ch = U' ';
+    }
+    else if (x + 1 < w && cellAt(x + 1, y).ch == Cell::WideTail) {
+        cellAt(x + 1, y).ch = U' ';
+    }
+}
+
 void ScreenBuffer::set(int x, int y, char32_t ch, const Style& style)
 {
     if (x < 0 || y < 0 || x >= w || y >= h)
         return;
-    cells[static_cast<size_t>(y) * w + x] = { ch, style };
+
+    int columns = Unicode::width(ch);
+    if (columns <= 0)
+        return;
+    if (columns == 2 && x + 1 >= w) {
+        ch = U' ';
+        columns = 1;
+    }
+
+    // Split whatever we cover first, then write: splitting after would clobber our own lead.
+    splitWide(x, y);
+    if (columns == 2)
+        splitWide(x + 1, y);
+
+    cellAt(x, y) = { ch, style };
+    if (columns == 2)
+        cellAt(x + 1, y) = { Cell::WideTail, style };
 }
 
 std::u32string ScreenBuffer::row(int y) const
@@ -42,7 +71,8 @@ std::u32string ScreenBuffer::row(int y) const
     if (y < 0 || y >= h)
         return s;
     for (int x = 0; x < w; ++x)
-        s += at(x, y).ch;
+        if (at(x, y).ch != Cell::WideTail)
+            s += at(x, y).ch;
     return s;
 }
 
@@ -53,15 +83,24 @@ Painter::Painter(ScreenBuffer& buffer, Rect clip)
 
 void Painter::put(int x, int y, char32_t ch, const Style& style)
 {
-    if (area.contains(x, y))
-        buffer.set(x, y, ch, style);
+    if (!area.contains(x, y))
+        return;
+    if (Unicode::width(ch) == 2 && !area.contains(x + 1, y))
+        ch = U' ';
+    buffer.set(x, y, ch, style);
 }
 
 int Painter::text(int x, int y, std::u32string_view s, const Style& style)
 {
-    for (size_t i = 0; i < s.size(); ++i)
-        put(x + static_cast<int>(i), y, s[i], style);
-    return static_cast<int>(s.size());
+    int column = 0;
+    for (char32_t ch : s) {
+        int columns = Unicode::width(ch);
+        if (columns == 0)
+            continue;
+        put(x + column, y, ch, style);
+        column += columns;
+    }
+    return column;
 }
 
 void Painter::fill(const Rect& r, char32_t ch, const Style& style)
@@ -112,6 +151,10 @@ namespace {
         out += "\x1b[0";
         if (style.attrs & Attr::Bold)
             out += ";1";
+        if (style.attrs & Attr::Dim)
+            out += ";2";
+        if (style.attrs & Attr::Italic)
+            out += ";3";
         if (style.attrs & Attr::Underline)
             out += ";4";
         if (style.attrs & Attr::Reverse)
@@ -139,7 +182,13 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
     for (int y = 0; y < back.height(); ++y) {
         for (int x = 0; x < back.width(); ++x) {
             const Cell& cell = back.at(x, y);
-            if (!full && front.at(x, y) == cell)
+            // Tails are written by their lead cell.
+            if (cell.ch == Cell::WideTail)
+                continue;
+
+            bool wideLead = x + 1 < back.width() && back.at(x + 1, y).ch == Cell::WideTail;
+            bool changed = full || !(front.at(x, y) == cell) || (wideLead && !(front.at(x + 1, y) == back.at(x + 1, y)));
+            if (!changed)
                 continue;
 
             if (x != cursorX || y != cursorY) {
@@ -154,7 +203,7 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
             }
 
             Utf8::append(out, cell.ch);
-            ++cursorX;
+            cursorX += wideLead ? 2 : 1;
         }
     }
 

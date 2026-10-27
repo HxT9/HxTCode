@@ -23,7 +23,7 @@ public:
 
     TerminalSize getSize() override;
 
-    bool readEvent(TerminalEvent& event) override;
+    bool readEvent(TerminalEvent& event, int timeoutMs = -1) override;
     void interrupt() override;
 
     // Expects UTF-8, may contain VT escape sequences.
@@ -48,6 +48,7 @@ private:
 
     TerminalSize lastSize{ 0, 0 };
     wchar_t pendingHighSurrogate = 0;
+    int heldButtons = 0;
     std::deque<TerminalEvent> pending;
 
     // Ctrl handler runs on its own thread and may outlive the instance, so its state is static.

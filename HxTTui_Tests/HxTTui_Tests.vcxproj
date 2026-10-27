@@ -74,12 +74,19 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <!-- The UI core is compiled in directly: the DLL only exports the C API. -->
+    <ClCompile Include="..\HxTTui\InputParser.cpp" />
+    <ClCompile Include="..\HxTTui\Markdown.cpp" />
     <ClCompile Include="..\HxTTui\ScreenBuffer.cpp" />
+    <ClCompile Include="..\HxTTui\Unicode.cpp" />
     <ClCompile Include="..\HxTTui\Widgets.cpp" />
     <ClCompile Include="..\HxTTui\Ui.cpp" />
+    <ClCompile Include="InputParserTests.cpp" />
+    <ClCompile Include="MarkdownTests.cpp" />
     <ClCompile Include="ScreenBufferTests.cpp" />
+    <ClCompile Include="UnicodeTests.cpp" />
     <ClCompile Include="Utf8Tests.cpp" />
     <ClCompile Include="WidgetTests.cpp" />
+    <ClCompile Include="NewWidgetTests.cpp" />
     <ClCompile Include="UiTests.cpp" />
   </ItemGroup>
   <ItemGroup>

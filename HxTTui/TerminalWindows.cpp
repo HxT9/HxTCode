@@ -88,6 +88,7 @@ bool TerminalWindows::initialize()
     FlushConsoleInputBuffer(in);
     pending.clear();
     pendingHighSurrogate = 0;
+    heldButtons = 0;
     initialized = true;
 
     // Alternate screen buffer, so the user's scrollback is untouched on exit.
@@ -127,10 +128,12 @@ TerminalSize TerminalWindows::getSize()
     };
 }
 
-bool TerminalWindows::readEvent(TerminalEvent& event)
+bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
 {
     if (!initialized)
         return false;
+
+    ULONGLONG deadline = timeoutMs >= 0 ? GetTickCount64() + timeoutMs : 0;
 
     while (pending.empty()) {
         if (closeRequested) {
@@ -143,9 +146,19 @@ bool TerminalWindows::readEvent(TerminalEvent& event)
         if (!pending.empty())
             break;
 
+        DWORD slice = 100;
+        if (timeoutMs >= 0) {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline) {
+                event = { TerminalEventType::Tick };
+                return true;
+            }
+            slice = static_cast<DWORD>(std::min<ULONGLONG>(slice, deadline - now));
+        }
+
         // Wake event first, so interrupt() wins over pending input.
         HANDLE handles[] = { wakeEvent, in };
-        DWORD wait = WaitForMultipleObjects(2, handles, FALSE, 100);
+        DWORD wait = WaitForMultipleObjects(2, handles, FALSE, slice);
         if (wait == WAIT_TIMEOUT)
             continue;
         if (wait != WAIT_OBJECT_0 + 1)
@@ -280,18 +293,43 @@ void TerminalWindows::translateMouse(const MOUSE_EVENT_RECORD& mouse)
     if (mouse.dwEventFlags & MOUSE_WHEELED) {
         short delta = static_cast<short>(HIWORD(mouse.dwButtonState));
         event.key = delta > 0 ? MouseButton::WheelUp : MouseButton::WheelDown;
+        event.mouse = MouseAction::Wheel;
     }
     else {
+        int held = MouseButton::None;
         if (mouse.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)
-            event.key |= MouseButton::Left;
+            held |= MouseButton::Left;
         if (mouse.dwButtonState & RIGHTMOST_BUTTON_PRESSED)
-            event.key |= MouseButton::Right;
+            held |= MouseButton::Right;
         if (mouse.dwButtonState & FROM_LEFT_2ND_BUTTON_PRESSED)
-            event.key |= MouseButton::Middle;
+            held |= MouseButton::Middle;
 
-        // Hover without buttons is noise for now.
-        if ((mouse.dwEventFlags & MOUSE_MOVED) && event.key == MouseButton::None)
+        int previous = heldButtons;
+        heldButtons = held;
+
+        if (mouse.dwEventFlags & MOUSE_MOVED) {
+            // Hover without buttons is noise for now.
+            if (held == MouseButton::None)
+                return;
+            event.key = held;
+            event.mouse = MouseAction::Drag;
+        }
+        else if (int pressed = held & ~previous) {
+            event.key = pressed;
+            event.mouse = MouseAction::Press;
+        }
+        else if (int released = previous & ~held) {
+            event.key = released;
+            event.mouse = MouseAction::Release;
+        }
+        else if (mouse.dwEventFlags & DOUBLE_CLICK) {
+            // Second click of a double click: buttons look unchanged, but it's a press.
+            event.key = held;
+            event.mouse = MouseAction::Press;
+        }
+        else {
             return;
+        }
     }
 
     // Mouse coordinates are buffer-relative; convert to the visible window.

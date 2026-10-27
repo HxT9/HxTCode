@@ -1,0 +1,312 @@
+#include "TestHelpers.h"
+#include "Widgets.h"
+
+using namespace Microsoft::VisualStudio::CppUnitTestFramework;
+
+namespace {
+    std::u32string drawRow(const Panel& panel, int width, int height, int row)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(width, height);
+        Painter painter(buffer, { 0, 0, width, height });
+        panel.draw(painter, true);
+        return trimRight(buffer.row(row));
+    }
+
+    void type(Panel& panel, const char* text)
+    {
+        UiEvents out;
+        for (const char* c = text; *c; ++c)
+            panel.onKey(keyEvent(*c), out);
+    }
+}
+
+TEST_CLASS(WideWrapTests)
+{
+public:
+    TEST_METHOD(WideCharsCountDouble)
+    {
+        std::u32string text;
+        for (int i = 0; i < 3; ++i)
+            text += static_cast<char32_t>(0x4F60);
+
+        auto lines = wrapText(text, 4);
+
+        Assert::AreEqual<size_t>(2, lines.size());
+        Assert::AreEqual<size_t>(2, lines[0].size());
+        Assert::AreEqual<size_t>(1, lines[1].size());
+    }
+
+    TEST_METHOD(WideCharWiderThanLineStillProgresses)
+    {
+        std::u32string text(2, static_cast<char32_t>(0x4F60));
+        Assert::AreEqual<size_t>(2, wrapLines(text, 1).size());
+    }
+};
+
+TEST_CLASS(TextViewStyleTests)
+{
+public:
+    TEST_METHOD(AppendedStyleReachesScreen)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 10, 1 });
+        view.append("ab", Style{ 0xFF0000, DefaultColor, Attr::Bold });
+
+        ScreenBuffer buffer;
+        buffer.resize(10, 1);
+        Painter painter(buffer, { 0, 0, 10, 1 });
+        view.draw(painter, false);
+
+        Assert::AreEqual(0xFF0000, buffer.at(1, 0).style.fg);
+        Assert::IsTrue(buffer.at(1, 0).style.attrs & Attr::Bold);
+    }
+
+    TEST_METHOD(MarkdownModeRendersWithoutMarkers)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 20, 2 });
+        view.setMarkdown(true);
+        view.setText("# Hi\n**bold**");
+
+        Assert::AreEqual(std::u32string(U"Hi"), drawRow(view, 20, 2, 0));
+        Assert::AreEqual(std::u32string(U"bold"), drawRow(view, 20, 2, 1));
+    }
+
+    TEST_METHOD(CarriageReturnsAreDropped)
+    {
+        TextView view(2);
+        view.setText("a\r\nb");
+        Assert::AreEqual(std::u32string(U"a\nb"), view.text());
+    }
+
+    TEST_METHOD(TabsBecomeSpaces)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 20, 1 });
+        view.setText("a\tb");
+        Assert::AreEqual(std::u32string(U"a    b"), drawRow(view, 20, 1, 0));
+    }
+};
+
+TEST_CLASS(TextAreaTests)
+{
+public:
+    TEST_METHOD(ShiftEnterInsertsNewlineAndEnterSubmits)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 20, 3 });
+        UiEvents out;
+        type(area, "ab");
+        area.onKey(keyEvent('\r', Modifier::Shift), out);
+        type(area, "cd");
+        Assert::AreEqual(std::string("ab\ncd"), area.text());
+
+        area.onKey(keyEvent('\r'), out);
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::AreEqual(std::string("ab\ncd"), out[0].text);
+        Assert::AreEqual(std::string(), area.text());
+    }
+
+    TEST_METHOD(CtrlEnterLineFeedInsertsNewline)
+    {
+        TextArea area(5);
+        UiEvents out;
+        area.onKey(keyEvent('\n', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("\n"), area.text());
+    }
+
+    TEST_METHOD(UpDownMoveBetweenLinesKeepingColumn)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 20, 3 });
+        area.setText("abcd\nxy");
+        UiEvents out;
+
+        Assert::IsTrue(area.onKey(keyEvent(Key::Up), out));
+        Assert::AreEqual(2, area.cursorPos());
+
+        Assert::IsTrue(area.onKey(keyEvent(Key::Down), out));
+        Assert::AreEqual(7, area.cursorPos());
+    }
+
+    TEST_METHOD(UpOnFirstLineIsLeftToTheApp)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 20, 3 });
+        area.setText("one line");
+        UiEvents out;
+
+        Assert::IsFalse(area.onKey(keyEvent(Key::Up), out));
+        Assert::IsFalse(area.onKey(keyEvent(Key::Down), out));
+    }
+
+    TEST_METHOD(HomeEndWorkPerLine)
+    {
+        TextArea area(5);
+        area.setText("ab\ncde");
+        UiEvents out;
+
+        area.onKey(keyEvent(Key::Home), out);
+        Assert::AreEqual(3, area.cursorPos());
+        area.onKey(keyEvent(Key::Left), out);
+        area.onKey(keyEvent(Key::Home), out);
+        Assert::AreEqual(0, area.cursorPos());
+        area.onKey(keyEvent(Key::End), out);
+        Assert::AreEqual(2, area.cursorPos());
+    }
+
+    TEST_METHOD(WrapsLongLinesAndPlacesCursor)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 5, 3 });
+        area.setText("abcdefg");
+
+        // Width 5 wraps at 4 to keep room for the cursor: "abcd" / "efg".
+        Assert::AreEqual(std::u32string(U"abcd"), drawRow(area, 5, 3, 0));
+        Assert::AreEqual(std::u32string(U"efg"), drawRow(area, 5, 3, 1));
+
+        int x = 0, y = 0;
+        Assert::IsTrue(area.cursor(x, y));
+        Assert::AreEqual(3, x);
+        Assert::AreEqual(1, y);
+    }
+
+    TEST_METHOD(ScrollsToKeepCaretRowVisible)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 10, 2 });
+        area.setText("1\n2\n3\n4");
+
+        Assert::AreEqual(std::u32string(U"3"), drawRow(area, 10, 2, 0));
+        int x = 0, y = 0;
+        area.cursor(x, y);
+        Assert::AreEqual(1, y);
+    }
+};
+
+TEST_CLASS(ListViewTests)
+{
+public:
+    TEST_METHOD(FirstItemIsSelectedByDefault)
+    {
+        ListView list(3);
+        Assert::AreEqual(-1, list.selected());
+        list.addItem("a");
+        list.addItem("b");
+        Assert::AreEqual(0, list.selected());
+    }
+
+    TEST_METHOD(KeysMoveSelectionAndRaiseSelect)
+    {
+        ListView list(3);
+        list.layout({ 0, 0, 10, 5 });
+        for (const char* item : { "a", "b", "c" })
+            list.addItem(item);
+        UiEvents out;
+
+        list.onKey(keyEvent(Key::Down), out);
+        list.onKey(keyEvent(Key::End), out);
+        list.onKey(keyEvent(Key::Down), out);  // already last: no event
+
+        Assert::AreEqual(2, list.selected());
+        Assert::AreEqual<size_t>(2, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Select);
+        Assert::AreEqual(1, out[0].index);
+        Assert::AreEqual(2, out[1].index);
+    }
+
+    TEST_METHOD(EnterActivates)
+    {
+        ListView list(3);
+        list.addItem("a");
+        UiEvents out;
+
+        list.onKey(keyEvent('\r'), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Activate);
+        Assert::AreEqual(0, out[0].index);
+    }
+
+    TEST_METHOD(ClickSelectsThenActivates)
+    {
+        ListView list(3);
+        list.layout({ 0, 0, 10, 5 });
+        list.addItem("a");
+        list.addItem("b");
+        UiEvents out;
+
+        list.onMouse(mouseEvent(MouseButton::Left, 2, 1), out);
+        list.onMouse(mouseEvent(MouseButton::Left, 2, 1, MouseAction::Drag), out);
+        list.onMouse(mouseEvent(MouseButton::Left, 2, 1), out);
+
+        Assert::AreEqual<size_t>(2, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Select);
+        Assert::IsTrue(out[1].kind == UiEvent::Kind::Activate);
+        Assert::AreEqual(1, out[1].index);
+    }
+
+    TEST_METHOD(ScrollsToKeepSelectionVisible)
+    {
+        ListView list(3);
+        list.layout({ 0, 0, 10, 2 });
+        for (const char* item : { "a", "b", "c", "d" })
+            list.addItem(item);
+
+        list.select(3);
+
+        Assert::AreEqual(2, list.scrollTop());
+        Assert::AreEqual(std::u32string(U"d"), drawRow(list, 10, 2, 1));
+    }
+
+    TEST_METHOD(RemoveAndClearKeepSelectionValid)
+    {
+        ListView list(3);
+        list.addItem("a");
+        list.addItem("b");
+        list.select(1);
+
+        list.removeItem(1);
+        Assert::AreEqual(0, list.selected());
+
+        list.clear();
+        Assert::AreEqual(-1, list.selected());
+        Assert::AreEqual(0, list.count());
+    }
+};
+
+TEST_CLASS(SpinnerTests)
+{
+public:
+    TEST_METHOD(AdvancesFrameWithTime)
+    {
+        Spinner spinner(4);
+        Assert::IsFalse(spinner.animate(0));
+        Assert::IsFalse(spinner.animate(Spinner::FrameMs - 1));
+        Assert::IsTrue(spinner.animate(Spinner::FrameMs));
+        Assert::AreEqual(1, spinner.frame());
+    }
+
+    TEST_METHOD(InactiveSpinnerDoesNotAnimateAndShowsLabelOnly)
+    {
+        Spinner spinner(4);
+        spinner.layout({ 0, 0, 10, 1 });
+        spinner.setLabel("done");
+        spinner.setActive(false);
+
+        Assert::IsFalse(spinner.animating());
+        Assert::AreEqual(std::u32string(U"done"), drawRow(spinner, 10, 1, 0));
+    }
+
+    TEST_METHOD(ActiveSpinnerDrawsFrameBeforeLabel)
+    {
+        Spinner spinner(4);
+        spinner.layout({ 0, 0, 10, 1 });
+        spinner.setLabel("busy");
+
+        std::u32string row = drawRow(spinner, 10, 1, 0);
+        Assert::AreEqual<uint32_t>(0x280B, row[0]);
+        Assert::AreEqual(std::u32string(U"busy"), row.substr(2));
+    }
+};

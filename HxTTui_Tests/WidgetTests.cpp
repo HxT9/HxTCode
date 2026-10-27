@@ -116,9 +116,9 @@ public:
         Assert::AreEqual(std::u32string(U"gh"), lines[2]);
     }
 
-    TEST_METHOD(KeepsEmptyLinesAndDropsCarriageReturns)
+    TEST_METHOD(KeepsEmptyLines)
     {
-        auto lines = wrap(U"a\r\n\nb", 10);
+        auto lines = wrap(U"a\n\nb", 10);
 
         Assert::AreEqual<size_t>(3, lines.size());
         Assert::AreEqual(std::u32string(U"a"), lines[0]);

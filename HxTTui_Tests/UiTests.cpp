@@ -170,6 +170,113 @@ public:
         Assert::AreNotEqual(std::string::npos, frame.find("\x1b[8;4H\x1b[?25h"));
     }
 
+    TEST_METHOD(DestroyRemovesSubtreeAndFocus)
+    {
+        Ui ui;
+        ui.resize(20, 10);
+        Panel* box = ui.create<Panel>(Ui::RootId);
+        TextBox* input = ui.create<TextBox>(box->id());
+        long boxId = box->id();
+        long inputId = input->id();
+        ui.setFocus(input);
+
+        Assert::IsTrue(ui.destroy(boxId));
+
+        Assert::IsNull(ui.find(boxId));
+        Assert::IsNull(ui.find(inputId));
+        Assert::IsNull(ui.focus());
+        Assert::AreEqual<size_t>(0, ui.root().children().size());
+    }
+
+    TEST_METHOD(RootCannotBeDestroyed)
+    {
+        Ui ui;
+        Assert::IsFalse(ui.destroy(Ui::RootId));
+        Assert::IsFalse(ui.destroy(12345));
+        Assert::IsNotNull(ui.find(Ui::RootId));
+    }
+
+    TEST_METHOD(DestroyedPanelDisappearsFromScreen)
+    {
+        ChatLayout t;
+        t.chat->append("visible");
+        t.ui.markDirty();
+        t.ui.render();
+        Assert::AreEqual(std::u32string(U"visible"), t.row(1).substr(1, 7));
+
+        t.ui.destroy(t.chat->id());
+        t.ui.render();
+
+        // The prompt box now takes the space at the top.
+        Assert::AreEqual<uint32_t>(0x256D, t.row(0)[0]);
+        Assert::AreEqual(std::u32string::npos, t.row(1).find(U"visible"));
+    }
+
+    TEST_METHOD(SpinnerAnimatesOnlyWhileVisibleAndActive)
+    {
+        Ui ui;
+        ui.resize(20, 2);
+        Spinner* spinner = ui.create<Spinner>(Ui::RootId);
+        ui.render();
+        Assert::IsTrue(ui.animating());
+
+        ui.tick(Spinner::FrameMs);
+        Assert::IsTrue(ui.isDirty());
+        ui.render();
+
+        spinner->visible = false;
+        Assert::IsFalse(ui.animating());
+        spinner->visible = true;
+        spinner->setActive(false);
+        Assert::IsFalse(ui.animating());
+    }
+
+    TEST_METHOD(TickEventsAreNotForwarded)
+    {
+        ChatLayout t;
+        auto out = t.send(TerminalEvent{ TerminalEventType::Tick });
+        Assert::AreEqual<size_t>(0, out.size());
+    }
+
+    TEST_METHOD(DragDoesNotMoveFocus)
+    {
+        ChatLayout t;
+        t.send(mouseEvent(MouseButton::Left, 3, 2, MouseAction::Drag));
+        Assert::IsTrue(t.ui.focus() == t.prompt);
+    }
+
+    TEST_METHOD(ListEventsReachAppWithListSource)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ListView* list = ui.create<ListView>(Ui::RootId);
+        list->addItem("a");
+        list->addItem("b");
+        ui.setFocus(list);
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(keyEvent(Key::Down), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Select);
+        Assert::AreEqual(list->id(), out[0].source);
+    }
+
+    // Checks our side of the "boxed ?" report: wide chars must leave as intact UTF-8, back to back.
+    TEST_METHOD(WideCharsReachTheTerminalAsValidUtf8)
+    {
+        Ui ui;
+        ui.resize(20, 1);
+        TextView* view = ui.create<TextView>(Ui::RootId);
+        view->setText("\xE4\xBD\xA0\xE5\xA5\xBD\xF0\x9F\x98\x80!");
+
+        std::string frame = ui.render();
+
+        Assert::AreNotEqual(std::string::npos, frame.find("\xE4\xBD\xA0\xE5\xA5\xBD\xF0\x9F\x98\x80!"));
+        Assert::AreEqual(std::string::npos, frame.find("\xEF\xBF\xBD"));  // no U+FFFD
+    }
+
     TEST_METHOD(CursorHiddenWhenFocusIsOnTextView)
     {
         ChatLayout t;

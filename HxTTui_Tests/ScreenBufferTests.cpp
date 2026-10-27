@@ -88,6 +88,95 @@ public:
         Assert::AreNotEqual(std::string::npos, diff.find("\x1b[0;1;38;2;255;0;0;48;2;0;0;128m"));
     }
 
+    TEST_METHOD(WideCharTakesTwoCells)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(4, 1);
+        buffer.set(1, 0, 0x4F60, {});
+
+        Assert::AreEqual<uint32_t>(0x4F60, buffer.at(1, 0).ch);
+        Assert::AreEqual<uint32_t>(Cell::WideTail, buffer.at(2, 0).ch);
+    }
+
+    TEST_METHOD(OverwritingEitherHalfClearsTheOther)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(4, 1);
+        buffer.set(0, 0, 0x4F60, {});
+        buffer.set(1, 0, U'x', {});
+        Assert::AreEqual<uint32_t>(U' ', buffer.at(0, 0).ch);
+        Assert::AreEqual<uint32_t>(U'x', buffer.at(1, 0).ch);
+
+        buffer.set(2, 0, 0x4F60, {});
+        buffer.set(2, 0, U'y', {});
+        Assert::AreEqual<uint32_t>(U'y', buffer.at(2, 0).ch);
+        Assert::AreEqual<uint32_t>(U' ', buffer.at(3, 0).ch);
+    }
+
+    TEST_METHOD(WideCharOverlappingAnotherSplitsIt)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(4, 1);
+        buffer.set(0, 0, 0x4F60, {});
+        buffer.set(1, 0, 0x597D, {});
+
+        Assert::AreEqual<uint32_t>(U' ', buffer.at(0, 0).ch);
+        Assert::AreEqual<uint32_t>(0x597D, buffer.at(1, 0).ch);
+        Assert::AreEqual<uint32_t>(Cell::WideTail, buffer.at(2, 0).ch);
+    }
+
+    TEST_METHOD(WideCharAtRightEdgeBecomesSpace)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(3, 1);
+        buffer.set(2, 0, 0x4F60, {});
+        Assert::AreEqual<uint32_t>(U' ', buffer.at(2, 0).ch);
+
+        ScreenBuffer clipped;
+        clipped.resize(10, 1);
+        Painter(clipped, { 0, 0, 3, 1 }).text(0, 0, U"ab\x4F60", {});
+        Assert::AreEqual<uint32_t>(U' ', clipped.at(2, 0).ch);
+        Assert::AreEqual<uint32_t>(U' ', clipped.at(3, 0).ch);
+    }
+
+    TEST_METHOD(ZeroWidthCharsAreSkipped)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(4, 1);
+        int columns = Painter(buffer, { 0, 0, 4, 1 }).text(0, 0, U"e\x0301x", {});
+
+        Assert::AreEqual(2, columns);
+        Assert::AreEqual(std::u32string(U"ex"), trimRight(buffer.row(0)));
+    }
+
+    TEST_METHOD(DiffAdvancesTwoColumnsAfterWideChar)
+    {
+        ScreenBuffer front, back;
+        front.resize(4, 1);
+        back.resize(4, 1);
+        back.set(0, 0, 0x4F60, {});
+        back.set(2, 0, U'z', {});
+
+        std::string diff = renderDiff(front, back);
+
+        // One cursor move, then both chars back to back.
+        Assert::AreEqual(std::string("\x1b[1;1H\x1b[0m\xE4\xBD\xA0z\x1b[0m"), diff);
+    }
+
+    TEST_METHOD(DiffRewritesNarrowCharsThatReplaceAWideOne)
+    {
+        ScreenBuffer front, back;
+        front.resize(3, 1);
+        back.resize(3, 1);
+        front.set(0, 0, 0x4F60, {});
+        back.set(0, 0, U'a', {});
+        back.set(1, 0, U'b', {});
+
+        std::string diff = renderDiff(front, back);
+
+        Assert::AreEqual(std::string("\x1b[1;1H\x1b[0m" "ab\x1b[0m"), diff);
+    }
+
     TEST_METHOD(SizeChangeRedrawsEverything)
     {
         ScreenBuffer front, back;

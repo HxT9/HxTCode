@@ -14,6 +14,60 @@ Panel* Ui::find(long id) const
     return it == panels.end() ? nullptr : it->second;
 }
 
+void Ui::unregister(Panel& panel)
+{
+    if (focused == &panel)
+        focused = nullptr;
+    panels.erase(panel.id());
+    for (const auto& child : panel.children())
+        unregister(*child);
+}
+
+bool Ui::destroy(long id)
+{
+    Panel* panel = find(id);
+    if (!panel || panel == rootPanel.get())
+        return false;
+
+    unregister(*panel);
+    panel->parent()->remove(panel);
+    markDirty();
+    return true;
+}
+
+bool Ui::anyAnimating(const Panel& panel)
+{
+    if (!panel.visible)
+        return false;
+    if (panel.animating())
+        return true;
+    for (const auto& child : panel.children())
+        if (anyAnimating(*child))
+            return true;
+    return false;
+}
+
+bool Ui::animating() const
+{
+    return anyAnimating(*rootPanel);
+}
+
+bool Ui::tickTree(Panel& panel, int64_t nowMs)
+{
+    if (!panel.visible)
+        return false;
+    bool changed = panel.animating() && panel.animate(nowMs);
+    for (const auto& child : panel.children())
+        changed |= tickTree(*child, nowMs);
+    return changed;
+}
+
+void Ui::tick(int64_t nowMs)
+{
+    if (tickTree(*rootPanel, nowMs))
+        markDirty();
+}
+
 void Ui::setFocus(Panel* panel)
 {
     if (panel && !panel->focusable())
@@ -113,8 +167,7 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
 
     case TerminalEventType::Mouse: {
         Panel* target = hitTest(*rootPanel, event.x, event.y);
-        bool press = event.key & (MouseButton::Left | MouseButton::Right | MouseButton::Middle);
-        if (press && target) {
+        if (event.mouse == MouseAction::Press && target) {
             Panel* focusTarget = target;
             while (focusTarget && !focusTarget->focusable())
                 focusTarget = focusTarget->parent();
@@ -133,6 +186,9 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
 
     case TerminalEventType::Quit:
         break;
+
+    case TerminalEventType::Tick:
+        return;
     }
 
     out.push_back(std::move(passThrough));

@@ -22,12 +22,15 @@ inline TerminalEvent keyEvent(int key, int modifiers = Modifier::None)
     return e;
 }
 
-inline TerminalEvent mouseEvent(int buttons, int x, int y)
+// Wheel values get the Wheel action, anything else defaults to a press.
+inline TerminalEvent mouseEvent(int buttons, int x, int y, MouseAction action = MouseAction::Press)
 {
     TerminalEvent e{ TerminalEventType::Mouse };
     e.key = buttons;
     e.x = x;
     e.y = y;
+    bool wheel = buttons == MouseButton::WheelUp || buttons == MouseButton::WheelDown;
+    e.mouse = wheel ? MouseAction::Wheel : action;
     return e;
 }
 

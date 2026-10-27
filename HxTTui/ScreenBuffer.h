@@ -13,7 +13,9 @@ namespace Attr {
         None = 0,
         Bold = 1 << 0,
         Underline = 1 << 1,
-        Reverse = 1 << 2
+        Reverse = 1 << 2,
+        Italic = 1 << 3,
+        Dim = 1 << 4
     };
 }
 
@@ -26,6 +28,9 @@ struct Style {
 };
 
 struct Cell {
+    // Right half of a wide character: the cell to its left holds the character.
+    static constexpr char32_t WideTail = 0;
+
     char32_t ch = U' ';
     Style style;
 
@@ -54,14 +59,19 @@ public:
     int width() const { return w; }
     int height() const { return h; }
 
-    // Out-of-bounds writes are ignored.
+    // Out-of-bounds and zero-width writes are ignored. A wide char takes this cell and the next one;
+    // one that doesn't fit before the right edge becomes a space.
     void set(int x, int y, char32_t ch, const Style& style);
     const Cell& at(int x, int y) const { return cells[static_cast<size_t>(y) * w + x]; }
 
-    // The visible row as plain text, handy for tests and debugging.
+    // The visible row as plain text (wide tails skipped), handy for tests and debugging.
     std::u32string row(int y) const;
 
 private:
+    Cell& cellAt(int x, int y) { return cells[static_cast<size_t>(y) * w + x]; }
+    // Turns the other half of a wide char covering (x, y) into a space, before (x, y) is overwritten.
+    void splitWide(int x, int y);
+
     int w = 0;
     int h = 0;
     std::vector<Cell> cells;
@@ -75,8 +85,9 @@ public:
     Rect clip() const { return area; }
     Painter clipped(const Rect& r) const { return Painter(buffer, area.intersect(r)); }
 
+    // A wide char cut by the clip edge is drawn as a space.
     void put(int x, int y, char32_t ch, const Style& style);
-    // Returns the number of columns written (clipped ones included).
+    // Returns the number of columns the text takes (clipped ones included).
     int text(int x, int y, std::u32string_view s, const Style& style);
     void fill(const Rect& r, char32_t ch, const Style& style);
     void box(const Rect& r, const Style& style);

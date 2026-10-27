@@ -29,6 +29,9 @@ public:
         return widget;
     }
 
+    // Deletes a panel and its children. The root can't be deleted.
+    bool destroy(long id);
+
     Panel* focus() const { return focused; }
     void setFocus(Panel* panel);
     // Tab order is the tree's depth-first order.
@@ -41,6 +44,10 @@ public:
     // Routes the event to widgets. Whatever the app should see is appended to `out`.
     void dispatch(const TerminalEvent& event, UiEvents& out);
 
+    // True while a visible widget animates: the run loop should then call tick() on a timer.
+    bool animating() const;
+    void tick(int64_t nowMs);
+
     // Lays out and draws if something changed. Returns the VT output to write (empty if nothing to do).
     std::string render();
 
@@ -52,6 +59,9 @@ private:
     Panel* hitTest(Panel& panel, int x, int y);
     void collectFocusable(Panel& panel, std::vector<Panel*>& out);
     bool isShown(const Panel* panel) const;
+    void unregister(Panel& panel);
+    static bool anyAnimating(const Panel& panel);
+    bool tickTree(Panel& panel, int64_t nowMs);
 
     std::unique_ptr<Panel> rootPanel;
     std::unordered_map<long, Panel*> panels;

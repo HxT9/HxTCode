@@ -10,7 +10,9 @@ enum class TerminalEventType {
     Key,
     Mouse,
     Resize,
-    Quit
+    Quit,
+    // readEvent's timeout ran out with no input.
+    Tick
 };
 
 // Non-character keys live above the Unicode range so they never clash with a code point.
@@ -30,7 +32,8 @@ namespace Key {
     };
 }
 
-// For Mouse events `key` holds the currently held buttons (bitmask) or a wheel value.
+// For Mouse events `key` holds: Press/Release the button(s) that changed, Drag the held buttons,
+// Wheel a wheel value.
 namespace MouseButton {
     enum : int {
         None = 0,
@@ -41,6 +44,14 @@ namespace MouseButton {
         WheelDown = 1 << 9
     };
 }
+
+enum class MouseAction {
+    Press,
+    Release,
+    // Moved with a button held.
+    Drag,
+    Wheel
+};
 
 namespace Modifier {
     enum : int {
@@ -56,6 +67,7 @@ struct TerminalEvent {
     // Key: Unicode code point or a Key:: value. Mouse: MouseButton:: value.
     int key = 0;
     int modifiers = 0;
+    MouseAction mouse = MouseAction::Press;
     int x = 0;
     int y = 0;
     int width = 0;
@@ -71,8 +83,9 @@ public:
 
     virtual TerminalSize getSize() = 0;
 
-    // Blocks until an event is available. Returns false on error or after interrupt().
-    virtual bool readEvent(TerminalEvent& event) = 0;
+    // Blocks until an event is available, or yields a Tick once `timeoutMs` passes (negative: no timeout).
+    // Returns false on error or after interrupt().
+    virtual bool readEvent(TerminalEvent& event, int timeoutMs = -1) = 0;
 
     // Thread-safe: wakes a blocked readEvent, which then returns false.
     virtual void interrupt() = 0;
