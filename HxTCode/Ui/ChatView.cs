@@ -111,8 +111,31 @@ internal sealed class ChatView
         Welcome();
     }
 
-    private void Welcome() =>
+    // "HxT" in block letters: H and T in blue, a lowercase x in green. One row per line, split by letter.
+    private static readonly string[][] Logo = [
+        // The T's bar reaches over the x a little, so its stem sits close to it.
+        ["██╗  ██╗", "        ", "████████╗"],
+        ["██║  ██║", "        ", "╚══██╔══╝"],
+        ["███████║", " ██╗  ██╗", "  ██║"],
+        ["██╔══██║", "  ╚███╔╝ ", "  ██║"],
+        ["██║  ██║", " ██╔╝ ██╗", "  ██║"],
+        ["╚═╝  ╚═╝", " ╚═╝  ╚═╝", "  ╚═╝"],
+    ];
+
+    private void Welcome()
+    {
+        long logo = tui.TextView(Log);
+        tui.SetFocusable(logo, false);
+        foreach (string[] row in Logo) {
+            tui.AppendStyled(logo, " " + row[0], AgentColor);
+            tui.AppendStyled(logo, row[1], UserColor);
+            tui.AppendStyled(logo, row[2] + "\n", AgentColor);
+        }
+        tui.AppendStyled(logo, " Code", 0x808080, attrs: 1);
+        items.Add(logo);
+
         Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands.");
+    }
 
     private long Add(long message, string text)
     {
