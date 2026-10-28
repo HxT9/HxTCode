@@ -1,4 +1,5 @@
 #pragma once
+#include "Highlight.h"
 #include "Widgets.h"
 
 namespace Theme {
@@ -7,9 +8,6 @@ namespace Theme {
     constexpr Color Mark = 0x5FAFFF;
     constexpr Color Placeholder = 0x808080;
     constexpr Color Inactive = 0x3A3A3A;
-    constexpr Color DiffAdded = 0x87D787;
-    constexpr Color DiffRemoved = 0xFF8787;
-    constexpr Color DiffHunk = 0x5FD7D7;
     constexpr Color DiffGutter = 0x6C6C6C;
 }
 

@@ -163,6 +163,8 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="AgentWidgets.h" />
+    <ClInclude Include="Highlight.h" />
     <ClInclude Include="WidgetHelpers.h" />
     <ClInclude Include="Components.h" />
     <ClInclude Include="Clipboard.h" />
@@ -180,6 +182,8 @@
     <ClInclude Include="TerminalWindows.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AgentWidgets.cpp" />
+    <ClCompile Include="Highlight.cpp" />
     <ClCompile Include="Components.cpp" />
     <ClCompile Include="Clipboard.cpp" />
     <ClCompile Include="TerminalPosix.cpp" />

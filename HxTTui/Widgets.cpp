@@ -333,12 +333,17 @@ const TextView::Rendered& TextView::rendered(int width) const
     // Display text from here on is new and gets wrapped again. Always a line start.
     size_t rewrapFrom = 0;
     if (markdownEnabled) {
+        // Tables and rules are laid out for the width, so a new width renders everything again.
+        if (cacheWidth != width && markdownUsesWidth)
+            dirtyFrom = 0;
         if (dirtyFrom != Clean) {
             if (dirtyFrom < resume.source)
                 resume = {};
             MarkdownResume next;
+            bool usesWidth = false;
             renderMarkdown(std::u32string_view(content).substr(resume.source), std::span(styles).subspan(resume.source),
-                scratch.text, scratch.styles, &next);
+                scratch.text, scratch.styles, &next, width, &usesWidth);
+            markdownUsesWidth = usesWidth || (resume.source > 0 && markdownUsesWidth);
 
             cache.text.resize(resume.output);
             cache.styles.resize(resume.output);
@@ -477,8 +482,16 @@ bool TextView::onMouse(const TerminalEvent& event, UiEvents& out)
         if (!selecting)
             return false;
         selecting = false;
-        if (!hasSelection)
-            return false;
+        if (!hasSelection) {
+            // A click without a drag on a link opens it.
+            uint32_t link = inner.contains(event.x, event.y) ? linkAt(event.x, event.y) : 0;
+            if (!link)
+                return false;
+            UiEvent open = widgetEvent(UiEvent::Kind::Link, id());
+            open.text = linkUrl(link);
+            out.push_back(std::move(open));
+            return true;
+        }
         selectionEnd = indexAt(event.x, event.y);
         UiEvent copy = widgetEvent(UiEvent::Kind::Copy, id());
         copy.text = selectedText();
@@ -520,6 +533,13 @@ size_t TextView::indexAt(int x, int y) const
     }
     // Past the end: the line break (or the space a wrap dropped).
     return line.end;
+}
+
+uint32_t TextView::linkAt(int x, int y) const
+{
+    size_t index = indexAt(x, y);
+    const std::vector<Style>& textStyles = markdownEnabled ? rendered(contentRect().width).styles : styles;
+    return index < textStyles.size() ? textStyles[index].link : 0;
 }
 
 std::pair<size_t, size_t> TextView::selectionRange() const
@@ -647,10 +667,137 @@ namespace {
     }
 }
 
+TextArea::~TextArea()
+{
+    for (Completer* completer : completers)
+        completer->owner = nullptr;
+}
+
 void TextArea::setText(std::string_view utf8)
 {
     content = sanitize(utf8);
     caret = static_cast<int>(content.size());
+    updateCompleters(nullptr);
+}
+
+void TextArea::addCompleter(Completer* completer)
+{
+    if (!completer || completer->owner == this)
+        return;
+    if (completer->owner)
+        completer->owner->removeCompleter(completer);
+    completer->owner = this;
+    completers.push_back(completer);
+    updateCompleters(nullptr);
+}
+
+void TextArea::removeCompleter(Completer* completer)
+{
+    auto it = std::find(completers.begin(), completers.end(), completer);
+    if (it == completers.end())
+        return;
+    completers.erase(it);
+    completer->owner = nullptr;
+    completer->active = false;
+    completer->visible = false;
+}
+
+size_t TextArea::tokenStart(const Completer& completer) const
+{
+    size_t end = static_cast<size_t>(caret);
+    size_t start = end;
+    while (start > 0 && content[start - 1] != U' ' && content[start - 1] != U'\n')
+        --start;
+    if (start == end || content[start] != completer.trigger || (completer.startOnly && start != 0))
+        return std::u32string::npos;
+    return start;
+}
+
+void TextArea::updateCompleters(UiEvents* out)
+{
+    for (Completer* completer : completers) {
+        size_t start = tokenStart(*completer);
+        if (start == std::u32string::npos || start == completer->dismissedAt) {
+            if (start == std::u32string::npos)
+                completer->dismissedAt = std::u32string::npos;
+            completer->active = false;
+            completer->visible = false;
+            continue;
+        }
+
+        std::u32string query = content.substr(start + 1, caret - start - 1);
+        bool changed = !completer->active || query != completer->query();
+        completer->active = true;
+        if (!changed)
+            continue;
+        completer->filter(query);
+        if (out) {
+            UiEvent e = widgetEvent(UiEvent::Kind::Query, completer->id());
+            e.text = Utf8::encode(query);
+            out->push_back(std::move(e));
+        }
+    }
+}
+
+bool TextArea::completerKey(const TerminalEvent& event, UiEvents& out)
+{
+    Completer* open = nullptr;
+    for (Completer* completer : completers)
+        if (completer->visible && completer->count() > 0)
+            open = completer;
+    if (!open || (event.modifiers & (Modifier::Ctrl | Modifier::Alt)))
+        return false;
+
+    switch (event.key) {
+    case Key::Up:
+        open->select(open->selected() - 1);
+        return true;
+    case Key::Down:
+        open->select(open->selected() + 1);
+        return true;
+    case '\t':
+        accept(*open, false, out);
+        return true;
+    case '\r':
+        if (event.modifiers & Modifier::Shift)
+            return false;
+        accept(*open, open->submitOnAccept, out);
+        return true;
+    case 0x1B:
+        open->dismissedAt = tokenStart(*open);
+        open->active = false;
+        open->visible = false;
+        return true;
+    }
+    return false;
+}
+
+void TextArea::accept(Completer& completer, bool andSubmit, UiEvents& out)
+{
+    size_t start = tokenStart(completer);
+    std::u32string label = completer.selectedLabel();
+    if (start == std::u32string::npos || label.empty())
+        return;
+
+    std::u32string replacement = std::u32string(1, completer.trigger) + label + U" ";
+    content.replace(start, caret - start, replacement);
+    caret = static_cast<int>(start + replacement.size());
+    if (andSubmit) {
+        content.erase(caret - 1, 1);
+        caret -= 1;
+        submit(out);
+    }
+    updateCompleters(&out);
+}
+
+void TextArea::submit(UiEvents& out)
+{
+    UiEvent e = widgetEvent(UiEvent::Kind::Submit, id());
+    e.text = text();
+    out.push_back(std::move(e));
+    content.clear();
+    caret = 0;
+    scrollY = 0;
 }
 
 std::string TextArea::text() const
@@ -742,6 +889,15 @@ void TextArea::draw(Painter& painter, bool focused) const
 
 bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
 {
+    if (completerKey(event, out))
+        return true;
+    bool used = editKey(event, out);
+    updateCompleters(&out);
+    return used;
+}
+
+bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
+{
     int size = static_cast<int>(content.size());
     bool shift = event.modifiers & Modifier::Shift;
 
@@ -753,17 +909,10 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
     }
 
     switch (event.key) {
-    case '\r': {
-        if (content.empty())
-            return true;
-        UiEvent submit = widgetEvent(UiEvent::Kind::Submit, id());
-        submit.text = text();
-        out.push_back(std::move(submit));
-        content.clear();
-        caret = 0;
-        scrollY = 0;
+    case '\r':
+        if (!content.empty())
+            submit(out);
         return true;
-    }
     case '\b':
     case Key::Delete:
     case Key::Left:
@@ -794,11 +943,12 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
     return false;
 }
 
-bool TextArea::onPaste(const std::string& utf8, UiEvents&)
+bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
 {
     std::u32string text = sanitize(utf8);
     content.insert(caret, text);
     caret += static_cast<int>(text.size());
+    updateCompleters(&out);
     return true;
 }
 
@@ -955,6 +1105,177 @@ bool ListView::onMouse(const TerminalEvent& event, UiEvents& out)
     return true;
 }
 
+// --- Completer ---
+
+namespace {
+    char32_t folded(char32_t ch)
+    {
+        return ch >= U'A' && ch <= U'Z' ? ch + (U'a' - U'A') : ch;
+    }
+
+    // How well `label` matches `query`, ignoring case: 0 starts with it, 1 contains it, 2 has its
+    // letters in order, -1 not at all. `hits` gets the label positions that matched.
+    int matchRank(std::u32string_view label, std::u32string_view query, std::vector<size_t>* hits = nullptr)
+    {
+        if (hits)
+            hits->clear();
+        if (query.empty())
+            return 0;
+
+        auto equalAt = [&](size_t at) {
+            for (size_t k = 0; k < query.size(); ++k)
+                if (folded(label[at + k]) != folded(query[k]))
+                    return false;
+            return true;
+        };
+        for (size_t at = 0; at + query.size() <= label.size(); ++at) {
+            if (!equalAt(at))
+                continue;
+            if (hits)
+                for (size_t k = 0; k < query.size(); ++k)
+                    hits->push_back(at + k);
+            return at == 0 ? 0 : 1;
+        }
+
+        std::vector<size_t> found;
+        size_t q = 0;
+        for (size_t i = 0; i < label.size() && q < query.size(); ++i)
+            if (folded(label[i]) == folded(query[q])) {
+                found.push_back(i);
+                ++q;
+            }
+        if (q < query.size())
+            return -1;
+        if (hits)
+            *hits = std::move(found);
+        return 2;
+    }
+}
+
+Completer::Completer(long id)
+    : ListView(id)
+{
+    visible = false;
+    canFocus = false;
+}
+
+Completer::~Completer()
+{
+    if (owner)
+        owner->removeCompleter(this);
+}
+
+void Completer::addEntry(std::string_view label, std::string_view description)
+{
+    entries.push_back({ sanitize(label, true), sanitize(description, true) });
+    filter(currentQuery);
+}
+
+void Completer::clearEntries()
+{
+    entries.clear();
+    filter(currentQuery);
+}
+
+void Completer::filter(std::u32string_view query)
+{
+    currentQuery = query;
+    // Label matches by rank. Only when no label matches, descriptions that contain the query.
+    std::vector<std::pair<int, int>> ranked;
+    for (int i = 0; i < entryCount(); ++i)
+        if (int rank = matchRank(entries[i].label, query); rank >= 0)
+            ranked.push_back({ rank, i });
+    if (ranked.empty())
+        for (int i = 0; i < entryCount(); ++i)
+            if (int rank = matchRank(entries[i].description, query); rank == 0 || rank == 1)
+                ranked.push_back({ rank, i });
+    std::stable_sort(ranked.begin(), ranked.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    shown.clear();
+    items.clear();
+    for (const auto& [rank, index] : ranked) {
+        shown.push_back(index);
+        items.push_back(entries[index].label);
+    }
+    selection = items.empty() ? -1 : 0;
+    scroll = 0;
+    visible = active && !items.empty();
+}
+
+std::u32string Completer::selectedLabel() const
+{
+    return selection >= 0 && selection < count() ? items[selection] : std::u32string();
+}
+
+void Completer::draw(Painter& painter, bool focused) const
+{
+    Panel::draw(painter, focused);
+
+    Rect inner = contentRect();
+    Painter p = painter.clipped(inner);
+    int top = scrollTop();
+
+    // Descriptions line up after the longest label shown, but leave them half the row at least.
+    int labelWidth = 0;
+    for (const std::u32string& item : items)
+        labelWidth = std::max(labelWidth, 1 + Unicode::width(item));
+    int descriptionX = inner.x + 1 + std::min(labelWidth, inner.width / 2) + 2;
+
+    std::vector<size_t> hits;
+    for (int row = 0; row < inner.height && top + row < count(); ++row) {
+        int index = top + row;
+        int y = inner.y + row;
+        Style line = style;
+        if (index == selection) {
+            line.bg = Theme::Selection;
+            p.fill({ inner.x, y, inner.width, 1 }, U' ', line);
+        }
+
+        Style mark = line;
+        mark.fg = Theme::BorderFocused;
+        mark.attrs |= Attr::Bold;
+        p.put(inner.x + 1, y, trigger, mark);
+
+        const std::u32string& label = items[index];
+        matchRank(label, currentQuery, &hits);
+        int x = inner.x + 2;
+        for (size_t i = 0; i < label.size();) {
+            size_t next = Unicode::nextCluster(label, i);
+            bool hit = std::find(hits.begin(), hits.end(), i) != hits.end();
+            std::u32string_view cluster = std::u32string_view(label).substr(i, next - i);
+            p.put(x, y, cluster, hit ? mark : line);
+            x += Unicode::clusterWidth(cluster);
+            i = next;
+        }
+
+        const std::u32string& description = entries[shown[index]].description;
+        if (!description.empty() && descriptionX < inner.x + inner.width) {
+            Style dim = line;
+            dim.attrs |= Attr::Dim;
+            int from = std::max(descriptionX, x + 2);
+            p.text(from, y, Unicode::fit(description, inner.x + inner.width - from), dim);
+        }
+    }
+}
+
+bool Completer::onMouse(const TerminalEvent& event, UiEvents& out)
+{
+    if (event.mouse == MouseAction::Wheel) {
+        select(selection + (event.key == MouseButton::WheelUp ? -1 : 1));
+        return true;
+    }
+    if (event.mouse != MouseAction::Press || event.key != MouseButton::Left || !contentRect().contains(event.x, event.y))
+        return false;
+    int index = scrollTop() + (event.y - contentRect().y);
+    if (index >= count())
+        return false;
+    select(index);
+    if (owner)
+        owner->accept(*this, false, out);
+    return true;
+}
+
 // --- Spinner ---
 
 namespace {
@@ -963,6 +1284,12 @@ namespace {
         U'\x2834', U'\x2826', U'\x2827', U'\x2807', U'\x280F'
     };
     constexpr int spinnerFrameCount = static_cast<int>(std::size(spinnerFrames));
+    static_assert(spinnerFrameCount == Spinner::FrameCount);
+}
+
+char32_t Spinner::glyph(int frame)
+{
+    return spinnerFrames[((frame % spinnerFrameCount) + spinnerFrameCount) % spinnerFrameCount];
 }
 
 void Spinner::setLabel(std::string_view utf8)

@@ -55,9 +55,10 @@ public:
         Assert::AreEqual(std::u32string(U"half **streamed"), md.text);
     }
 
+    // A language highlightLine doesn't know keeps the plain code color.
     TEST_METHOD(FencesVanishAndCodeIsColored)
     {
-        Md md(U"x\n```cpp\nint a;\n```\ny");
+        Md md(U"x\n```text\nint a;\n```\ny");
         Assert::AreEqual(std::u32string(U"x\nint a;\ny"), md.text);
         Assert::AreEqual(Theme::Code, md.at(2).fg);
         Assert::AreEqual(DefaultColor, md.at(md.text.size() - 1).fg);
@@ -69,13 +70,14 @@ public:
         Assert::AreEqual(std::u32string(U"**not bold**\n"), md.text);
     }
 
+    // Nested items get a hollow bullet.
     TEST_METHOD(BulletsBecomeDots)
     {
         Md md(U"- one\n  * two");
         std::u32string expected;
         expected += static_cast<char32_t>(0x2022);
         expected += U" one\n  ";
-        expected += static_cast<char32_t>(0x2022);
+        expected += static_cast<char32_t>(0x25E6);
         expected += U" two";
         Assert::AreEqual(expected, md.text);
     }

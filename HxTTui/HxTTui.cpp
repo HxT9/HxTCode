@@ -1,6 +1,7 @@
 // HxTTui.cpp : Defines the exported functions for the DLL.
 //
 #include "HxTTui.h"
+#include "AgentWidgets.h"
 #include "Components.h"
 #include "TerminalFactory.h"
 #include "Ui.h"
@@ -23,7 +24,10 @@ static_assert(HXTTUI_SIZE_FIT == Panel::FitContent, "HXTTUI_SIZE_FIT out of sync
 static_assert(HXTTUI_COLOR_DEFAULT == DefaultColor, "HXTTUI_COLOR_DEFAULT out of sync with DefaultColor");
 static_assert(int{ HXTTUI_ATTR_BOLD } == int{ Attr::Bold } && int{ HXTTUI_ATTR_UNDERLINE } == int{ Attr::Underline }
 	&& int{ HXTTUI_ATTR_REVERSE } == int{ Attr::Reverse } && int{ HXTTUI_ATTR_ITALIC } == int{ Attr::Italic }
-	&& int{ HXTTUI_ATTR_DIM } == int{ Attr::Dim }, "HxTTuiAttr out of sync with Attr");
+	&& int{ HXTTUI_ATTR_DIM } == int{ Attr::Dim } && int{ HXTTUI_ATTR_STRIKE } == int{ Attr::Strike },
+	"HxTTuiAttr out of sync with Attr");
+static_assert(HXTTUI_TODO_DONE == static_cast<int>(TodoList::State::Done), "HxTTuiTodoState out of sync with TodoList::State");
+static_assert(HXTTUI_TOOL_FAILED == static_cast<int>(ToolCard::Status::Failed), "HxTTuiToolStatus out of sync with ToolCard::Status");
 static_assert(HXTTUI_MOUSE_PRESS == static_cast<int>(MouseAction::Press) && HXTTUI_MOUSE_WHEEL == static_cast<int>(MouseAction::Wheel),
 	"HxTTuiMouseAction out of sync with MouseAction");
 
@@ -67,6 +71,14 @@ namespace {
 			return event;
 		case UiEvent::Kind::Cancel:
 			event.type = HXTTUI_EVENT_CANCEL;
+			return event;
+		case UiEvent::Kind::Link:
+			event.type = HXTTUI_EVENT_LINK;
+			event.text = source.text.c_str();
+			return event;
+		case UiEvent::Kind::Query:
+			event.type = HXTTUI_EVENT_QUERY;
+			event.text = source.text.c_str();
 			return event;
 		case UiEvent::Kind::Terminal:
 			break;
@@ -403,6 +415,8 @@ void HxTTui_set_text(HxTTuiApp* app, long panel, const char* text) {
 		choice->setCustomText(value);
 	else if (ProgressBar* bar = findAs<ProgressBar>(app, panel))
 		bar->setLabel(value);
+	else if (StatusBar* status = findAs<StatusBar>(app, panel))
+		status->setLeft(value);
 	else
 		return;
 	app->ui.markDirty();
@@ -645,4 +659,125 @@ int HxTTui_form_get_custom(HxTTuiApp* app, long form, int question, char* buffer
 	QuestionForm* panel = findAs<QuestionForm>(app, form);
 	const ChoiceList* list = panel ? panel->question(question) : nullptr;
 	return copyOut(list ? list->customText() : std::string(), buffer, size);
+}
+
+long HxTTui_todo_create(HxTTuiApp* app, long parent) {
+	return createIn<TodoList>(app, parent);
+}
+
+int HxTTui_todo_add(HxTTuiApp* app, long todo, const char* text, HxTTuiTodoState state) {
+	TodoList* list = findAs<TodoList>(app, todo);
+	if (!list)
+		return -1;
+	app->ui.markDirty();
+	return list->addItem(text ? text : "", static_cast<TodoList::State>(state));
+}
+
+void HxTTui_todo_set(HxTTuiApp* app, long todo, int index, const char* text) {
+	if (TodoList* list = findAs<TodoList>(app, todo)) {
+		list->setItem(index, text ? text : "");
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_todo_set_state(HxTTuiApp* app, long todo, int index, HxTTuiTodoState state) {
+	if (TodoList* list = findAs<TodoList>(app, todo)) {
+		list->setState(index, static_cast<TodoList::State>(state));
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_todo_clear(HxTTuiApp* app, long todo) {
+	if (TodoList* list = findAs<TodoList>(app, todo)) {
+		list->clear();
+		app->ui.markDirty();
+	}
+}
+
+long HxTTui_tool_create(HxTTuiApp* app, long parent, const char* name, const char* detail) {
+	long id = createIn<ToolCard>(app, parent);
+	if (ToolCard* card = findAs<ToolCard>(app, id)) {
+		card->name = name ? Utf8::decode(name) : std::u32string();
+		card->detail = detail ? Utf8::decode(detail) : std::u32string();
+	}
+	return id;
+}
+
+void HxTTui_tool_set_status(HxTTuiApp* app, long tool, HxTTuiToolStatus status) {
+	if (ToolCard* card = findAs<ToolCard>(app, tool)) {
+		card->setStatus(static_cast<ToolCard::Status>(status));
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_tool_set_summary(HxTTuiApp* app, long tool, const char* summary) {
+	if (ToolCard* card = findAs<ToolCard>(app, tool)) {
+		card->summary = summary ? Utf8::decode(summary) : std::u32string();
+		app->ui.markDirty();
+	}
+}
+
+long HxTTui_completer_create(HxTTuiApp* app, long parent, int trigger, int at_start) {
+	if (trigger <= 0 || trigger > 0x10FFFF)
+		return 0;
+	long id = createIn<Completer>(app, parent);
+	if (Completer* completer = findAs<Completer>(app, id)) {
+		completer->trigger = static_cast<char32_t>(trigger);
+		completer->startOnly = at_start != 0;
+		completer->fixedSize = Panel::FitContent;
+	}
+	return id;
+}
+
+void HxTTui_completer_attach(HxTTuiApp* app, long completer, long text_area) {
+	Completer* list = findAs<Completer>(app, completer);
+	if (!list)
+		return;
+	if (TextArea* area = findAs<TextArea>(app, text_area))
+		area->addCompleter(list);
+	else if (list->owner)
+		list->owner->removeCompleter(list);
+	app->ui.markDirty();
+}
+
+void HxTTui_completer_add(HxTTuiApp* app, long completer, const char* label, const char* description) {
+	if (Completer* list = findAs<Completer>(app, completer)) {
+		list->addEntry(label ? label : "", description ? description : "");
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_completer_clear(HxTTuiApp* app, long completer) {
+	if (Completer* list = findAs<Completer>(app, completer)) {
+		list->clearEntries();
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_completer_set_submit(HxTTuiApp* app, long completer, int enabled) {
+	if (Completer* list = findAs<Completer>(app, completer))
+		list->submitOnAccept = enabled != 0;
+}
+
+void HxTTui_toast(HxTTuiApp* app, const char* text, int duration_ms, int color) {
+	if (app && text)
+		app->ui.toast(text, duration_ms, color == HXTTUI_COLOR_DEFAULT ? Theme::BorderFocused : color);
+}
+
+long HxTTui_status_create(HxTTuiApp* app, long parent) {
+	return createIn<StatusBar>(app, parent);
+}
+
+void HxTTui_status_set_right(HxTTuiApp* app, long bar, const char* text) {
+	if (StatusBar* status = findAs<StatusBar>(app, bar)) {
+		status->setRight(text ? text : "");
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_status_set_tokens(HxTTuiApp* app, long bar, long long used, long long limit) {
+	if (StatusBar* status = findAs<StatusBar>(app, bar)) {
+		status->setTokens(used, limit);
+		app->ui.markDirty();
+	}
 }

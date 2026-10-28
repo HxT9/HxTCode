@@ -3,6 +3,41 @@
 #include "Utf8.h"
 
 #include <algorithm>
+#include <mutex>
+#include <unordered_map>
+
+namespace {
+    struct LinkTable {
+        std::mutex mutex;
+        std::unordered_map<std::u32string, uint32_t> ids;
+        std::vector<std::string> urls{ std::string() };
+    };
+
+    LinkTable& links()
+    {
+        static LinkTable table;
+        return table;
+    }
+}
+
+uint32_t linkId(std::u32string_view url)
+{
+    if (url.empty())
+        return 0;
+    LinkTable& table = links();
+    std::lock_guard lock(table.mutex);
+    auto [it, added] = table.ids.try_emplace(std::u32string(url), static_cast<uint32_t>(table.urls.size()));
+    if (added)
+        table.urls.push_back(Utf8::encode(url));
+    return it->second;
+}
+
+std::string linkUrl(uint32_t id)
+{
+    LinkTable& table = links();
+    std::lock_guard lock(table.mutex);
+    return id < table.urls.size() ? table.urls[id] : std::string();
+}
 
 Rect Rect::inset(int n) const
 {
@@ -200,11 +235,21 @@ namespace {
             out += ";4";
         if (style.attrs & Attr::Reverse)
             out += ";7";
+        if (style.attrs & Attr::Strike)
+            out += ";9";
         if (style.fg != DefaultColor)
             appendColor(out, 38, style.fg);
         if (style.bg != DefaultColor)
             appendColor(out, 48, style.bg);
         out += 'm';
+    }
+
+    // OSC 8: the cells written after it belong to `id`'s link (0 ends the link).
+    void appendLink(std::string& out, uint32_t id)
+    {
+        out += "\x1b]8;;";
+        out += linkUrl(id);
+        out += "\x1b\\";
     }
 }
 
@@ -219,6 +264,8 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
     int cursorY = -1;
     bool styleKnown = false;
     Style current;
+    // Every frame starts and ends outside any link.
+    uint32_t link = 0;
 
     for (int y = 0; y < back.height(); ++y) {
         for (int x = 0; x < back.width(); ++x) {
@@ -242,6 +289,10 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
                 current = cell.style;
                 styleKnown = true;
             }
+            if (cell.style.link != link) {
+                link = cell.style.link;
+                appendLink(out, link);
+            }
 
             for (char32_t cp : back.text(x, y))
                 Utf8::append(out, cp);
@@ -249,6 +300,8 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
         }
     }
 
+    if (link != 0)
+        appendLink(out, 0);
     if (styleKnown)
         out += "\x1b[0m";
     return out;

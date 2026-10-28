@@ -15,6 +15,12 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="AgentWidgets.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Highlight.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="WidgetHelpers.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -62,6 +68,12 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="AgentWidgets.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Highlight.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Components.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

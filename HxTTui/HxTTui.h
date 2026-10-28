@@ -33,7 +33,12 @@ extern "C" {
 		// An expander was opened or closed: `index` is 1 when open.
 		HXTTUI_EVENT_TOGGLE,
 		// A question form was cancelled (Cancel or Esc).
-		HXTTUI_EVENT_CANCEL
+		HXTTUI_EVENT_CANCEL,
+		// A link in a text view was clicked: `text` holds the URL. Opening it is up to the app.
+		HXTTUI_EVENT_LINK,
+		// The word a completer completes changed: `handle` is the completer, `text` the word without
+		// its trigger. Refill the completer here if its entries depend on it.
+		HXTTUI_EVENT_QUERY
 	} HxTTuiEventType;
 
 	typedef enum {
@@ -50,7 +55,8 @@ extern "C" {
 		HXTTUI_ATTR_UNDERLINE = 1 << 1,
 		HXTTUI_ATTR_REVERSE = 1 << 2,
 		HXTTUI_ATTR_ITALIC = 1 << 3,
-		HXTTUI_ATTR_DIM = 1 << 4
+		HXTTUI_ATTR_DIM = 1 << 4,
+		HXTTUI_ATTR_STRIKE = 1 << 5
 	} HxTTuiAttr;
 
 	// Non-character keys, above the Unicode range.
@@ -110,7 +116,7 @@ extern "C" {
 		// RESIZE: new size in cells.
 		int width;
 		int height;
-		// SUBMIT, PASTE, COPY: UTF-8 text, valid only during the callback. NULL otherwise.
+		// SUBMIT, PASTE, COPY, LINK, QUERY: UTF-8 text, valid only during the callback. NULL otherwise.
 		// SUBMIT from a question form: the recap, one "Header: answers" line per question.
 		const char* text;
 		// MOUSE only.
@@ -186,7 +192,7 @@ extern "C" {
 	HXTTUI_API void HxTTui_set_focus(HxTTuiApp* app, long panel);
 	HXTTUI_API long HxTTui_get_focus(HxTTuiApp* app);
 
-	// Text views, text boxes, text areas, and spinner labels.
+	// Text views, text boxes, text areas, spinner and progress labels, and the left side of status bars.
 	HXTTUI_API void HxTTui_set_text(HxTTuiApp* app, long panel, const char* text);
 	// Text boxes and text areas. Copies UTF-8 into `buffer` (always NUL-terminated when size > 0)
 	// and returns the full length in bytes, so a too-small buffer can be retried.
@@ -196,7 +202,10 @@ extern "C" {
 	HXTTUI_API void HxTTui_append_text(HxTTuiApp* app, long panel, const char* text);
 	// `attrs` is a combination of HxTTuiAttr.
 	HXTTUI_API void HxTTui_append_styled_text(HxTTuiApp* app, long panel, const char* text, int fg, int bg, int attrs);
-	// Renders the view's text as markdown: headings, ``` code blocks, `code`, **bold**, *italic*, lists, quotes.
+	// Renders the view's text as markdown: headings, ``` code blocks (colored for cpp, cs, js/ts, java,
+	// rust, go, python, bash, powershell, sql, json, diff), `code`, **bold**, *italic*, ~~strike~~,
+	// links (clicking one raises HXTTUI_EVENT_LINK), bullet / numbered / nested lists, - [ ] task boxes,
+	// quotes, --- rules and pipe tables (fitted to the view's width).
 	HXTTUI_API void HxTTui_set_markdown(HxTTuiApp* app, long panel, int enabled);
 
 	// Lists. Items are single lines.
@@ -274,6 +283,58 @@ extern "C" {
 
 	// Text views: shows a unified diff with line numbers, added lines green and removed ones red.
 	HXTTUI_API void HxTTui_set_diff(HxTTuiApp* app, long view, const char* diff);
+
+	typedef enum {
+		HXTTUI_TODO_PENDING,
+		HXTTUI_TODO_ACTIVE,
+		HXTTUI_TODO_DONE
+	} HxTTuiTodoState;
+
+	// Todo list: the agent's plan as a checklist. The active step is bold, done ones are struck through.
+	HXTTUI_API long HxTTui_todo_create(HxTTuiApp* app, long parent);
+	// Returns the item's index.
+	HXTTUI_API int HxTTui_todo_add(HxTTuiApp* app, long todo, const char* text, HxTTuiTodoState state);
+	HXTTUI_API void HxTTui_todo_set(HxTTuiApp* app, long todo, int index, const char* text);
+	HXTTUI_API void HxTTui_todo_set_state(HxTTuiApp* app, long todo, int index, HxTTuiTodoState state);
+	HXTTUI_API void HxTTui_todo_clear(HxTTuiApp* app, long todo);
+
+	typedef enum {
+		HXTTUI_TOOL_RUNNING,
+		HXTTUI_TOOL_DONE,
+		HXTTUI_TOOL_FAILED
+	} HxTTuiToolStatus;
+
+	// Tool call card: "<status> Name(detail)  summary". Spins while running, then a tick or a cross.
+	// It's an expander: create the tool's output under it and it folds open (HxTTui_expander_* work).
+	HXTTUI_API long HxTTui_tool_create(HxTTuiApp* app, long parent, const char* name, const char* detail);
+	HXTTUI_API void HxTTui_tool_set_status(HxTTuiApp* app, long tool, HxTTuiToolStatus status);
+	// Short text after the header, e.g. "42 lines" or "exit 1".
+	HXTTUI_API void HxTTui_tool_set_summary(HxTTuiApp* app, long tool, const char* summary);
+
+	// Completer: a pop-up list for a text area, shown while the word at the caret starts with `trigger`
+	// (a code point, e.g. '/' or '@'). `at_start` 1: only at the very start of the input (commands);
+	// 0: at any word (files). Create it right before the text area (panels lay out in creation order),
+	// it sizes itself to its rows and shows and hides itself. Then hand it the area with
+	// HxTTui_completer_attach. Up/Down pick, Tab/Enter/click put the pick in, Esc closes it.
+	// Raises HXTTUI_EVENT_QUERY when the typed word changes.
+	HXTTUI_API long HxTTui_completer_create(HxTTuiApp* app, long parent, int trigger, int at_start);
+	// The text area whose words it completes (0 detaches it).
+	HXTTUI_API void HxTTui_completer_attach(HxTTuiApp* app, long completer, long text_area);
+	HXTTUI_API void HxTTui_completer_add(HxTTuiApp* app, long completer, const char* label, const char* description);
+	HXTTUI_API void HxTTui_completer_clear(HxTTuiApp* app, long completer);
+	// 1: Enter puts the pick in and submits the text area at once (for commands).
+	HXTTUI_API void HxTTui_completer_set_submit(HxTTuiApp* app, long completer, int enabled);
+
+	// A short note in the top-right corner over everything, gone after `duration_ms`.
+	// `color` is the border (HXTTUI_COLOR_DEFAULT for the usual blue).
+	HXTTUI_API void HxTTui_toast(HxTTuiApp* app, const char* text, int duration_ms, int color);
+
+	// Status bar: one row, text on the left (also HxTTui_set_text), text and a token meter on the right.
+	HXTTUI_API long HxTTui_status_create(HxTTuiApp* app, long parent);
+	HXTTUI_API void HxTTui_status_set_right(HxTTuiApp* app, long bar, const char* text);
+	// Context use: "12.3k / 200k (6%)" with a bar that turns yellow past 50% and red past 80%.
+	// `limit` 0 shows only the count; both 0 hide it.
+	HXTTUI_API void HxTTui_status_set_tokens(HxTTuiApp* app, long bar, long long used, long long limit);
 
 #ifdef __cplusplus
 }

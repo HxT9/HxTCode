@@ -44,9 +44,15 @@ public:
     // Routes the event to widgets. Whatever the app should see is appended to `out`.
     void dispatch(const TerminalEvent& event, UiEvents& out);
 
-    // True while a visible widget animates: the run loop should then call tick() on a timer.
+    // True while a visible widget animates or a toast is up: the run loop should then call tick() on a timer.
     bool animating() const;
     void tick(int64_t nowMs);
+
+    // A short note in the top-right corner, drawn over everything. It goes away `durationMs` after
+    // the next tick. At most MaxToasts stay up (the oldest goes first), newest at the bottom.
+    static constexpr int MaxToasts = 4;
+    void toast(std::string_view utf8, int durationMs = 3000, Color accent = Theme::BorderFocused);
+    int toastCount() const { return static_cast<int>(toasts.size()); }
 
     // Lays out and draws if something changed. Returns the VT output to write (empty if nothing to do).
     std::string render();
@@ -62,6 +68,16 @@ private:
     void unregister(Panel& panel);
     static bool anyAnimating(const Panel& panel);
     bool tickTree(Panel& panel, int64_t nowMs);
+    void drawToasts();
+
+    struct Toast {
+        std::u32string text;
+        Color accent;
+        int durationMs;
+        // Set by the first tick after it shows up.
+        int64_t until = 0;
+    };
+    std::vector<Toast> toasts;
 
     std::unique_ptr<Panel> rootPanel;
     std::unordered_map<long, Panel*> panels;

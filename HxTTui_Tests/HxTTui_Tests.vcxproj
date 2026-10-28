@@ -82,6 +82,9 @@
     <ClCompile Include="..\HxTTui\Ui.cpp" />
     <ClCompile Include="..\HxTTui\Clipboard.cpp" />
     <ClCompile Include="..\HxTTui\Components.cpp" />
+    <ClCompile Include="..\HxTTui\Highlight.cpp" />
+    <ClCompile Include="..\HxTTui\AgentWidgets.cpp" />
+    <ClCompile Include="AgentWidgetTests.cpp" />
     <ClCompile Include="ComponentTests.cpp" />
     <ClCompile Include="FormTests.cpp" />
     <ClCompile Include="..\HxTTui\TerminalWindows.cpp" />
@@ -98,6 +101,9 @@
     <ClCompile Include="PasteTests.cpp" />
     <ClCompile Include="TextViewCacheTests.cpp" />
     <ClCompile Include="SelectionTests.cpp" />
+    <ClCompile Include="MarkdownBlockTests.cpp" />
+    <ClCompile Include="HighlightTests.cpp" />
+    <ClCompile Include="LinkTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="TestHelpers.h" />

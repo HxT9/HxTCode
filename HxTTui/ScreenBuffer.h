@@ -15,7 +15,8 @@ namespace Attr {
         Underline = 1 << 1,
         Reverse = 1 << 2,
         Italic = 1 << 3,
-        Dim = 1 << 4
+        Dim = 1 << 4,
+        Strike = 1 << 5
     };
 }
 
@@ -23,9 +24,17 @@ struct Style {
     Color fg = DefaultColor;
     Color bg = DefaultColor;
     uint8_t attrs = Attr::None;
+    // Hyperlink the cell belongs to (see linkId), 0 for none. Terminals that know OSC 8 make it clickable.
+    uint32_t link = 0;
 
     bool operator==(const Style&) const = default;
 };
+
+// Process-wide table of hyperlink targets, so a style can carry a link as a small id.
+// The same URL always gets the same id. Thread-safe.
+uint32_t linkId(std::u32string_view url);
+// UTF-8 URL of an id, empty for 0 or an unknown id.
+std::string linkUrl(uint32_t id);
 
 struct Cell {
     // Right half of a wide character: the cell to its left holds the character.

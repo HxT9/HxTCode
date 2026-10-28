@@ -3,10 +3,20 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
 #include "../HxTTui/HxTTui.h"
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifdef _MSC_VER
 #pragma comment(lib, "HxTTui.lib")
 #endif
@@ -20,6 +30,8 @@ struct Demo {
     long log = 0;
     long spinner = 0;
     long progress = 0;
+    long commands = 0;
+    long files = 0;
     long prompt = 0;
     // Stand in for the prompt while the agent asks something: a question form, or a yes/no box.
     long form = 0;
@@ -28,19 +40,30 @@ struct Demo {
     long buttons = 0;
     long status = 0;
     long tools = 0;
+    // Everything in the chat, so /clear can remove it.
+    std::vector<long> chatItems;
+    long long tokens = 0;
     int streaming = 0;
     std::vector<std::thread> workers;
     std::atomic<bool> quitting{ false };
 };
 
-static const char* help = " Enter: send | Tab: focus | drag: copy | F2: tools | F3: questions | F5: confirm | Ctrl+C: quit";
+static const char* help = " Enter: send | / commands | @ files | drag: copy | F3: questions | F5: confirm | Ctrl+C: quit";
 
 static const int UserColor = 0x87D787;
 static const int AgentColor = 0x5FAFFF;
+static const long long ContextLimit = 200000;
+
+// One answer in the chat: the plan, the streamed message and the tool call it makes.
+struct Reply {
+    Demo* demo;
+    long todo;
+    long message;
+    long tool;
+};
 
 struct Chunk {
-    Demo* demo;
-    long message;
+    Reply* reply;
     std::string text;
     double progress;
 };
@@ -55,11 +78,26 @@ static void log_line(Demo* demo, const std::string& text)
     HxTTui_append_text(demo->app, demo->log, (text + "\n").c_str());
 }
 
+// Roughly four chars a token, like most tokenizers on English text.
+static void count_tokens(Demo* demo, const std::string& text)
+{
+    demo->tokens += static_cast<long long>(text.size() + 3) / 4;
+    HxTTui_status_set_tokens(demo->app, demo->status, demo->tokens, ContextLimit);
+}
+
+static long track(Demo* demo, long panel)
+{
+    demo->chatItems.push_back(panel);
+    return panel;
+}
+
 static void append_chunk(HxTTuiApp* app, void* user_data)
 {
     Chunk* chunk = static_cast<Chunk*>(user_data);
-    HxTTui_append_text(app, chunk->message, chunk->text.c_str());
-    HxTTui_progress_set(app, chunk->demo->progress, chunk->progress);
+    Reply* reply = chunk->reply;
+    HxTTui_append_text(app, reply->message, chunk->text.c_str());
+    HxTTui_progress_set(app, reply->demo->progress, chunk->progress);
+    count_tokens(reply->demo, chunk->text);
     delete chunk;
 }
 
@@ -75,49 +113,95 @@ static const char* sampleDiff =
 
 static void stream_done(HxTTuiApp* app, void* user_data)
 {
-    Demo* demo = static_cast<Demo*>(user_data);
+    Reply* reply = static_cast<Reply*>(user_data);
+    Demo* demo = reply->demo;
 
-    // A finished tool call: closed by default, Enter or a click shows the diff.
-    long tool = HxTTui_expander_create(app, demo->chat, "edit_file main.cpp  (+1 -1)");
-    long diff = HxTTui_text_view_create(app, tool);
+    HxTTui_todo_set_state(app, reply->todo, 1, HXTTUI_TODO_DONE);
+    HxTTui_todo_set_state(app, reply->todo, 2, HXTTUI_TODO_DONE);
+
+    // The tool call finished: closed by default, Enter or a click shows the diff.
+    HxTTui_tool_set_status(app, reply->tool, HXTTUI_TOOL_DONE);
+    HxTTui_tool_set_summary(app, reply->tool, "+1 -1");
+    long diff = HxTTui_text_view_create(app, reply->tool);
     HxTTui_set_diff(app, diff, sampleDiff);
 
     if (--demo->streaming == 0) {
         HxTTui_set_visible(app, demo->spinner, 0);
         HxTTui_set_visible(app, demo->progress, 0);
     }
+    delete reply;
 }
 
 // Fakes an agent streaming a markdown answer token by token from another thread.
-static void stream_reply(Demo* demo, long message, std::string prompt)
+static void stream_reply(Reply* reply, std::string prompt)
 {
-    std::string reply =
+    Demo* demo = reply->demo;
+    std::string text =
         "## Echo\n"
-        "You said **" + prompt + "**, here's some `inline code` and *italics*.\n"
+        "You said **" + prompt + "**. Here is `inline code`, *italics* and ~~a mistake~~.\n"
+        "\n"
+        "| Feature | Status | Notes |\n"
+        "|---|:---:|---|\n"
+        "| Tables | done | fit to the width, cells wrap when it's tight |\n"
+        "| Code colors | done | cpp, cs, py, json, bash, diff... |\n"
+        "| Links | done | click [the repo](https://github.com/HxT9/HxTCode) |\n"
+        "\n"
+        "1. Read the prompt\n"
+        "2. Plan the change\n"
+        "   - nested items get a hollow bullet\n"
+        "   - and numbers keep their place\n"
+        "3. Edit the code\n"
+        "\n"
+        "```cpp\n"
+        "#include <cstdio>\n"
+        "// say hello\n"
+        "int main() { std::printf(\"hi %d\\n\", 42); return 0; }\n"
         "```\n"
-        "int main() { return 0; }\n"
-        "```\n"
-        "- wide chars: \xE4\xBD\xA0\xE5\xA5\xBD and \xF0\x9F\x98\x80 \xF0\x9F\x87\xAE\xF0\x9F\x87\xB9\n"
+        "\n"
+        "- [x] wide chars: \xE4\xBD\xA0\xE5\xA5\xBD and \xF0\x9F\x98\x80 \xF0\x9F\x87\xAE\xF0\x9F\x87\xB9\n"
+        "- [ ] bare links too: https://example.com\n"
+        "\n"
+        "---\n"
         "> quotes work too";
 
     size_t pos = 0;
-    while (pos < reply.size() && !demo->quitting) {
+    while (pos < text.size() && !demo->quitting) {
         // Never split a UTF-8 sequence across chunks.
-        size_t end = std::min(reply.size(), pos + 3);
-        while (end < reply.size() && (static_cast<unsigned char>(reply[end]) & 0xC0) == 0x80)
+        size_t end = std::min(text.size(), pos + 4);
+        while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
             ++end;
-        double progress = static_cast<double>(end) / reply.size();
-        HxTTui_post(demo->app, append_chunk, new Chunk{ demo, message, reply.substr(pos, end - pos), progress });
+        double progress = static_cast<double>(end) / text.size();
+        HxTTui_post(demo->app, append_chunk, new Chunk{ reply, text.substr(pos, end - pos), progress });
         pos = end;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
-    HxTTui_post(demo->app, stream_done, demo);
+    HxTTui_post(demo->app, stream_done, reply);
 }
 
 static void add_message(Demo* demo, const char* label, int color, const std::string& text)
 {
-    long message = HxTTui_message_create(demo->app, demo->chat, label, color);
+    long message = track(demo, HxTTui_message_create(demo->app, demo->chat, label, color));
     HxTTui_set_text(demo->app, message, text.c_str());
+}
+
+static void start_reply(Demo* demo, const std::string& prompt)
+{
+    HxTTuiApp* app = demo->app;
+    Reply* reply = new Reply{ demo };
+
+    reply->todo = track(demo, HxTTui_todo_create(app, demo->chat));
+    HxTTui_todo_add(app, reply->todo, "Read the prompt", HXTTUI_TODO_DONE);
+    HxTTui_todo_add(app, reply->todo, "Write the answer", HXTTUI_TODO_ACTIVE);
+    HxTTui_todo_add(app, reply->todo, "Fix main.cpp", HXTTUI_TODO_PENDING);
+
+    reply->message = track(demo, HxTTui_message_create(app, demo->chat, "agent", AgentColor));
+    reply->tool = track(demo, HxTTui_tool_create(app, demo->chat, "Edit", "main.cpp"));
+
+    HxTTui_set_visible(app, demo->spinner, 1);
+    HxTTui_set_visible(app, demo->progress, 1);
+    HxTTui_progress_set(app, demo->progress, 0);
+    ++demo->streaming;
+    demo->workers.emplace_back(stream_reply, reply, prompt);
 }
 
 static void toggle_tools(Demo* demo)
@@ -185,36 +269,116 @@ static void confirmed(Demo* demo, int index)
     add_message(demo, "you", UserColor, confirmLabels[std::clamp(index, 0, 2)]);
 }
 
+static void clear_chat(Demo* demo)
+{
+    for (long item : demo->chatItems)
+        HxTTui_panel_destroy(demo->app, item);
+    demo->chatItems.clear();
+    demo->tokens = 0;
+    HxTTui_status_set_tokens(demo->app, demo->status, 0, ContextLimit);
+    HxTTui_toast(demo->app, "Chat cleared", 2000, HXTTUI_COLOR_DEFAULT);
+}
+
+// Only web links, and never through a shell: the URL comes from model output.
+static void open_link(const std::string& url)
+{
+    if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0)
+        return;
+#ifdef _WIN32
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+    if (fork() == 0) {
+        int null = open("/dev/null", O_RDWR);
+        dup2(null, 0);
+        dup2(null, 1);
+        dup2(null, 2);
+#ifdef __APPLE__
+        execlp("open", "open", url.c_str(), static_cast<char*>(nullptr));
+#else
+        execlp("xdg-open", "xdg-open", url.c_str(), static_cast<char*>(nullptr));
+#endif
+        _exit(127);
+    }
+#endif
+}
+
+// "/name" typed into the prompt. False if it isn't a command.
+static bool run_command(Demo* demo, const std::string& text)
+{
+    if (text == "/help")
+        HxTTui_toast(demo->app, help + 1, 6000, HXTTUI_COLOR_DEFAULT);
+    else if (text == "/clear")
+        clear_chat(demo);
+    else if (text == "/questions")
+        ask(demo);
+    else if (text == "/confirm")
+        confirm(demo);
+    else if (text == "/tools")
+        toggle_tools(demo);
+    else if (text == "/quit")
+        HxTTui_stop(demo->app);
+    else
+        return false;
+    return true;
+}
+
+// Project files for "@": a few levels deep, build output and dot folders left out.
+static void list_files(Demo* demo)
+{
+    namespace fs = std::filesystem;
+    std::error_code error;
+    fs::path base = fs::current_path(error);
+    int added = 0;
+    for (auto it = fs::recursive_directory_iterator(base, fs::directory_options::skip_permission_denied, error);
+        it != fs::recursive_directory_iterator() && added < 300; it.increment(error)) {
+        if (error)
+            break;
+        std::string name = it->path().filename().string();
+        bool skipped = name.empty() || name[0] == '.' || name == "x64" || name == "build" || name == "Debug"
+            || name == "Release" || name == "node_modules" || name == "bin" || name == "obj";
+        if (it->is_directory(error)) {
+            if (skipped || it.depth() >= 2)
+                it.disable_recursion_pending();
+            continue;
+        }
+        if (skipped)
+            continue;
+        std::string relative = fs::relative(it->path(), base, error).generic_string();
+        HxTTui_completer_add(demo->app, demo->files, relative.c_str(), nullptr);
+        ++added;
+    }
+}
+
 void on_event(const HxTTuiEvent* event, void* user_data)
 {
     Demo* demo = static_cast<Demo*>(user_data);
     HxTTuiApp* app = demo->app;
 
     switch (event->type) {
-    case HXTTUI_EVENT_SUBMIT:
+    case HXTTUI_EVENT_SUBMIT: {
+        std::string text = event->text;
         if (event->handle == demo->form) {
             cover_prompt(demo, 0);
-            add_message(demo, "you", UserColor, event->text);
+            add_message(demo, "you", UserColor, text);
             break;
         }
-        add_message(demo, "you", UserColor, event->text);
-        {
-            long reply = HxTTui_message_create(app, demo->chat, "agent", AgentColor);
-            HxTTui_set_visible(app, demo->spinner, 1);
-            HxTTui_set_visible(app, demo->progress, 1);
-            HxTTui_progress_set(app, demo->progress, 0);
-            ++demo->streaming;
-            demo->workers.emplace_back(stream_reply, demo, reply, std::string(event->text));
+        if (text[0] == '/' && run_command(demo, text)) {
+            log_line(demo, "command: " + text);
+            break;
         }
-        log_line(demo, "sent: " + std::string(event->text));
+        add_message(demo, "you", UserColor, text);
+        count_tokens(demo, text);
+        start_reply(demo, text);
+        log_line(demo, "sent: " + text);
         break;
+    }
     case HXTTUI_EVENT_SELECT:
         if (event->handle == demo->tabs) {
             HxTTui_set_visible(app, demo->chat, event->index == 0);
             HxTTui_set_visible(app, demo->log, event->index == 1);
         }
-        else if (event->handle != demo->buttons) {
-            set_status(demo, " selected item " + std::to_string(event->index) + " of panel " + std::to_string(event->handle));
+        else if (event->handle == demo->sessions) {
+            HxTTui_status_set_right(app, demo->status, ("session " + std::to_string(event->index + 1)).c_str());
         }
         break;
     case HXTTUI_EVENT_ACTIVATE:
@@ -224,9 +388,6 @@ void on_event(const HxTTuiEvent* event, void* user_data)
         else if (event->handle == demo->sessions) {
             add_message(demo, "system", 0x808080, "*switched to session " + std::to_string(event->index + 1) + "*");
         }
-        else {
-            set_status(demo, " activated item " + std::to_string(event->index));
-        }
         break;
     case HXTTUI_EVENT_CANCEL:
         cover_prompt(demo, 0);
@@ -234,6 +395,13 @@ void on_event(const HxTTuiEvent* event, void* user_data)
         break;
     case HXTTUI_EVENT_TOGGLE:
         log_line(demo, std::string("tool output ") + (event->index ? "opened" : "closed"));
+        break;
+    case HXTTUI_EVENT_LINK:
+        HxTTui_toast(app, (std::string("Opening ") + event->text).c_str(), 3000, HXTTUI_COLOR_DEFAULT);
+        open_link(event->text);
+        break;
+    case HXTTUI_EVENT_QUERY:
+        log_line(demo, std::string("completing: ") + event->text);
         break;
     case HXTTUI_EVENT_KEY:
         if (event->key == 0x03)  // Ctrl+C
@@ -252,10 +420,7 @@ void on_event(const HxTTuiEvent* event, void* user_data)
             confirm(demo);
         break;
     case HXTTUI_EVENT_COPY:
-        set_status(demo, " copied " + std::to_string(std::string(event->text).size()) + " bytes to the clipboard");
-        break;
-    case HXTTUI_EVENT_RESIZE:
-        set_status(demo, help);
+        HxTTui_toast(app, ("Copied " + std::to_string(std::string(event->text).size()) + " bytes").c_str(), 2000, 0x87D787);
         break;
     default:
         break;
@@ -264,6 +429,10 @@ void on_event(const HxTTuiEvent* event, void* user_data)
 
 int main()
 {
+#ifndef _WIN32
+    // Link openers are started and never waited for.
+    std::signal(SIGCHLD, SIG_IGN);
+#endif
     Demo demo;
     demo.app = HxTTui_create();
 
@@ -292,7 +461,8 @@ int main()
     HxTTui_set_border(app, demo.chat, 1);
     HxTTui_set_title(app, demo.chat, "HxTCode");
     HxTTui_scroll_view_set_gap(app, demo.chat, 1);
-    add_message(&demo, "HxTCode", AgentColor, "# Welcome\nType something and press **Enter**. Try **F3** and **F5** too.");
+    add_message(&demo, "HxTCode", AgentColor,
+        "# Welcome\nType something and press **Enter**. Type `/` for commands and `@` for files.");
 
     demo.log = HxTTui_text_view_create(app, demo.right);
     HxTTui_set_border(app, demo.log, 1);
@@ -309,10 +479,24 @@ int main()
     HxTTui_set_text(app, demo.progress, "streaming");
     HxTTui_set_visible(app, demo.progress, 0);
 
+    // The pop-ups sit right above the prompt.
+    demo.commands = HxTTui_completer_create(app, demo.right, '/', 1);
+    HxTTui_completer_set_submit(app, demo.commands, 1);
+    HxTTui_completer_add(app, demo.commands, "help", "Show the keys");
+    HxTTui_completer_add(app, demo.commands, "clear", "Clear the chat");
+    HxTTui_completer_add(app, demo.commands, "questions", "Ask a couple of questions (F3)");
+    HxTTui_completer_add(app, demo.commands, "confirm", "Ask for permission (F5)");
+    HxTTui_completer_add(app, demo.commands, "tools", "Show or hide the tool list (F2)");
+    HxTTui_completer_add(app, demo.commands, "quit", "Leave (Ctrl+C)");
+    demo.files = HxTTui_completer_create(app, demo.right, '@', 0);
+    list_files(&demo);
+
     demo.prompt = HxTTui_text_area_create(app, demo.right);
     HxTTui_set_border(app, demo.prompt, 1);
     HxTTui_set_title(app, demo.prompt, "prompt");
     HxTTui_set_size(app, demo.prompt, 5, 0);
+    HxTTui_completer_attach(app, demo.commands, demo.prompt);
+    HxTTui_completer_attach(app, demo.files, demo.prompt);
 
     demo.form = HxTTui_form_create(app, demo.right);
     HxTTui_set_border(app, demo.form, 1);
@@ -334,11 +518,12 @@ int main()
     for (const char* label : confirmLabels)
         HxTTui_list_add(app, demo.buttons, label);
 
-    demo.status = HxTTui_text_view_create(app, demo.right);
+    demo.status = HxTTui_status_create(app, demo.right);
     HxTTui_set_size(app, demo.status, 1, 0);
-    HxTTui_set_focusable(app, demo.status, 0);
     HxTTui_set_colors(app, demo.status, 0x000000, 0x5FAFFF);
     HxTTui_set_text(app, demo.status, help);
+    HxTTui_status_set_right(app, demo.status, "session 1");
+    HxTTui_status_set_tokens(app, demo.status, 0, ContextLimit);
 
     HxTTui_set_focus(app, demo.prompt);
     HxTTui_set_callback(app, on_event, &demo);

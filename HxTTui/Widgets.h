@@ -25,7 +25,12 @@ struct UiEvent {
         // Expander: opened or closed, `index` is 1 when open.
         Toggle,
         // Question form: the user backed out (Cancel or Esc).
-        Cancel
+        Cancel,
+        // Text view: a link was clicked, `text` holds its URL (the app opens it).
+        Link,
+        // Text area with a completer: the word being completed changed, `text` holds it without the
+        // trigger and `source` is the completer, so the app can refill its items.
+        Query
     };
 
     Kind kind = Kind::Terminal;
@@ -180,6 +185,8 @@ private:
     std::u32string_view displayText() const;
     // Display text index of the cluster in cell (x, y). Rows past the text give its end.
     size_t indexAt(int x, int y) const;
+    // Link id of the char in cell (x, y), 0 if none.
+    uint32_t linkAt(int x, int y) const;
     // Selected display text as [first, last), the cluster under each end included.
     std::pair<size_t, size_t> selectionRange() const;
 
@@ -194,6 +201,7 @@ private:
     mutable size_t dirtyFrom = 0;
     mutable int cacheWidth = -1;
     mutable MarkdownResume resume;
+    mutable bool markdownUsesWidth = false;
 
     // Display text indices of the press and of the mouse now.
     size_t selectionAnchor = 0;
@@ -226,11 +234,14 @@ private:
     mutable int scrollX = 0;
 };
 
+class Completer;
+
 // Multi-line input that wraps. Enter submits; Shift+Enter or Ctrl+Enter inserts a newline.
 // Up/Down at the first/last line are left to the app (e.g. for prompt history).
 class TextArea : public Panel {
 public:
     using Panel::Panel;
+    ~TextArea() override;
 
     void setText(std::string_view utf8);
     std::string text() const;
@@ -244,15 +255,30 @@ public:
     // Its wrapped lines, at least one.
     int measure(int width) const override;
 
+    // Pop-up lists this area drives (see Completer). Unlinked on either side's destruction.
+    void addCompleter(Completer* completer);
+    void removeCompleter(Completer* completer);
+    // Replaces the word being completed with the completer's pick; `andSubmit` then submits the text.
+    void accept(Completer& completer, bool andSubmit, UiEvents& out);
+
 private:
+    bool editKey(const TerminalEvent& event, UiEvents& out);
+    void submit(UiEvents& out);
     // Wrapped row holding the caret and the caret's column in it.
     void caretRowColumn(const std::vector<LineSpan>& lines, int& row, int& column) const;
     bool moveVertical(int delta);
     int viewTop(int caretRow) const;
+    // Where the word `completer` completes starts (at its trigger), npos when the caret isn't in one.
+    size_t tokenStart(const Completer& completer) const;
+    // Shows, filters or hides each completer for the word at the caret.
+    void updateCompleters(UiEvents* out);
+    // Up/Down/Tab/Enter/Esc while a completer is up.
+    bool completerKey(const TerminalEvent& event, UiEvents& out);
 
     std::u32string content;
     int caret = 0;
     mutable int scrollY = 0;
+    std::vector<Completer*> completers;
 };
 
 // Selectable list of single-line items.
@@ -284,12 +310,67 @@ protected:
     mutable int scroll = 0;
 };
 
+// Pop-up list of completions for a text area: "/" commands, "@" files and the like.
+// Put it next to the area (usually right above it, sized FitContent) and hand it to
+// TextArea::addCompleter. It stays hidden until the word at the caret starts with `trigger`; then it
+// shows the entries matching what follows (prefix first, then substring, then letters in order;
+// when no label matches, the descriptions that contain it).
+// Up/Down pick, Tab or Enter (or a click) puts the pick in, Esc closes it. Never takes the focus.
+// Each change of the typed word raises Query, so the app can refill the entries (e.g. list a folder).
+class Completer : public ListView {
+public:
+    explicit Completer(long id);
+    ~Completer() override;
+
+    char32_t trigger = U'/';
+    // Only at the very start of the input (commands), or at the start of any word (files).
+    bool startOnly = true;
+    // Enter puts the pick in and submits right away (commands run at once).
+    bool submitOnAccept = false;
+    int maxRows = 8;
+
+    void addEntry(std::string_view label, std::string_view description = {});
+    void clearEntries();
+    int entryCount() const { return static_cast<int>(entries.size()); }
+
+    // Keeps the entries matching `query`, best first, and selects the first one.
+    void filter(std::u32string_view query);
+    const std::u32string& query() const { return currentQuery; }
+    // Label of the selected match, empty if nothing matches.
+    std::u32string selectedLabel() const;
+
+    // Set by the text area: the caret is in a word this completer handles.
+    bool active = false;
+    // The word start Esc closed it at; it stays closed until the caret leaves that word.
+    size_t dismissedAt = std::u32string::npos;
+    TextArea* owner = nullptr;
+
+    bool focusable() const override { return false; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    int measure(int width) const override { return std::min(count(), maxRows) + frameHeight(width); }
+
+private:
+    struct Entry {
+        std::u32string label;
+        std::u32string description;
+    };
+
+    std::vector<Entry> entries;
+    // Entry index of each shown item.
+    std::vector<int> shown;
+    std::u32string currentQuery;
+};
+
 // Activity indicator with a label. Spins while active.
 class Spinner : public Panel {
 public:
     using Panel::Panel;
 
     static constexpr int FrameMs = 80;
+    static constexpr int FrameCount = 10;
+    // The spinner char for a frame (any int, wraps around).
+    static char32_t glyph(int frame);
 
     void setLabel(std::string_view utf8);
     void setActive(bool active);

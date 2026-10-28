@@ -1,4 +1,6 @@
 #include "Ui.h"
+#include "Unicode.h"
+#include "Utf8.h"
 
 #include <algorithm>
 
@@ -55,7 +57,7 @@ bool Ui::anyAnimating(const Panel& panel)
 
 bool Ui::animating() const
 {
-    return anyAnimating(*rootPanel);
+    return !toasts.empty() || anyAnimating(*rootPanel);
 }
 
 bool Ui::tickTree(Panel& panel, int64_t nowMs)
@@ -74,6 +76,52 @@ void Ui::tick(int64_t nowMs)
 {
     if (tickTree(*rootPanel, nowMs))
         markDirty();
+
+    for (Toast& t : toasts)
+        if (t.until == 0)
+            t.until = nowMs + t.durationMs;
+    size_t before = toasts.size();
+    std::erase_if(toasts, [nowMs](const Toast& t) { return nowMs >= t.until; });
+    if (toasts.size() != before)
+        markDirty();
+}
+
+void Ui::toast(std::string_view utf8, int durationMs, Color accent)
+{
+    std::u32string text;
+    for (char32_t ch : Utf8::decode(utf8))
+        if (ch != U'\r')
+            text += ch == U'\t' ? U' ' : ch;
+    if (static_cast<int>(toasts.size()) >= MaxToasts)
+        toasts.erase(toasts.begin());
+    toasts.push_back({ std::move(text), accent, std::max(1, durationMs) });
+    markDirty();
+}
+
+void Ui::drawToasts()
+{
+    // Boxes hug the right edge, one row from the top, stacked down.
+    int maxWidth = std::min(48, width - 2);
+    if (maxWidth < 5)
+        return;
+
+    Painter painter(back, { 0, 0, width, height });
+    int y = 1;
+    for (const Toast& t : toasts) {
+        std::vector<std::u32string> lines = wrapText(t.text, maxWidth - 4);
+        int textWidth = 0;
+        for (const std::u32string& line : lines)
+            textWidth = std::max(textWidth, Unicode::width(line));
+        Rect box{ width - 1 - (textWidth + 4), y, textWidth + 4, static_cast<int>(lines.size()) + 2 };
+        if (box.y + box.height > height)
+            break;
+
+        painter.fill(box, U' ', Style{});
+        painter.box(box, Style{ t.accent });
+        for (size_t i = 0; i < lines.size(); ++i)
+            painter.text(box.x + 2, box.y + 1 + static_cast<int>(i), lines[i], Style{});
+        y += box.height;
+    }
 }
 
 void Ui::setFocus(Panel* panel)
@@ -265,6 +313,7 @@ std::string Ui::render()
                     rootPanel->layout({ 0, 0, width, height });
     }
     drawTree(*rootPanel, { 0, 0, width, height });
+    drawToasts();
 
     std::string out = renderDiff(front, back);
 
