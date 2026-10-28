@@ -310,3 +310,133 @@ public:
         Assert::AreEqual(std::u32string(U"busy"), row.substr(2));
     }
 };
+
+// Ctrl+Backspace (or Alt+Backspace) deletes the word before the caret.
+TEST_CLASS(WordDeleteTests)
+{
+public:
+    TEST_METHOD(TextBoxDeletesTheLastWord)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "hello big world");
+        UiEvents out;
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("hello big "), box.text());
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("hello "), box.text());
+        Assert::AreEqual(6, box.cursorPos());
+    }
+
+    TEST_METHOD(SpacesBeforeTheCaretGoWithTheWord)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "one two   ");
+        UiEvents out;
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+
+        Assert::AreEqual(std::string("one "), box.text());
+    }
+
+    TEST_METHOD(PunctuationIsItsOwnWord)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "path/to/file.txt");
+        UiEvents out;
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("path/to/file."), box.text());
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("path/to/file"), box.text());
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("path/to/"), box.text());
+    }
+
+    TEST_METHOD(OnlyTheTextBeforeTheCaretGoes)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "alpha beta");
+        UiEvents out;
+        for (int i = 0; i < 2; ++i)
+            box.onKey(keyEvent(Key::Left), out);
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+
+        Assert::AreEqual(std::string("alpha ta"), box.text());
+        Assert::AreEqual(6, box.cursorPos());
+    }
+
+    TEST_METHOD(AltBackspaceDoesTheSame)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "one two");
+        UiEvents out;
+
+        box.onKey(keyEvent('\b', Modifier::Alt), out);
+
+        Assert::AreEqual(std::string("one "), box.text());
+    }
+
+    TEST_METHOD(PlainBackspaceStillDeletesOneChar)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        type(box, "one two");
+        UiEvents out;
+
+        box.onKey(keyEvent('\b'), out);
+
+        Assert::AreEqual(std::string("one tw"), box.text());
+    }
+
+    TEST_METHOD(AtTheStartNothingHappens)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        UiEvents out;
+
+        Assert::IsTrue(box.onKey(keyEvent('\b', Modifier::Ctrl), out));
+
+        Assert::AreEqual(std::string(), box.text());
+    }
+
+    TEST_METHOD(TextAreaStopsAtALineBreak)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 40, 3 });
+        UiEvents out;
+        type(area, "first line");
+        area.onKey(keyEvent('\r', Modifier::Shift), out);
+        type(area, "next");
+
+        area.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("first line\n"), area.text());
+
+        area.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("first line"), area.text());
+
+        area.onKey(keyEvent('\b', Modifier::Ctrl), out);
+        Assert::AreEqual(std::string("first "), area.text());
+    }
+
+    TEST_METHOD(AccentedWordsStayWhole)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 40, 1 });
+        UiEvents out;
+        type(box, "va ");
+        for (char32_t ch : std::u32string(U"perch\x00E9"))
+            box.onKey(keyEvent(static_cast<int>(ch)), out);
+
+        box.onKey(keyEvent('\b', Modifier::Ctrl), out);
+
+        Assert::AreEqual(std::string("va "), box.text());
+    }
+};

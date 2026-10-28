@@ -45,11 +45,18 @@ namespace {
         case VK_NEXT:   return Key::PageDown;
         case VK_INSERT: return Key::Insert;
         case VK_DELETE: return Key::Delete;
+        // Ctrl+Backspace types 0x7F, not 0x08: go by the key so Ctrl stays a modifier.
+        case VK_BACK:   return '\b';
         }
         if (vk >= VK_F1 && vk <= VK_F12)
             return Key::F1 + (vk - VK_F1);
         return 0;
     }
+}
+
+int TerminalWindows::virtualKey(WORD vk)
+{
+    return translateVirtualKey(vk);
 }
 
 TerminalWindows::~TerminalWindows()

@@ -54,6 +54,15 @@ public:
         assertKey(out[3], '\b');
     }
 
+    // Terminals send DEL for Backspace and BS for Ctrl+Backspace.
+    TEST_METHOD(CtrlBackspaceArrivesAsBackspaceWithCtrl)
+    {
+        auto out = parse("\x08\x1b\x7F");
+        Assert::AreEqual<size_t>(2, out.size());
+        assertKey(out[0], '\b', Modifier::Ctrl);
+        assertKey(out[1], '\b', Modifier::Alt);
+    }
+
     TEST_METHOD(ArrowsAndModifiers)
     {
         auto out = parse("\x1b[A\x1b[1;5C\x1b[1;2D");

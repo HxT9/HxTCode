@@ -12,8 +12,8 @@ namespace WidgetHelpers {
     // A key that types a char (no Ctrl/Alt shortcut, no control char).
     bool isPrintable(const TerminalEvent& event);
 
-    // Backspace, Delete, Left and Right, one cluster at a time.
-    void editAt(std::u32string& content, int& caret, int key);
+    // Backspace, Delete, Left and Right, one cluster at a time. Ctrl/Alt+Backspace deletes the word before the caret.
+    void editAt(std::u32string& content, int& caret, int key, int modifiers = Modifier::None);
 
     UiEvent widgetEvent(UiEvent::Kind kind, long source);
 }

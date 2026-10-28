@@ -31,6 +31,9 @@ public:
     // Win32 clipboard: works in any console host.
     void setClipboard(const std::string& utf8) override;
 
+    // The key a virtual key code stands for, 0 when the char it typed says it instead.
+    static int virtualKey(WORD vk);
+
 private:
     static BOOL WINAPI ctrlHandler(DWORD ctrlType);
 

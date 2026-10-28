@@ -41,6 +41,17 @@ namespace {
     }
 }
 
+TEST_CLASS(WindowsKeyTests)
+{
+public:
+    // The console gives Ctrl+Backspace as char 0x7F: the key, not the char, says what it is.
+    TEST_METHOD(BackspaceKeyIsBackspaceWhateverTheChar)
+    {
+        Assert::AreEqual(static_cast<int>('\b'), TerminalWindows::virtualKey(VK_BACK));
+        Assert::AreEqual(0, TerminalWindows::virtualKey('A'));
+    }
+};
+
 // Integration: goes through the real Win32 clipboard. The user's clipboard text is put back afterwards.
 TEST_CLASS(WindowsClipboardTests)
 {

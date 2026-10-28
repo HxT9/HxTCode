@@ -417,7 +417,7 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
         case Key::Delete:
         case Key::Left:
         case Key::Right:
-            editAt(custom, caret, event.key);
+            editAt(custom, caret, event.key, event.modifiers);
             customEdited();
             return true;
         case Key::Home:

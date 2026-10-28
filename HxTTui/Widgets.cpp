@@ -41,13 +41,44 @@ namespace WidgetHelpers {
         return event.key >= 0x20 && event.key != 0x7F && event.key < Key::Up && !ctrlOrAlt;
     }
 
-    // Backspace, Delete, Left and Right, one cluster at a time.
-    void editAt(std::u32string& content, int& caret, int key)
+    enum class CharClass { Space, Word, Other };
+
+    CharClass classOf(char32_t ch)
+    {
+        if (ch == U' ' || ch == U'\t')
+            return CharClass::Space;
+        // Anything past ASCII counts as a letter: accents, CJK, emoji stay whole.
+        if (ch >= 0x80 || ch == U'_' || (ch >= U'0' && ch <= U'9') || (ch >= U'a' && ch <= U'z') || (ch >= U'A' && ch <= U'Z'))
+            return CharClass::Word;
+        return CharClass::Other;
+    }
+
+    // Where the word before `at` starts: spaces first, then a run of letters or a run of punctuation.
+    // A line break is a word of its own.
+    size_t wordStartBefore(const std::u32string& content, size_t at)
+    {
+        if (at == 0)
+            return 0;
+        if (content[at - 1] == U'\n')
+            return at - 1;
+        size_t start = at;
+        while (start > 0 && classOf(content[start - 1]) == CharClass::Space)
+            --start;
+        if (start == 0 || content[start - 1] == U'\n')
+            return start;
+        CharClass run = classOf(content[start - 1]);
+        while (start > 0 && content[start - 1] != U'\n' && classOf(content[start - 1]) == run)
+            --start;
+        return start;
+    }
+
+    void editAt(std::u32string& content, int& caret, int key, int modifiers)
     {
         size_t at = static_cast<size_t>(caret);
         switch (key) {
         case '\b': {
-            size_t start = Unicode::prevCluster(content, at);
+            bool word = modifiers & (Modifier::Ctrl | Modifier::Alt);
+            size_t start = word ? wordStartBefore(content, at) : Unicode::prevCluster(content, at);
             content.erase(start, at - start);
             caret = static_cast<int>(start);
             break;
@@ -618,7 +649,7 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
     case Key::Delete:
     case Key::Left:
     case Key::Right:
-        editAt(content, caret, event.key);
+        editAt(content, caret, event.key, event.modifiers);
         return true;
     case Key::Home:
         caret = 0;
@@ -917,7 +948,7 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
     case Key::Delete:
     case Key::Left:
     case Key::Right:
-        editAt(content, caret, event.key);
+        editAt(content, caret, event.key, event.modifiers);
         return true;
     case Key::Home: {
         size_t lineStart = caret == 0 ? std::u32string::npos : content.rfind(U'\n', caret - 1);

@@ -362,13 +362,16 @@ size_t InputParser::parseChar(size_t offset, bool alt, std::deque<TerminalEvent>
     case 0x7F:
         code = '\b';
         break;
+    // Backspace sends DEL, so a BS byte is Ctrl+Backspace (or Ctrl+H).
+    case '\b':
+        modifiers |= Modifier::Ctrl;
+        break;
     case 0x00:
         code = ' ';
         modifiers |= Modifier::Ctrl;
         break;
     case '\r':
     case '\t':
-    case '\b':
     case 0x1B:
         break;
     default:
