@@ -3,6 +3,8 @@
 #include "Utf8.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <tuple>
 
 Ui::Ui()
     : rootPanel(std::make_unique<Panel>(RootId))
@@ -163,6 +165,46 @@ void Ui::focusNext(bool backwards)
     setFocus(order[backwards ? (index + count - 1) % count : (index + 1) % count]);
 }
 
+bool Ui::focusToward(int arrow)
+{
+    if (!focused)
+        return false;
+    bool vertical = arrow == Key::Up || arrow == Key::Down;
+    bool forward = arrow == Key::Down || arrow == Key::Right;
+    Rect from = focused->rect();
+
+    std::vector<Panel*> candidates;
+    collectFocusable(*rootPanel, candidates);
+
+    // Best: overlapping across the move, then nearest along it, then nearest across, then most aligned.
+    Panel* best = nullptr;
+    std::tuple<bool, int, int, int> bestScore;
+    for (Panel* panel : candidates) {
+        Rect to = panel->rect();
+        if (panel == focused || to.empty())
+            continue;
+        int gap = vertical
+            ? (forward ? to.y - (from.y + from.height) : from.y - (to.y + to.height))
+            : (forward ? to.x - (from.x + from.width) : from.x - (to.x + to.width));
+        if (gap < 0)
+            continue;
+        int fromStart = vertical ? from.x : from.y;
+        int fromEnd = fromStart + (vertical ? from.width : from.height);
+        int toStart = vertical ? to.x : to.y;
+        int toEnd = toStart + (vertical ? to.width : to.height);
+        int apart = std::max(0, std::max(fromStart, toStart) - std::min(fromEnd, toEnd));
+        std::tuple<bool, int, int, int> score{ apart > 0, gap, apart, std::abs(toStart - fromStart) };
+        if (!best || score < bestScore) {
+            best = panel;
+            bestScore = score;
+        }
+    }
+    if (!best)
+        return false;
+    setFocus(best);
+    return true;
+}
+
 void Ui::resize(int w, int h)
 {
     if (w == width && h == height)
@@ -221,6 +263,10 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
             focusNext(event.modifiers & Modifier::Shift);
             return;
         }
+
+        bool arrow = event.key == Key::Up || event.key == Key::Down || event.key == Key::Left || event.key == Key::Right;
+        if (arrow && event.modifiers == Modifier::None && focused && focused->arrowsMoveFocus() && focusToward(event.key))
+            return;
         passThrough.source = focused ? focused->id() : 0;
         break;
     }

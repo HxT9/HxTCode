@@ -91,6 +91,8 @@ public:
     virtual bool reveal(const Panel& /*descendant*/) { return false; }
 
     virtual bool focusable() const { return false; }
+    // An arrow the focused panel doesn't use moves the focus to the next panel that way, unless this says no.
+    virtual bool arrowsMoveFocus() const { return true; }
     virtual void draw(Painter& painter, bool focused) const;
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
@@ -254,6 +256,8 @@ public:
     std::string selectedText() const;
 
     bool focusable() const override { return canFocus; }
+    // Up/Down past the first/last line belong to the app (prompt history).
+    bool arrowsMoveFocus() const override { return false; }
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;

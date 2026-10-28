@@ -36,6 +36,8 @@ public:
     void setFocus(Panel* panel);
     // Tab order is the tree's depth-first order.
     void focusNext(bool backwards = false);
+    // Focuses the nearest focusable panel past the focused one in the arrow's direction. False when there is none.
+    bool focusToward(int arrow);
 
     void resize(int width, int height);
     void markDirty() { dirty = true; }

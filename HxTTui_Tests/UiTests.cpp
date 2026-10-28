@@ -1,5 +1,6 @@
 #include "TestHelpers.h"
 #include "Ui.h"
+#include "Components.h"
 
 using namespace Microsoft::VisualStudio::CppUnitTestFramework;
 
@@ -285,5 +286,169 @@ public:
         std::string frame = t.ui.render();
 
         Assert::AreNotEqual(std::string::npos, frame.find("\x1b[?25l"));
+    }
+};
+
+namespace {
+    // A settings-like page:
+    //   [ top box            ]
+    //   [ left ] [ right ]      two choice lists in a row
+    //   [ below-left ] [ below-right ]
+    struct ArrowLayout {
+        Ui ui;
+        TextBox* top;
+        ChoiceList* left;
+        ChoiceList* right;
+        TextBox* belowLeft;
+        TextBox* belowRight;
+
+        ArrowLayout()
+        {
+            ui.resize(40, 12);
+            top = ui.create<TextBox>(Ui::RootId);
+            top->border = true;
+            top->fixedSize = 3;
+
+            Panel* row = ui.create<Panel>(Ui::RootId);
+            row->direction = Direction::Row;
+            row->fixedSize = 3;
+            left = ui.create<ChoiceList>(row->id());
+            left->border = true;
+            left->addOption("a");
+            right = ui.create<ChoiceList>(row->id());
+            right->border = true;
+            right->addOption("b");
+
+            Panel* bottom = ui.create<Panel>(Ui::RootId);
+            bottom->direction = Direction::Row;
+            bottom->fixedSize = 3;
+            belowLeft = ui.create<TextBox>(bottom->id());
+            belowLeft->border = true;
+            belowRight = ui.create<TextBox>(bottom->id());
+            belowRight->border = true;
+            ui.render();
+        }
+
+        UiEvents press(int key, int modifiers = Modifier::None)
+        {
+            UiEvents out;
+            ui.dispatch(keyEvent(key, modifiers), out);
+            ui.render();
+            return out;
+        }
+    };
+}
+
+// Arrows no widget uses move the focus to the nearest panel that way.
+TEST_CLASS(ArrowFocusTests)
+{
+public:
+    TEST_METHOD(DownGoesToThePanelBelow)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.top);
+
+        Assert::AreEqual<size_t>(0, t.press(Key::Down).size());
+
+        Assert::IsTrue(t.ui.focus() == t.left);
+    }
+
+    TEST_METHOD(UpComesBack)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.left);
+
+        t.press(Key::Up);
+
+        Assert::IsTrue(t.ui.focus() == t.top);
+    }
+
+    TEST_METHOD(LeftAndRightGoSideways)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.left);
+
+        t.press(Key::Right);
+        Assert::IsTrue(t.ui.focus() == t.right);
+
+        t.press(Key::Left);
+        Assert::IsTrue(t.ui.focus() == t.left);
+    }
+
+    TEST_METHOD(DownPicksThePanelRightBelow)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.right);
+
+        t.press(Key::Down);
+
+        Assert::IsTrue(t.ui.focus() == t.belowRight);
+    }
+
+    TEST_METHOD(NothingThatWayLetsTheKeyReachTheApp)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.belowLeft);
+
+        UiEvents out = t.press(Key::Down);
+
+        Assert::IsTrue(t.ui.focus() == t.belowLeft);
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::AreEqual(static_cast<int>(Key::Down), out[0].terminal.key);
+    }
+
+    TEST_METHOD(AWidgetThatUsesTheArrowKeepsIt)
+    {
+        ArrowLayout t;
+        t.left->addOption("second");
+        t.ui.setFocus(t.left);
+
+        t.press(Key::Down);
+        Assert::IsTrue(t.ui.focus() == t.left);
+
+        t.press(Key::Down);
+        Assert::IsTrue(t.ui.focus() == t.belowLeft);
+    }
+
+    TEST_METHOD(HiddenAndUnfocusablePanelsAreSkipped)
+    {
+        ArrowLayout t;
+        t.left->visible = false;
+        t.right->canFocus = false;
+        t.ui.render();
+        t.ui.setFocus(t.top);
+
+        t.press(Key::Down);
+
+        Assert::IsTrue(t.ui.focus() == t.belowLeft);
+    }
+
+    TEST_METHOD(ArrowsWithModifiersDontMoveFocus)
+    {
+        ArrowLayout t;
+        t.ui.setFocus(t.top);
+
+        t.press(Key::Down, Modifier::Shift);
+
+        Assert::IsTrue(t.ui.focus() == t.top);
+    }
+
+    // Up/Down at a prompt's edge are the app's (history), so a text area never jumps away.
+    TEST_METHOD(TextAreaKeepsUpAndDownForTheApp)
+    {
+        Ui ui;
+        ui.resize(30, 8);
+        TextBox* above = ui.create<TextBox>(Ui::RootId);
+        above->fixedSize = 1;
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        ui.setFocus(prompt);
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(keyEvent(Key::Up), out);
+
+        Assert::IsTrue(ui.focus() == prompt);
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::AreEqual(static_cast<int>(Key::Up), out[0].terminal.key);
     }
 };
