@@ -1,13 +1,14 @@
 #include "Widgets.h"
+#include "WidgetHelpers.h"
 #include "Markdown.h"
 #include "Unicode.h"
 #include "Utf8.h"
 
 #include <algorithm>
 
-namespace {
+namespace WidgetHelpers {
     // Tabs become spaces and carriage returns go away, so text can be measured by width.
-    std::u32string sanitize(std::string_view utf8, bool singleLine = false)
+    std::u32string sanitize(std::string_view utf8, bool singleLine)
     {
         std::u32string out;
         for (char32_t ch : Utf8::decode(utf8)) {
@@ -72,6 +73,8 @@ namespace {
     }
 }
 
+using namespace WidgetHelpers;
+
 Panel* Panel::add(std::unique_ptr<Panel> child)
 {
     child->parentPanel = this;
@@ -92,20 +95,23 @@ std::unique_ptr<Panel> Panel::remove(Panel* child)
     return owned;
 }
 
-void Panel::layout(const Rect& r)
+std::vector<int> Panel::childSizes(int total, int cross) const
 {
-    area = r;
-    Rect inner = contentRect();
+    // Fitted children only make sense along a column: measure() gives a height.
     bool column = direction == Direction::Column;
-    int total = column ? inner.height : inner.width;
+    auto fixedOf = [&](const Panel& child) {
+        if (child.fixedSize > 0)
+            return child.fixedSize;
+        return child.fixedSize == FitContent && column ? child.measure(cross) : 0;
+    };
 
     int fixedTotal = 0;
     int flexTotal = 0;
     for (const auto& child : childPanels) {
         if (!child->visible)
             continue;
-        if (child->fixedSize > 0)
-            fixedTotal += child->fixedSize;
+        if (int fixed = fixedOf(*child); fixed > 0 || child->fixedSize == FitContent)
+            fixedTotal += fixed;
         else
             flexTotal += std::max(0, child->flex);
     }
@@ -115,15 +121,16 @@ void Panel::layout(const Rect& r)
     int flexWeightLeft = flexTotal;
     int offset = 0;
 
+    std::vector<int> sizes;
     for (const auto& child : childPanels) {
         if (!child->visible) {
-            child->layout({ inner.x, inner.y, 0, 0 });
+            sizes.push_back(0);
             continue;
         }
 
         int size;
-        if (child->fixedSize > 0) {
-            size = std::min(child->fixedSize, std::max(0, total - offset));
+        if (int fixed = fixedOf(*child); fixed > 0 || child->fixedSize == FitContent) {
+            size = std::min(fixed, std::max(0, total - offset));
         }
         else {
             int weight = std::max(0, child->flex);
@@ -136,13 +143,70 @@ void Panel::layout(const Rect& r)
             flexWeightLeft -= weight;
         }
         size = std::min(size, std::max(0, total - offset));
-
-        Rect childRect = column
-            ? Rect{ inner.x, inner.y + offset, inner.width, size }
-            : Rect{ inner.x + offset, inner.y, size, inner.height };
-        child->layout(childRect);
+        sizes.push_back(size);
         offset += size;
     }
+    return sizes;
+}
+
+void Panel::layout(const Rect& r)
+{
+    area = r;
+    Rect inner = contentRect();
+    bool column = direction == Direction::Column;
+    std::vector<int> sizes = column ? childSizes(inner.height, inner.width) : childSizes(inner.width, inner.height);
+
+    int offset = 0;
+    for (size_t i = 0; i < childPanels.size(); ++i) {
+        Panel& child = *childPanels[i];
+        if (!child.visible) {
+            child.layout({ inner.x, inner.y, 0, 0 });
+            continue;
+        }
+        Rect childRect = column
+            ? Rect{ inner.x, inner.y + offset, inner.width, sizes[i] }
+            : Rect{ inner.x + offset, inner.y, sizes[i], inner.height };
+        child.layout(childRect);
+        offset += sizes[i];
+    }
+}
+
+namespace {
+    // Tall enough that no frame or content ever runs out of rows.
+    constexpr int MeasureHeight = 1 << 20;
+}
+
+int Panel::frameHeight(int width) const
+{
+    return MeasureHeight - contentIn({ 0, 0, width, MeasureHeight }).height;
+}
+
+int Panel::contentWidth(int width) const
+{
+    return contentIn({ 0, 0, width, MeasureHeight }).width;
+}
+
+int Panel::stackedHeight(const Panel& child, int width)
+{
+    return child.fixedSize > 0 ? child.fixedSize : child.measure(width);
+}
+
+int Panel::measure(int width) const
+{
+    int inner = contentWidth(width);
+    int total = 0;
+    if (direction == Direction::Column) {
+        for (const auto& child : childPanels)
+            if (child->visible)
+                total += stackedHeight(*child, inner);
+    }
+    else {
+        std::vector<int> widths = childSizes(inner, 0);
+        for (size_t i = 0; i < childPanels.size(); ++i)
+            if (childPanels[i]->visible)
+                total = std::max(total, childPanels[i]->measure(widths[i]));
+    }
+    return total + frameHeight(width);
 }
 
 void Panel::draw(Painter& painter, bool focused) const
@@ -260,10 +324,9 @@ void TextView::setMarkdown(bool enabled)
     changed(0);
 }
 
-const TextView::Rendered& TextView::rendered() const
+const TextView::Rendered& TextView::rendered(int width) const
 {
     constexpr size_t Clean = SIZE_MAX;
-    int width = contentRect().width;
     if (dirtyFrom == Clean && cacheWidth == width)
         return cache;
 
@@ -311,9 +374,14 @@ const TextView::Rendered& TextView::rendered() const
     return cache;
 }
 
+int TextView::measure(int width) const
+{
+    return static_cast<int>(rendered(contentWidth(width)).lines.size()) + frameHeight(width);
+}
+
 int TextView::maxScroll() const
 {
-    int lines = static_cast<int>(rendered().lines.size());
+    int lines = static_cast<int>(rendered(contentRect().width).lines.size());
     return std::max(0, lines - contentRect().height);
 }
 
@@ -335,7 +403,7 @@ void TextView::draw(Painter& painter, bool focused) const
     Panel::draw(painter, focused);
 
     Rect inner = contentRect();
-    const Rendered& view = rendered();
+    const Rendered& view = rendered(inner.width);
     const std::u32string& text = markdownEnabled ? view.text : content;
     const std::vector<Style>& textStyles = markdownEnabled ? view.styles : styles;
     int top = scrollTop();
@@ -361,6 +429,8 @@ void TextView::draw(Painter& painter, bool focused) const
 
 bool TextView::onKey(const TerminalEvent& event, UiEvents&)
 {
+    if (maxScroll() == 0)
+        return false;
     int page = std::max(1, contentRect().height - 1);
     switch (event.key) {
     case Key::Up:       scrollBy(-1); return true;
@@ -378,6 +448,8 @@ bool TextView::onMouse(const TerminalEvent& event, UiEvents& out)
     Rect inner = contentRect();
     switch (event.mouse) {
     case MouseAction::Wheel:
+        if (maxScroll() == 0)
+            return false;
         scrollBy(event.key == MouseButton::WheelUp ? -3 : 3);
         return true;
 
@@ -419,13 +491,13 @@ bool TextView::onMouse(const TerminalEvent& event, UiEvents& out)
 
 std::u32string_view TextView::displayText() const
 {
-    const Rendered& view = rendered();
+    const Rendered& view = rendered(contentRect().width);
     return markdownEnabled ? std::u32string_view(view.text) : std::u32string_view(content);
 }
 
 size_t TextView::indexAt(int x, int y) const
 {
-    const Rendered& view = rendered();
+    const Rendered& view = rendered(contentRect().width);
     std::u32string_view text = displayText();
     Rect inner = contentRect();
     if (view.lines.empty())
@@ -728,6 +800,12 @@ bool TextArea::onPaste(const std::string& utf8, UiEvents&)
     content.insert(caret, text);
     caret += static_cast<int>(text.size());
     return true;
+}
+
+int TextArea::measure(int width) const
+{
+    int lines = static_cast<int>(wrapLines(content, std::max(1, contentWidth(width) - 1)).size());
+    return std::max(1, lines) + frameHeight(width);
 }
 
 bool TextArea::cursor(int& x, int& y) const

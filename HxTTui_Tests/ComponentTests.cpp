@@ -1,0 +1,612 @@
+#include "TestHelpers.h"
+#include "Components.h"
+#include "Ui.h"
+
+using namespace Microsoft::VisualStudio::CppUnitTestFramework;
+
+namespace {
+    ScreenBuffer drawn(const Panel& panel, int width, int height, bool focused = true)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(width, height);
+        Painter painter(buffer, { 0, 0, width, height });
+        panel.draw(painter, focused);
+        return buffer;
+    }
+
+    std::u32string row(const Panel& panel, int width, int height, int y, bool focused = true)
+    {
+        return trimRight(drawn(panel, width, height, focused).row(y));
+    }
+
+    void send(Panel& panel, const char* keys, UiEvents& out)
+    {
+        for (const char* c = keys; *c; ++c)
+            panel.onKey(keyEvent(*c), out);
+    }
+
+    MessageView* addMessage(Ui& ui, long parent, const char* label, const char* text)
+    {
+        MessageView* message = ui.create<MessageView>(parent);
+        message->label = Utf8::decode(label);
+        message->setText(text);
+        return message;
+    }
+}
+
+TEST_CLASS(ScrollViewTests)
+{
+public:
+    TEST_METHOD(StacksChildrenAsTallAsTheirContent)
+    {
+        Ui ui;
+        ui.resize(20, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        MessageView* first = addMessage(ui, scroll->id(), "you", "hi");
+        TextView* second = ui.create<TextView>(scroll->id());
+        second->setText("a\nb\nc");
+        ui.render();
+
+        Assert::IsTrue(Rect{ 0, 0, 20, 2 } == first->rect());
+        Assert::IsTrue(Rect{ 0, 2, 20, 3 } == second->rect());
+        Assert::AreEqual(5, scroll->contentHeight());
+    }
+
+    TEST_METHOD(GapSeparatesChildren)
+    {
+        Ui ui;
+        ui.resize(20, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        scroll->gap = 1;
+        addMessage(ui, scroll->id(), "a", "1");
+        MessageView* second = addMessage(ui, scroll->id(), "b", "2");
+        ui.render();
+
+        Assert::AreEqual(3, second->rect().y);
+    }
+
+    TEST_METHOD(FollowsTheBottomAndShowsAScrollbar)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        MessageView* last = nullptr;
+        for (int i = 0; i < 10; ++i)
+            last = addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+
+        Assert::AreEqual(15, scroll->scrollTop());
+        Assert::AreEqual(3, last->rect().y);
+        Assert::AreEqual(19, last->rect().width);
+        Assert::AreEqual<uint32_t>(0x2503, ui.screen().at(19, 4).ch);  // thumb at the bottom
+    }
+
+    TEST_METHOD(ScrollingUpStopsFollowing)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::WheelUp, 5, 2), out);
+        ui.render();
+        Assert::AreEqual(12, scroll->scrollTop());
+
+        addMessage(ui, scroll->id(), "agent", "more");
+        ui.render();
+        Assert::AreEqual(12, scroll->scrollTop());
+    }
+
+    // The wheel over a message that has nothing to scroll reaches the scroll view.
+    TEST_METHOD(WheelOverAMessageScrollsTheView)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::WheelUp, 5, 2), out);
+
+        Assert::AreEqual<size_t>(0, out.size());
+        ui.render();
+        Assert::AreEqual(12, scroll->scrollTop());
+    }
+
+    TEST_METHOD(FocusingAChildScrollsItIntoView)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        ChoiceList* question = ui.create<ChoiceList>(scroll->id());
+        question->addOption("yes");
+        question->addOption("no");
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+        Assert::IsTrue(question->rect().y < 0);
+
+        ui.setFocus(question);
+        ui.render();
+
+        Assert::AreEqual(0, question->rect().y);
+        Assert::AreEqual(std::u32string(U"( ) yes"), ui.screen().row(0).substr(0, 7));
+    }
+
+    TEST_METHOD(KeysScrollWhenFocused)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.setFocus(scroll);
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(keyEvent(Key::Home), out);
+        ui.render();
+        Assert::AreEqual(0, scroll->scrollTop());
+
+        ui.dispatch(keyEvent(Key::End), out);
+        ui.render();
+        Assert::AreEqual(15, scroll->scrollTop());
+    }
+};
+
+TEST_CLASS(MessageViewTests)
+{
+public:
+    TEST_METHOD(DrawsBarLabelAndIndentedMarkdown)
+    {
+        MessageView message(2);
+        message.label = U"agent";
+        message.accent = 0x112233;
+        message.setText("**done**");
+        message.layout({ 0, 0, 20, message.measure(20) });
+
+        ScreenBuffer screen = drawn(message, 20, 2);
+
+        Assert::AreEqual(2, message.measure(20));
+        Assert::AreEqual<uint32_t>(0x258E, screen.at(0, 0).ch);
+        Assert::AreEqual<uint32_t>(0x258E, screen.at(0, 1).ch);
+        Assert::AreEqual(0x112233, screen.at(0, 1).style.fg);
+        Assert::AreEqual(std::u32string(U"agent"), trimRight(screen.row(0)).substr(2));
+        Assert::AreEqual(std::u32string(U"done"), trimRight(screen.row(1)).substr(2));
+        Assert::IsTrue(screen.at(2, 1).style.attrs & Attr::Bold);
+    }
+
+    TEST_METHOD(IsSkippedByTab)
+    {
+        MessageView message(2);
+        Assert::IsFalse(message.focusable());
+    }
+};
+
+TEST_CLASS(ExpanderTests)
+{
+public:
+    TEST_METHOD(ClosedShowsOnlyTheHeader)
+    {
+        Ui ui;
+        ui.resize(20, 6);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->title = U"read_file";
+        TextView* output = ui.create<TextView>(tool->id());
+        output->setText("contents");
+        ui.render();
+
+        Assert::AreEqual(1, tool->rect().height);
+        Assert::AreEqual<uint32_t>(0x25B8, ui.screen().at(0, 0).ch);
+        Assert::AreEqual(std::u32string::npos, ui.screen().row(1).find(U"contents"));
+    }
+
+    TEST_METHOD(EnterOpensAndRaisesToggle)
+    {
+        Ui ui;
+        ui.resize(20, 6);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->title = U"read_file";
+        TextView* output = ui.create<TextView>(tool->id());
+        output->setText("contents");
+        ui.setFocus(tool);
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(keyEvent('\r'), out);
+        ui.render();
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Toggle);
+        Assert::AreEqual(1, out[0].index);
+        Assert::AreEqual(2, tool->rect().height);
+        Assert::AreEqual<uint32_t>(0x25BE, ui.screen().at(0, 0).ch);
+        Assert::AreEqual(std::u32string(U"contents"), trimRight(ui.screen().row(1)).substr(2));
+    }
+
+    TEST_METHOD(ClickOnTheHeaderToggles)
+    {
+        Expander tool(2);
+        tool.layout({ 0, 0, 20, 3 });
+        UiEvents out;
+
+        Assert::IsTrue(tool.onMouse(mouseEvent(MouseButton::Left, 4, 0), out));
+        Assert::IsTrue(tool.expanded());
+        Assert::IsFalse(tool.onMouse(mouseEvent(MouseButton::Left, 4, 1), out));
+        Assert::IsTrue(tool.expanded());
+    }
+
+    TEST_METHOD(LeftClosesRightOpens)
+    {
+        Expander tool(2);
+        UiEvents out;
+        Assert::IsFalse(tool.onKey(keyEvent(Key::Left), out));
+        Assert::IsTrue(tool.onKey(keyEvent(Key::Right), out));
+        Assert::IsTrue(tool.expanded());
+        Assert::IsTrue(tool.onKey(keyEvent(Key::Left), out));
+        Assert::IsFalse(tool.expanded());
+    }
+
+    TEST_METHOD(HiddenChildrenAreSkippedByTab)
+    {
+        Ui ui;
+        ui.resize(20, 6);
+        Expander* tool = ui.create<Expander>(Ui::RootId);
+        TextBox* inside = ui.create<TextBox>(tool->id());
+        ui.setFocus(tool);
+
+        ui.focusNext();
+        Assert::IsTrue(ui.focus() == tool);
+
+        tool->setExpanded(true);
+        ui.focusNext();
+        Assert::IsTrue(ui.focus() == inside);
+    }
+};
+
+TEST_CLASS(ChoiceListTests)
+{
+public:
+    // Enter checks the option under the cursor; it never submits.
+    TEST_METHOD(EnterChecksInsteadOfSubmitting)
+    {
+        ChoiceList choice(2);
+        choice.layout({ 0, 0, 20, 3 });
+        choice.addOption("Rust");
+        choice.addOption("C++");
+        UiEvents out;
+
+        choice.onKey(keyEvent(' '), out);
+        choice.onKey(keyEvent(Key::Down), out);
+        choice.onKey(keyEvent('\r'), out);
+
+        Assert::IsFalse(choice.checked(0));
+        Assert::IsTrue(choice.checked(1));
+        Assert::AreEqual<size_t>(2, out.size());
+        for (const UiEvent& e : out)
+            Assert::IsTrue(e.kind == UiEvent::Kind::Select);
+        Assert::AreEqual(1, out[1].index);
+    }
+
+    TEST_METHOD(MultiFlipsWithSpaceOrEnter)
+    {
+        ChoiceList choice(2);
+        choice.multi = true;
+        choice.addOption("unit");
+        choice.addOption("e2e");
+        UiEvents out;
+
+        choice.onKey(keyEvent('\r'), out);
+        choice.onKey(keyEvent(Key::Down), out);
+        choice.onKey(keyEvent(' '), out);
+        choice.onKey(keyEvent('\r'), out);
+
+        Assert::IsTrue(choice.checked(0));
+        Assert::IsFalse(choice.checked(1));
+    }
+
+    TEST_METHOD(DrawsRadioButtonsAndCheckboxes)
+    {
+        ChoiceList single(2);
+        single.layout({ 0, 0, 20, 2 });
+        single.addOption("a");
+        single.addOption("b");
+        single.setChecked(1, true);
+        Assert::AreEqual(std::u32string(U"( ) a"), row(single, 20, 2, 0));
+        Assert::AreEqual(std::u32string(U"(\x2022) b"), row(single, 20, 2, 1));
+
+        ChoiceList multi(3);
+        multi.multi = true;
+        multi.layout({ 0, 0, 20, 2 });
+        multi.addOption("a");
+        multi.setChecked(0, true);
+        Assert::AreEqual(std::u32string(U"[x] a"), row(multi, 20, 2, 0));
+    }
+
+    TEST_METHOD(CustomRowShowsPlaceholderThenTypedText)
+    {
+        ChoiceList choice(2);
+        choice.layout({ 0, 0, 30, 2 });
+        choice.addOption("a");
+        choice.setCustom("Other", "type here");
+        Assert::AreEqual(std::u32string(U"( ) Other: type here"), row(choice, 30, 2, 1));
+
+        UiEvents out;
+        choice.onKey(keyEvent(Key::Down), out);
+        send(choice, "zig", out);
+
+        Assert::AreEqual(std::u32string(U"(\x2022) Other: zig"), row(choice, 30, 2, 1));
+        Assert::IsTrue(choice.checked(1));
+        int x = 0, y = 0;
+        Assert::IsTrue(choice.cursor(x, y));
+        Assert::AreEqual(14, x);
+        Assert::AreEqual(1, y);
+    }
+
+    TEST_METHOD(EnterKeepsATypedCustomAnswerChecked)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        choice.onKey(keyEvent(Key::Down), out);
+        send(choice, "zig", out);
+        choice.onKey(keyEvent('\r'), out);
+
+        Assert::IsTrue(choice.checked(1));
+        Assert::AreEqual(std::string("zig"), choice.customText());
+        Assert::AreEqual<size_t>(0, out.size());
+    }
+
+    TEST_METHOD(EmptyCustomRowIsNoAnswer)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        choice.onKey(keyEvent(Key::Down), out);
+
+        Assert::IsTrue(choice.onKey(keyEvent('\r'), out));
+        Assert::AreEqual<size_t>(0, out.size());
+        Assert::IsFalse(choice.answered());
+    }
+
+    TEST_METHOD(ErasingTheCustomTextUnpicksIt)
+    {
+        ChoiceList choice(2);
+        choice.multi = true;
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        choice.onKey(keyEvent(Key::Down), out);
+        send(choice, "x", out);
+        Assert::IsTrue(choice.checked(1));
+
+        choice.onKey(keyEvent('\b'), out);
+        Assert::IsFalse(choice.checked(1));
+    }
+
+    TEST_METHOD(TypingOnAnOptionStartsTheCustomAnswer)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        send(choice, "go", out);
+
+        Assert::AreEqual(1, choice.cursorRow());
+        Assert::AreEqual(std::string("go"), choice.customText());
+    }
+
+    TEST_METHOD(DigitsPickByNumber)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.addOption("b");
+        UiEvents out;
+        choice.onKey(keyEvent('2'), out);
+        Assert::IsTrue(choice.checked(1));
+        Assert::AreEqual(1, choice.cursorRow());
+    }
+
+    TEST_METHOD(UpAndDownAtTheEdgesAreLeftToTheParent)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        UiEvents out;
+        Assert::IsFalse(choice.onKey(keyEvent(Key::Up), out));
+        Assert::IsFalse(choice.onKey(keyEvent(Key::Down), out));
+    }
+
+    TEST_METHOD(ClickPicksTheRow)
+    {
+        ChoiceList choice(2);
+        choice.layout({ 0, 0, 20, 3 });
+        choice.addOption("a");
+        choice.addOption("b");
+        UiEvents out;
+        Assert::IsTrue(choice.onMouse(mouseEvent(MouseButton::Left, 3, 1), out));
+        Assert::IsTrue(choice.checked(1));
+    }
+
+    TEST_METHOD(PasteGoesIntoTheCustomRow)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        Assert::IsTrue(choice.onPaste("two\nlines", out));
+        Assert::AreEqual(std::string("two lines"), choice.customText());
+        Assert::IsTrue(choice.checked(1));
+    }
+
+    TEST_METHOD(MeasureCountsTheCustomRow)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.addOption("b");
+        Assert::AreEqual(2, choice.measure(20));
+        choice.setCustom("Other", "");
+        Assert::AreEqual(3, choice.measure(20));
+        choice.border = true;
+        Assert::AreEqual(5, choice.measure(20));
+    }
+};
+
+TEST_CLASS(ButtonRowTests)
+{
+public:
+    TEST_METHOD(DrawsButtonsInARow)
+    {
+        ButtonRow buttons(2);
+        buttons.layout({ 0, 0, 30, 1 });
+        buttons.addItem("Yes");
+        buttons.addItem("No");
+        Assert::AreEqual(std::u32string(U"[ Yes ]  [ No ]"), row(buttons, 30, 1, 0));
+        Assert::AreEqual(Theme::Selection, drawn(buttons, 30, 1).at(0, 0).style.bg);
+    }
+
+    TEST_METHOD(RightThenEnterActivatesTheSecond)
+    {
+        ButtonRow buttons(2);
+        buttons.addItem("Yes");
+        buttons.addItem("No");
+        UiEvents out;
+        buttons.onKey(keyEvent(Key::Right), out);
+        buttons.onKey(keyEvent('\r'), out);
+
+        Assert::AreEqual<size_t>(2, out.size());
+        Assert::IsTrue(out[1].kind == UiEvent::Kind::Activate);
+        Assert::AreEqual(1, out[1].index);
+    }
+
+    TEST_METHOD(FirstLetterActivates)
+    {
+        ButtonRow buttons(2);
+        buttons.addItem("Yes");
+        buttons.addItem("No");
+        UiEvents out;
+        Assert::IsTrue(buttons.onKey(keyEvent('n'), out));
+        Assert::IsTrue(out.back().kind == UiEvent::Kind::Activate);
+        Assert::AreEqual(1, out.back().index);
+        Assert::IsFalse(buttons.onKey(keyEvent('q'), out));
+    }
+
+    TEST_METHOD(ClickActivatesTheButtonUnderTheMouse)
+    {
+        ButtonRow buttons(2);
+        buttons.layout({ 0, 0, 30, 1 });
+        buttons.addItem("Yes");
+        buttons.addItem("No");
+        UiEvents out;
+        Assert::IsTrue(buttons.onMouse(mouseEvent(MouseButton::Left, 10, 0), out));
+        Assert::AreEqual(1, out.back().index);
+        Assert::IsFalse(buttons.onMouse(mouseEvent(MouseButton::Left, 7, 0), out));  // the gap
+    }
+};
+
+TEST_CLASS(TabBarTests)
+{
+public:
+    TEST_METHOD(DrawsTabsWithSeparators)
+    {
+        TabBar tabs(2);
+        tabs.layout({ 0, 0, 30, 1 });
+        tabs.addItem("one");
+        tabs.addItem("two");
+        ScreenBuffer screen = drawn(tabs, 30, 1);
+
+        Assert::AreEqual(std::u32string(U" one \x2502 two"), trimRight(screen.row(0)));
+        Assert::IsTrue(screen.at(1, 0).style.attrs & Attr::Underline);
+        Assert::IsTrue(screen.at(7, 0).style.attrs & Attr::Dim);
+    }
+
+    TEST_METHOD(ArrowsAndClicksSwitchTabs)
+    {
+        TabBar tabs(2);
+        tabs.layout({ 0, 0, 30, 1 });
+        tabs.addItem("one");
+        tabs.addItem("two");
+        UiEvents out;
+
+        tabs.onKey(keyEvent(Key::Right), out);
+        Assert::AreEqual(1, tabs.selected());
+        Assert::IsTrue(out.back().kind == UiEvent::Kind::Select);
+
+        tabs.onMouse(mouseEvent(MouseButton::Left, 2, 0), out);
+        Assert::AreEqual(0, tabs.selected());
+    }
+};
+
+TEST_CLASS(ProgressBarTests)
+{
+public:
+    TEST_METHOD(FillsThenShowsPercentAndLabel)
+    {
+        ProgressBar bar(2);
+        bar.layout({ 0, 0, 18, 1 });
+        bar.setValue(0.5);
+        bar.setLabel("tests");
+        // " 50% tests" takes 10 columns, the bar the other 8.
+        std::u32string expected(4, U'\x2588');
+        expected += std::u32string(4, U'\x2591');
+        expected += U" 50% tests";
+
+        Assert::AreEqual(expected, row(bar, 18, 1, 0));
+    }
+
+    TEST_METHOD(PartialCellsUseEighthBlocks)
+    {
+        ProgressBar bar(2);
+        bar.layout({ 0, 0, 9, 1 });
+        bar.setValue(0.25);  // " 25%" leaves 5 cells: 10 eighths, so one full and a quarter
+        ScreenBuffer screen = drawn(bar, 9, 1);
+        Assert::AreEqual<uint32_t>(0x2588, screen.at(0, 0).ch);
+        Assert::AreEqual<uint32_t>(0x258E, screen.at(1, 0).ch);
+    }
+
+    TEST_METHOD(ValueIsClamped)
+    {
+        ProgressBar bar(2);
+        bar.setValue(3);
+        Assert::AreEqual(1.0, bar.value());
+        bar.setValue(-1);
+        Assert::AreEqual(0.0, bar.value());
+    }
+};
+
+TEST_CLASS(DiffViewTests)
+{
+public:
+    TEST_METHOD(NumbersAndColorsTheLines)
+    {
+        TextView view(2);
+        view.layout({ 0, 0, 30, 5 });
+        view.setDiff("@@ -10,2 +10,2 @@\n context\n-old\n+new\n");
+        ScreenBuffer screen = drawn(view, 30, 5);
+
+        Assert::AreEqual(std::u32string(U"     @@ -10,2 +10,2 @@"), trimRight(screen.row(0)));
+        Assert::AreEqual(std::u32string(U"  10  context"), trimRight(screen.row(1)));
+        Assert::AreEqual(std::u32string(U"  11 -old"), trimRight(screen.row(2)));
+        Assert::AreEqual(std::u32string(U"  11 +new"), trimRight(screen.row(3)));
+        Assert::AreEqual(Theme::DiffRemoved, screen.at(5, 2).style.fg);
+        Assert::AreEqual(Theme::DiffAdded, screen.at(5, 3).style.fg);
+        Assert::AreEqual(Theme::DiffGutter, screen.at(2, 3).style.fg);
+        Assert::AreEqual(Theme::DiffHunk, screen.at(5, 0).style.fg);
+    }
+
+    TEST_METHOD(DiffReplacesMarkdown)
+    {
+        TextView view(2);
+        view.setMarkdown(true);
+        view.setDiff("+**x**");
+        Assert::IsFalse(view.markdown());
+    }
+};

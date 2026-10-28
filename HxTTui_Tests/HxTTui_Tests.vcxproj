@@ -81,6 +81,9 @@
     <ClCompile Include="..\HxTTui\Widgets.cpp" />
     <ClCompile Include="..\HxTTui\Ui.cpp" />
     <ClCompile Include="..\HxTTui\Clipboard.cpp" />
+    <ClCompile Include="..\HxTTui\Components.cpp" />
+    <ClCompile Include="ComponentTests.cpp" />
+    <ClCompile Include="FormTests.cpp" />
     <ClCompile Include="..\HxTTui\TerminalWindows.cpp" />
     <ClCompile Include="WindowsClipboardTests.cpp" />
     <ClCompile Include="InputParserTests.cpp" />

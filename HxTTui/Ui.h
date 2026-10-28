@@ -69,6 +69,8 @@ private:
     Panel* focused = nullptr;
     // Got the last mouse press: drags and the release go to it until then.
     Panel* captured = nullptr;
+    // Focus the scroll views were last asked to reveal.
+    Panel* revealed = nullptr;
 
     ScreenBuffer front;
     ScreenBuffer back;

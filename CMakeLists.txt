@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(HxTTui SHARED
     HxTTui/Clipboard.cpp
+    HxTTui/Components.cpp
     HxTTui/HxTTui.cpp
     HxTTui/InputParser.cpp
     HxTTui/Markdown.cpp

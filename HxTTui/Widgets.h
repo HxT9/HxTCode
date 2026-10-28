@@ -21,7 +21,11 @@ struct UiEvent {
         // List: Enter or a click on the selected item.
         Activate,
         // Text view: a mouse selection ended, `text` holds it (the app puts it on the clipboard).
-        Copy
+        Copy,
+        // Expander: opened or closed, `index` is 1 when open.
+        Toggle,
+        // Question form: the user backed out (Cancel or Esc).
+        Cancel
     };
 
     Kind kind = Kind::Terminal;
@@ -55,7 +59,9 @@ public:
     std::unique_ptr<Panel> remove(Panel* child);
 
     // Layout, set by the app. fixedSize > 0 takes that many cells along the parent's direction,
-    // otherwise the panel shares the leftover space by flex weight.
+    // FitContent takes the height the panel measures (in a column), otherwise the panel shares the
+    // leftover space by flex weight.
+    static constexpr int FitContent = -1;
     Direction direction = Direction::Column;
     int fixedSize = 0;
     int flex = 1;
@@ -67,8 +73,17 @@ public:
     Style style;
 
     Rect rect() const { return area; }
-    Rect contentRect() const { return border ? area.inset(1) : area; }
-    void layout(const Rect& r);
+    Rect contentRect() const { return contentIn(area); }
+    // The part of `outer` that holds the children (or the widget's own content).
+    virtual Rect contentIn(const Rect& outer) const { return border ? outer.inset(1) : outer; }
+    // Takes the rect, then lays the children out in a column or a row.
+    virtual void layout(const Rect& r);
+    // Height the panel wants at `width`, used by scroll views. A plain panel adds up its children.
+    virtual int measure(int width) const;
+    // False hides the children (a closed expander): not drawn, not focusable, not clickable.
+    virtual bool showsChildren() const { return true; }
+    // `descendant` just got the focus: scroll so it can be seen. True when something moved.
+    virtual bool reveal(const Panel& /*descendant*/) { return false; }
 
     virtual bool focusable() const { return false; }
     virtual void draw(Painter& painter, bool focused) const;
@@ -85,6 +100,17 @@ public:
     // animate returns true when the widget needs a redraw.
     virtual bool animating() const { return false; }
     virtual bool animate(int64_t /*nowMs*/) { return false; }
+
+protected:
+    void setRect(const Rect& r) { area = r; }
+    // Size along the main axis of each child when there are `total` cells (0 for hidden ones).
+    // `cross` is the other axis, which FitContent children are measured at.
+    std::vector<int> childSizes(int total, int cross) const;
+    // Height a child takes in a column: fixed, fitted or measured.
+    static int stackedHeight(const Panel& child, int width);
+    // Rows the frame (border, header...) takes around the content at `width`.
+    int frameHeight(int width) const;
+    int contentWidth(int width) const;
 
 private:
     long panelId;
@@ -116,17 +142,23 @@ public:
     void setMarkdown(bool enabled);
     bool markdown() const { return markdownEnabled; }
 
+    // Shows a unified diff: line numbers, added lines green, removed ones red. Replaces the text.
+    void setDiff(std::string_view unifiedDiff);
+
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
+    // Scroll keys and the wheel are left to the parent when there's nothing to scroll.
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    // All its wrapped lines.
+    int measure(int width) const override;
 
     // Dragging with the left button selects text; the release raises Copy with it.
     // The mouse selection as UTF-8, empty when nothing is selected.
     std::string selectedText() const;
 
     // Wrapped lines at the current width.
-    int lineCount() const { return static_cast<int>(rendered().lines.size()); }
+    int lineCount() const { return static_cast<int>(rendered(contentRect().width).lines.size()); }
     // First visible wrapped line.
     int scrollTop() const;
 
@@ -139,7 +171,7 @@ private:
 
     // Display text and wrapped lines. Appends only redo the tail: markdown from its last restart
     // point, wrapping from the first changed line.
-    const Rendered& rendered() const;
+    const Rendered& rendered(int width) const;
     void scrollBy(int lines);
     int maxScroll() const;
     // content[from..] changed.
@@ -184,6 +216,7 @@ public:
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
+    int measure(int width) const override { return 1 + frameHeight(width); }
 
 private:
     int viewStart() const;
@@ -208,6 +241,8 @@ public:
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
+    // Its wrapped lines, at least one.
+    int measure(int width) const override;
 
 private:
     // Wrapped row holding the caret and the caret's column in it.
@@ -239,10 +274,11 @@ public:
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    int measure(int width) const override { return count() + frameHeight(width); }
 
     int scrollTop() const;
 
-private:
+protected:
     std::vector<std::u32string> items;
     int selection = -1;
     mutable int scroll = 0;
@@ -261,6 +297,7 @@ public:
     int frame() const { return currentFrame; }
 
     void draw(Painter& painter, bool focused) const override;
+    int measure(int width) const override { return 1 + frameHeight(width); }
     bool animating() const override { return running; }
     bool animate(int64_t nowMs) override;
 

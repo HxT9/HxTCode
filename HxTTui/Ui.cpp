@@ -20,6 +20,8 @@ void Ui::unregister(Panel& panel)
         focused = nullptr;
     if (captured == &panel)
         captured = nullptr;
+    if (revealed == &panel)
+        revealed = nullptr;
     panels.erase(panel.id());
     for (const auto& child : panel.children())
         unregister(*child);
@@ -43,6 +45,8 @@ bool Ui::anyAnimating(const Panel& panel)
         return false;
     if (panel.animating())
         return true;
+    if (!panel.showsChildren())
+        return false;
     for (const auto& child : panel.children())
         if (anyAnimating(*child))
             return true;
@@ -59,6 +63,8 @@ bool Ui::tickTree(Panel& panel, int64_t nowMs)
     if (!panel.visible)
         return false;
     bool changed = panel.animating() && panel.animate(nowMs);
+    if (!panel.showsChildren())
+        return changed;
     for (const auto& child : panel.children())
         changed |= tickTree(*child, nowMs);
     return changed;
@@ -85,6 +91,8 @@ void Ui::collectFocusable(Panel& panel, std::vector<Panel*>& out)
         return;
     if (panel.focusable())
         out.push_back(&panel);
+    if (!panel.showsChildren())
+        return;
     for (const auto& child : panel.children())
         collectFocusable(*child, out);
 }
@@ -118,8 +126,8 @@ void Ui::resize(int w, int h)
 
 bool Ui::isShown(const Panel* panel) const
 {
-    for (; panel; panel = panel->parent())
-        if (!panel->visible)
+    for (const Panel* p = panel; p; p = p->parent())
+        if (!p->visible || (p != panel && !p->showsChildren()))
             return false;
     return true;
 }
@@ -128,6 +136,8 @@ Panel* Ui::hitTest(Panel& panel, int x, int y)
 {
     if (!panel.visible || !panel.rect().contains(x, y))
         return nullptr;
+    if (!panel.showsChildren())
+        return &panel;
 
     // Later children draw on top, so test them first.
     const auto& children = panel.children();
@@ -227,6 +237,8 @@ void Ui::drawTree(const Panel& panel, const Rect& clip)
 
     Painter painter(back, area);
     panel.draw(painter, &panel == focused);
+    if (!panel.showsChildren())
+        return;
 
     Rect inner = area.intersect(panel.contentRect());
     for (const auto& child : panel.children())
@@ -244,6 +256,14 @@ std::string Ui::render()
         back.clear();
 
     rootPanel->layout({ 0, 0, width, height });
+    // A newly focused widget inside a scroll view is scrolled into sight.
+    if (focused != revealed) {
+        revealed = focused;
+        if (focused && isShown(focused))
+            for (Panel* p = focused->parent(); p; p = p->parent())
+                if (p->reveal(*focused))
+                    rootPanel->layout({ 0, 0, width, height });
+    }
     drawTree(*rootPanel, { 0, 0, width, height });
 
     std::string out = renderDiff(front, back);

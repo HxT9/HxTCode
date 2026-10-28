@@ -1,0 +1,240 @@
+#pragma once
+#include "Widgets.h"
+
+namespace Theme {
+    constexpr Color Track = 0x585858;
+    constexpr Color Thumb = 0x5FAFFF;
+    constexpr Color Mark = 0x5FAFFF;
+    constexpr Color Placeholder = 0x808080;
+    constexpr Color Inactive = 0x3A3A3A;
+    constexpr Color DiffAdded = 0x87D787;
+    constexpr Color DiffRemoved = 0xFF8787;
+    constexpr Color DiffHunk = 0x5FD7D7;
+    constexpr Color DiffGutter = 0x6C6C6C;
+}
+
+// Stacks its children top to bottom, each as tall as it wants (Panel::measure), and scrolls them.
+// Sticks to the bottom while it's there, like a chat. A scrollbar shows up when it overflows.
+class ScrollView : public Panel {
+public:
+    using Panel::Panel;
+
+    // Empty rows between children.
+    int gap = 0;
+
+    void layout(const Rect& r) override;
+    int measure(int width) const override;
+    bool focusable() const override { return canFocus; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    bool reveal(const Panel& descendant) override;
+
+    int scrollTop() const { return scroll; }
+    int contentHeight() const { return totalHeight; }
+    void scrollBy(int rows);
+
+private:
+    // Where the children show: the content rect minus the scrollbar column.
+    Rect viewport() const;
+    int maxScroll() const { return std::max(0, totalHeight - contentRect().height); }
+
+    int scroll = 0;
+    bool followTail = true;
+    int totalHeight = 0;
+    bool scrollbar = false;
+};
+
+// One chat message: a colored bar down the left side, a bold label on top, markdown text below.
+// Not focusable, so Tab skips it; it can still be selected and copied with the mouse.
+class MessageView : public TextView {
+public:
+    explicit MessageView(long id);
+
+    std::u32string label;
+    Color accent = Theme::BorderFocused;
+
+    Rect contentIn(const Rect& outer) const override;
+    void draw(Painter& painter, bool focused) const override;
+};
+
+// A header line ("> title") that shows or hides its children. Enter, Space or a click on the header
+// toggles it; Right opens, Left closes. Raises Toggle.
+class Expander : public Panel {
+public:
+    using Panel::Panel;
+
+    bool expanded() const { return open; }
+    // Emits Toggle into `out` when the state changes and `out` is given.
+    void setExpanded(bool value, UiEvents* out = nullptr);
+
+    bool focusable() const override { return canFocus; }
+    bool showsChildren() const override { return open; }
+    Rect contentIn(const Rect& outer) const override;
+    int measure(int width) const override;
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+
+private:
+    int headerRow() const;
+
+    bool open = false;
+};
+
+// Options to pick one of ("( )" radio buttons) or many of ("[ ]" checkboxes).
+// An optional last "Other" row takes typed text; typing into it picks it.
+// Up/Down move; Enter, Space or an option's number checks it (flips it in multi mode).
+// Each change raises Select with the row. QuestionForm puts several of these behind one Submit.
+class ChoiceList : public Panel {
+public:
+    using Panel::Panel;
+
+    bool multi = false;
+
+    int addOption(std::string_view utf8);
+    void clearOptions();
+    int count() const { return static_cast<int>(options.size()); }
+    const std::u32string& option(int index) const { return options[index]; }
+    // Something is checked (a non-empty custom answer counts).
+    bool answered() const;
+
+    // Turns on the custom row (an empty label turns it off).
+    void setCustom(std::string_view label, std::string_view placeholder);
+    bool hasCustom() const { return !customLabel.empty(); }
+    std::string customText() const;
+    void setCustomText(std::string_view utf8);
+
+    // `index` == count() is the custom row. In single mode checking one unchecks the others.
+    bool checked(int index) const;
+    void setChecked(int index, bool value);
+
+    int cursorRow() const { return row; }
+
+    bool focusable() const override { return canFocus; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    bool onPaste(const std::string& utf8, UiEvents& out) override;
+    bool cursor(int& x, int& y) const override;
+    int measure(int width) const override { return rows() + frameHeight(width); }
+
+private:
+    int rows() const { return count() + (hasCustom() ? 1 : 0); }
+    bool onCustom() const { return hasCustom() && row == count(); }
+    // Checks the row (single) or flips it (multi), raising Select.
+    void pick(int index, UiEvents& out);
+    // The custom row is picked exactly when it holds text.
+    void customEdited();
+    int viewTop() const;
+    std::u32string prefix(int index) const;
+
+    std::vector<std::u32string> options;
+    // One per option, plus one for the custom row.
+    std::vector<bool> marks = { false };
+    std::u32string customLabel;
+    std::u32string placeholder;
+    std::u32string custom;
+    int caret = 0;
+    int row = 0;
+    mutable int scroll = 0;
+};
+
+// A row of buttons ("[ Yes ]  [ No ]") on top of a list: the list API adds the labels.
+// Left/Right move, Enter or Space activates, so does a click or a label's first letter. Raises Activate.
+class ButtonRow : public ListView {
+public:
+    using ListView::ListView;
+
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    int measure(int width) const override { return 1 + frameHeight(width); }
+
+private:
+    // Button under column x, -1 if none.
+    int buttonAt(int x) const;
+};
+
+// Tabs in a row on top of a list. Left/Right or a click switch tabs; raises Select.
+class TabBar : public ListView {
+public:
+    using ListView::ListView;
+
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    int measure(int width) const override { return 1 + frameHeight(width); }
+
+private:
+    int tabAt(int x) const;
+};
+
+// A bar filled from 0 to 1, then the percentage and a label.
+class ProgressBar : public Panel {
+public:
+    using Panel::Panel;
+
+    void setValue(double value);
+    double value() const { return progress; }
+    void setLabel(std::string_view utf8);
+
+    void draw(Painter& painter, bool focused) const override;
+    int measure(int width) const override { return 1 + frameHeight(width); }
+
+private:
+    double progress = 0;
+    std::u32string label;
+};
+
+// Several questions behind one Submit. A step bar on top lists them ("[ ] Language  [ ] Tests  Submit");
+// each question is a page with a ChoiceList, the last page recaps the answers with Submit and Cancel.
+// Left/Right or Tab switch pages; Enter checks an option and, for pick-one questions, moves on.
+// Submit raises Submit with the recap in `text` (one "Header: answers" line per question);
+// Cancel or Esc raises Cancel. Meant to stand in for the prompt box while it's up.
+class QuestionForm : public Panel {
+public:
+    using Panel::Panel;
+
+    int addQuestion(std::string_view header, std::string_view question, bool multi);
+    // Null if `index` is out of range. Add options and the custom row through it.
+    ChoiceList* question(int index);
+    const ChoiceList* question(int index) const;
+    int count() const { return static_cast<int>(pages.size()); }
+    void clear();
+
+    // count() is the submit page.
+    int step() const { return current; }
+    void setStep(int index);
+    std::string recap() const;
+
+    void layout(const Rect& r) override;
+    int measure(int width) const override;
+    bool focusable() const override { return canFocus; }
+    void draw(Painter& painter, bool focused) const override;
+    bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
+    bool onPaste(const std::string& utf8, UiEvents& out) override;
+    bool cursor(int& x, int& y) const override;
+
+private:
+    struct Page {
+        std::u32string header;
+        std::u32string text;
+        std::unique_ptr<ChoiceList> choices;
+    };
+
+    bool onSubmitPage() const { return current == count(); }
+    // Labels in the step bar, and the step under column x (-1 if none).
+    std::vector<std::u32string> stepLabels() const;
+    int stepAt(int x) const;
+    std::u32string answerOf(int index) const;
+    // Rows of the question text at the content width.
+    int textRows(int index, int width) const;
+    void finish(bool submit, UiEvents& out);
+
+    std::vector<Page> pages;
+    int current = 0;
+    // Submit page: 0 Submit, 1 Cancel.
+    int submitRow = 0;
+};

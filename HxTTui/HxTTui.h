@@ -29,7 +29,11 @@ extern "C" {
 		// Text was pasted and no widget took it (text boxes and text areas do): `text` holds it, newlines as \n.
 		HXTTUI_EVENT_PASTE,
 		// Text was selected with the mouse in a text view and is already on the clipboard: `text` holds it.
-		HXTTUI_EVENT_COPY
+		HXTTUI_EVENT_COPY,
+		// An expander was opened or closed: `index` is 1 when open.
+		HXTTUI_EVENT_TOGGLE,
+		// A question form was cancelled (Cancel or Esc).
+		HXTTUI_EVENT_CANCEL
 	} HxTTuiEventType;
 
 	typedef enum {
@@ -107,10 +111,12 @@ extern "C" {
 		int width;
 		int height;
 		// SUBMIT, PASTE, COPY: UTF-8 text, valid only during the callback. NULL otherwise.
+		// SUBMIT from a question form: the recap, one "Header: answers" line per question.
 		const char* text;
 		// MOUSE only.
 		HxTTuiMouseAction mouse_action;
-		// SELECT/ACTIVATE: item index. -1 otherwise.
+		// SELECT/ACTIVATE: item index (for a choice list, the option that was checked or unchecked).
+		// TOGGLE: 1 open, 0 closed. -1 otherwise.
 		int index;
 	} HxTTuiEvent;
 
@@ -165,7 +171,11 @@ extern "C" {
 	HXTTUI_API void HxTTui_panel_destroy(HxTTuiApp* app, long panel);
 
 	HXTTUI_API void HxTTui_set_direction(HxTTuiApp* app, long panel, HxTTuiDirection direction);
-	// fixed > 0: that many cells along the parent's direction. Otherwise shares leftover space by `flex` weight.
+	// `fixed` for HxTTui_set_size: as tall as the panel's content (inside a column).
+#define HXTTUI_SIZE_FIT (-1)
+
+	// fixed > 0: that many cells along the parent's direction; HXTTUI_SIZE_FIT: as tall as the content.
+	// Otherwise shares leftover space by `flex` weight.
 	HXTTUI_API void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex);
 	HXTTUI_API void HxTTui_set_border(HxTTuiApp* app, long panel, int enabled);
 	HXTTUI_API void HxTTui_set_title(HxTTuiApp* app, long panel, const char* title);
@@ -202,6 +212,68 @@ extern "C" {
 
 	// Spinners.
 	HXTTUI_API void HxTTui_spinner_set_active(HxTTuiApp* app, long spinner, int active);
+
+	// Scroll view: stacks its children top to bottom, each as tall as its content, and scrolls them
+	// (e.g. a chat made of messages). Sticks to the bottom while it's there. Create children under it.
+	HXTTUI_API long HxTTui_scroll_view_create(HxTTuiApp* app, long parent);
+	// Empty rows between the children.
+	HXTTUI_API void HxTTui_scroll_view_set_gap(HxTTuiApp* app, long view, int rows);
+
+	// Chat message: a colored bar on the left, a bold label, markdown text below. It's a text view:
+	// HxTTui_set_text, HxTTui_append_text and the rest work on it. Not focusable.
+	HXTTUI_API long HxTTui_message_create(HxTTuiApp* app, long parent, const char* label, int color);
+
+	// Expander: a header line that shows or hides its children; raises HXTTUI_EVENT_TOGGLE.
+	// Starts closed. Change the header with HxTTui_set_title.
+	HXTTUI_API long HxTTui_expander_create(HxTTuiApp* app, long parent, const char* title);
+	// Doesn't raise HXTTUI_EVENT_TOGGLE.
+	HXTTUI_API void HxTTui_expander_set_expanded(HxTTuiApp* app, long expander, int expanded);
+	HXTTUI_API int HxTTui_expander_get_expanded(HxTTuiApp* app, long expander);
+
+	// Choice list: options picked one (`multi` 0, radio buttons) or many (`multi` 1, checkboxes).
+	// Enter, Space or a number checks an option and raises HXTTUI_EVENT_SELECT. HxTTui_get_text /
+	// HxTTui_set_text read and write the custom row's text. For questions with a Submit, use a form.
+	HXTTUI_API long HxTTui_choice_create(HxTTuiApp* app, long parent, int multi);
+	// Returns the option's index.
+	HXTTUI_API int HxTTui_choice_add(HxTTuiApp* app, long choice, const char* option);
+	HXTTUI_API void HxTTui_choice_clear(HxTTuiApp* app, long choice);
+	// Adds a last row the user types an answer into ("Other: ..."). NULL or "" label removes it.
+	HXTTUI_API void HxTTui_choice_set_custom(HxTTuiApp* app, long choice, const char* label, const char* placeholder);
+	// `index` equal to the option count is the custom row.
+	HXTTUI_API int HxTTui_choice_get_checked(HxTTuiApp* app, long choice, int index);
+	HXTTUI_API void HxTTui_choice_set_checked(HxTTuiApp* app, long choice, int index, int checked);
+
+	// Buttons in a row ("[ Yes ]  [ No ]"): add labels with HxTTui_list_add. Enter, a click or a
+	// label's first letter raises HXTTUI_EVENT_ACTIVATE with the button's index.
+	HXTTUI_API long HxTTui_buttons_create(HxTTuiApp* app, long parent);
+	// Tabs in a row: add labels with HxTTui_list_add. Switching raises HXTTUI_EVENT_SELECT.
+	HXTTUI_API long HxTTui_tabs_create(HxTTuiApp* app, long parent);
+
+	// Progress bar with a percentage and a label (HxTTui_set_text).
+	HXTTUI_API long HxTTui_progress_create(HxTTuiApp* app, long parent);
+	// 0 to 1.
+	HXTTUI_API void HxTTui_progress_set(HxTTuiApp* app, long bar, double value);
+
+	// Question form: several questions behind one Submit. A step bar on top lists them, each question is
+	// a page of options, the last page recaps the answers with Submit and Cancel. Enter checks an option
+	// (and moves on for pick-one questions); only the submit page submits. Raises HXTTUI_EVENT_SUBMIT
+	// (`text` is the recap) or HXTTUI_EVENT_CANCEL. Meant to stand in for the prompt box: hide the prompt,
+	// show the form in its place with HxTTui_set_size(app, form, HXTTUI_SIZE_FIT, 0), and swap back after.
+	HXTTUI_API long HxTTui_form_create(HxTTuiApp* app, long parent);
+	// `header` is the short name in the step bar. Returns the question's index.
+	HXTTUI_API int HxTTui_form_add_question(HxTTuiApp* app, long form, const char* header, const char* question, int multi);
+	HXTTUI_API int HxTTui_form_add_option(HxTTuiApp* app, long form, int question, const char* option);
+	// A last row the user types an answer into ("Other: ...").
+	HXTTUI_API void HxTTui_form_set_custom(HxTTuiApp* app, long form, int question, const char* label, const char* placeholder);
+	// Removes all questions and goes back to the first page.
+	HXTTUI_API void HxTTui_form_clear(HxTTuiApp* app, long form);
+	// `index` equal to the question's option count is the custom row.
+	HXTTUI_API int HxTTui_form_get_checked(HxTTuiApp* app, long form, int question, int index);
+	// Same contract as HxTTui_get_text.
+	HXTTUI_API int HxTTui_form_get_custom(HxTTuiApp* app, long form, int question, char* buffer, int size);
+
+	// Text views: shows a unified diff with line numbers, added lines green and removed ones red.
+	HXTTUI_API void HxTTui_set_diff(HxTTuiApp* app, long view, const char* diff);
 
 #ifdef __cplusplus
 }

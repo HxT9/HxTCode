@@ -1,6 +1,7 @@
 // HxTTui.cpp : Defines the exported functions for the DLL.
 //
 #include "HxTTui.h"
+#include "Components.h"
 #include "TerminalFactory.h"
 #include "Ui.h"
 #include "Utf8.h"
@@ -18,6 +19,7 @@
 static_assert(int{ HXTTUI_KEY_UP } == int{ Key::Up } && int{ HXTTUI_KEY_F12 } == int{ Key::F12 }, "HxTTuiKey out of sync with Key");
 static_assert(int{ HXTTUI_MOUSE_WHEEL_DOWN } == int{ MouseButton::WheelDown }, "HxTTuiMouseButton out of sync with MouseButton");
 static_assert(int{ HXTTUI_MOD_CTRL } == int{ Modifier::Ctrl }, "HxTTuiModifier out of sync with Modifier");
+static_assert(HXTTUI_SIZE_FIT == Panel::FitContent, "HXTTUI_SIZE_FIT out of sync with Panel::FitContent");
 static_assert(HXTTUI_COLOR_DEFAULT == DefaultColor, "HXTTUI_COLOR_DEFAULT out of sync with DefaultColor");
 static_assert(int{ HXTTUI_ATTR_BOLD } == int{ Attr::Bold } && int{ HXTTUI_ATTR_UNDERLINE } == int{ Attr::Underline }
 	&& int{ HXTTUI_ATTR_REVERSE } == int{ Attr::Reverse } && int{ HXTTUI_ATTR_ITALIC } == int{ Attr::Italic }
@@ -59,6 +61,12 @@ namespace {
 		case UiEvent::Kind::Copy:
 			event.type = HXTTUI_EVENT_COPY;
 			event.text = source.text.c_str();
+			return event;
+		case UiEvent::Kind::Toggle:
+			event.type = HXTTUI_EVENT_TOGGLE;
+			return event;
+		case UiEvent::Kind::Cancel:
+			event.type = HXTTUI_EVENT_CANCEL;
 			return event;
 		case UiEvent::Kind::Terminal:
 			break;
@@ -116,6 +124,24 @@ namespace {
 	T* findAs(HxTTuiApp* app, long panel)
 	{
 		return app ? dynamic_cast<T*>(app->ui.find(panel)) : nullptr;
+	}
+
+	// Copies UTF-8 into `buffer` (NUL-terminated when size > 0); returns the full length.
+	int copyOut(const std::string& value, char* buffer, int size)
+	{
+		if (buffer && size > 0) {
+			size_t n = std::min(value.size(), static_cast<size_t>(size - 1));
+			std::memcpy(buffer, value.data(), n);
+			buffer[n] = '\0';
+		}
+		return static_cast<int>(value.size());
+	}
+
+	template <class T>
+	long createIn(HxTTuiApp* app, long parent)
+	{
+		T* panel = app ? app->ui.create<T>(parent) : nullptr;
+		return panel ? panel->id() : 0;
 	}
 }
 
@@ -308,7 +334,7 @@ void HxTTui_set_direction(HxTTuiApp* app, long panel, HxTTuiDirection direction)
 
 void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex) {
 	if (Panel* p = findAs<Panel>(app, panel)) {
-		p->fixedSize = fixed > 0 ? fixed : 0;
+		p->fixedSize = fixed > 0 ? fixed : fixed == HXTTUI_SIZE_FIT ? Panel::FitContent : 0;
 		p->flex = flex > 0 ? flex : 0;
 		app->ui.markDirty();
 	}
@@ -373,6 +399,10 @@ void HxTTui_set_text(HxTTuiApp* app, long panel, const char* text) {
 		area->setText(value);
 	else if (Spinner* spinner = findAs<Spinner>(app, panel))
 		spinner->setLabel(value);
+	else if (ChoiceList* choice = findAs<ChoiceList>(app, panel))
+		choice->setCustomText(value);
+	else if (ProgressBar* bar = findAs<ProgressBar>(app, panel))
+		bar->setLabel(value);
 	else
 		return;
 	app->ui.markDirty();
@@ -384,13 +414,10 @@ int HxTTui_get_text(HxTTuiApp* app, long panel, char* buffer, int size) {
 		value = box->text();
 	else if (TextArea* area = findAs<TextArea>(app, panel))
 		value = area->text();
+	else if (ChoiceList* choice = findAs<ChoiceList>(app, panel))
+		value = choice->customText();
 
-	if (buffer && size > 0) {
-		size_t n = std::min(value.size(), static_cast<size_t>(size - 1));
-		std::memcpy(buffer, value.data(), n);
-		buffer[n] = '\0';
-	}
-	return static_cast<int>(value.size());
+	return copyOut(value, buffer, size);
 }
 
 void HxTTui_append_text(HxTTuiApp* app, long panel, const char* text) {
@@ -464,4 +491,158 @@ void HxTTui_spinner_set_active(HxTTuiApp* app, long spinner, int active) {
 		view->setActive(active != 0);
 		app->ui.markDirty();
 	}
+}
+
+long HxTTui_scroll_view_create(HxTTuiApp* app, long parent) {
+	return createIn<ScrollView>(app, parent);
+}
+
+void HxTTui_scroll_view_set_gap(HxTTuiApp* app, long view, int rows) {
+	if (ScrollView* scroll = findAs<ScrollView>(app, view)) {
+		scroll->gap = std::max(0, rows);
+		app->ui.markDirty();
+	}
+}
+
+long HxTTui_message_create(HxTTuiApp* app, long parent, const char* label, int color) {
+	long id = createIn<MessageView>(app, parent);
+	if (MessageView* message = findAs<MessageView>(app, id)) {
+		message->label = label ? Utf8::decode(label) : std::u32string();
+		message->accent = color;
+	}
+	return id;
+}
+
+long HxTTui_expander_create(HxTTuiApp* app, long parent, const char* title) {
+	long id = createIn<Expander>(app, parent);
+	if (Expander* expander = findAs<Expander>(app, id))
+		expander->title = title ? Utf8::decode(title) : std::u32string();
+	return id;
+}
+
+void HxTTui_expander_set_expanded(HxTTuiApp* app, long expander, int expanded) {
+	if (Expander* panel = findAs<Expander>(app, expander)) {
+		panel->setExpanded(expanded != 0);
+		app->ui.markDirty();
+	}
+}
+
+int HxTTui_expander_get_expanded(HxTTuiApp* app, long expander) {
+	Expander* panel = findAs<Expander>(app, expander);
+	return panel && panel->expanded() ? 1 : 0;
+}
+
+long HxTTui_choice_create(HxTTuiApp* app, long parent, int multi) {
+	long id = createIn<ChoiceList>(app, parent);
+	if (ChoiceList* choice = findAs<ChoiceList>(app, id))
+		choice->multi = multi != 0;
+	return id;
+}
+
+int HxTTui_choice_add(HxTTuiApp* app, long choice, const char* option) {
+	ChoiceList* list = findAs<ChoiceList>(app, choice);
+	if (!list)
+		return -1;
+	app->ui.markDirty();
+	return list->addOption(option ? option : "");
+}
+
+void HxTTui_choice_clear(HxTTuiApp* app, long choice) {
+	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
+		list->clearOptions();
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_choice_set_custom(HxTTuiApp* app, long choice, const char* label, const char* placeholder) {
+	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
+		list->setCustom(label ? label : "", placeholder ? placeholder : "");
+		app->ui.markDirty();
+	}
+}
+
+int HxTTui_choice_get_checked(HxTTuiApp* app, long choice, int index) {
+	ChoiceList* list = findAs<ChoiceList>(app, choice);
+	return list && list->checked(index) ? 1 : 0;
+}
+
+void HxTTui_choice_set_checked(HxTTuiApp* app, long choice, int index, int checked) {
+	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
+		list->setChecked(index, checked != 0);
+		app->ui.markDirty();
+	}
+}
+
+long HxTTui_buttons_create(HxTTuiApp* app, long parent) {
+	return createIn<ButtonRow>(app, parent);
+}
+
+long HxTTui_tabs_create(HxTTuiApp* app, long parent) {
+	return createIn<TabBar>(app, parent);
+}
+
+long HxTTui_progress_create(HxTTuiApp* app, long parent) {
+	return createIn<ProgressBar>(app, parent);
+}
+
+void HxTTui_progress_set(HxTTuiApp* app, long bar, double value) {
+	if (ProgressBar* progress = findAs<ProgressBar>(app, bar)) {
+		progress->setValue(value);
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_set_diff(HxTTuiApp* app, long view, const char* diff) {
+	if (TextView* text = findAs<TextView>(app, view)) {
+		text->setDiff(diff ? diff : "");
+		app->ui.markDirty();
+	}
+}
+
+long HxTTui_form_create(HxTTuiApp* app, long parent) {
+	return createIn<QuestionForm>(app, parent);
+}
+
+int HxTTui_form_add_question(HxTTuiApp* app, long form, const char* header, const char* question, int multi) {
+	QuestionForm* panel = findAs<QuestionForm>(app, form);
+	if (!panel)
+		return -1;
+	app->ui.markDirty();
+	return panel->addQuestion(header ? header : "", question ? question : "", multi != 0);
+}
+
+int HxTTui_form_add_option(HxTTuiApp* app, long form, int question, const char* option) {
+	QuestionForm* panel = findAs<QuestionForm>(app, form);
+	ChoiceList* list = panel ? panel->question(question) : nullptr;
+	if (!list)
+		return -1;
+	app->ui.markDirty();
+	return list->addOption(option ? option : "");
+}
+
+void HxTTui_form_set_custom(HxTTuiApp* app, long form, int question, const char* label, const char* placeholder) {
+	QuestionForm* panel = findAs<QuestionForm>(app, form);
+	if (ChoiceList* list = panel ? panel->question(question) : nullptr) {
+		list->setCustom(label ? label : "", placeholder ? placeholder : "");
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_form_clear(HxTTuiApp* app, long form) {
+	if (QuestionForm* panel = findAs<QuestionForm>(app, form)) {
+		panel->clear();
+		app->ui.markDirty();
+	}
+}
+
+int HxTTui_form_get_checked(HxTTuiApp* app, long form, int question, int index) {
+	QuestionForm* panel = findAs<QuestionForm>(app, form);
+	const ChoiceList* list = panel ? panel->question(question) : nullptr;
+	return list && list->checked(index) ? 1 : 0;
+}
+
+int HxTTui_form_get_custom(HxTTuiApp* app, long form, int question, char* buffer, int size) {
+	QuestionForm* panel = findAs<QuestionForm>(app, form);
+	const ChoiceList* list = panel ? panel->question(question) : nullptr;
+	return copyOut(list ? list->customText() : std::string(), buffer, size);
 }
