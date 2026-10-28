@@ -54,15 +54,16 @@ namespace WidgetHelpers {
     }
 
     // Where the word before `at` starts: spaces first, then a run of letters or a run of punctuation.
-    // A line break is a word of its own.
-    size_t wordStartBefore(const std::u32string& content, size_t at)
+    // Deleting (`stopAtBreak`) treats a line break as a word of its own; moving steps over it like a space.
+    size_t wordStartBefore(const std::u32string& content, size_t at, bool stopAtBreak)
     {
         if (at == 0)
             return 0;
-        if (content[at - 1] == U'\n')
+        if (stopAtBreak && content[at - 1] == U'\n')
             return at - 1;
+        auto blank = [&](size_t i) { return classOf(content[i]) == CharClass::Space || (!stopAtBreak && content[i] == U'\n'); };
         size_t start = at;
-        while (start > 0 && classOf(content[start - 1]) == CharClass::Space)
+        while (start > 0 && blank(start - 1))
             --start;
         if (start == 0 || content[start - 1] == U'\n')
             return start;
@@ -72,27 +73,115 @@ namespace WidgetHelpers {
         return start;
     }
 
-    void editAt(std::u32string& content, int& caret, int key, int modifiers)
+    // Mirror of wordStartBefore: where the word after `at` ends.
+    size_t wordEndAfter(const std::u32string& content, size_t at, bool stopAtBreak)
+    {
+        size_t size = content.size();
+        if (at >= size)
+            return size;
+        if (stopAtBreak && content[at] == U'\n')
+            return at + 1;
+        auto blank = [&](size_t i) { return classOf(content[i]) == CharClass::Space || (!stopAtBreak && content[i] == U'\n'); };
+        size_t end = at;
+        while (end < size && blank(end))
+            ++end;
+        if (end == size || content[end] == U'\n')
+            return end;
+        CharClass run = classOf(content[end]);
+        while (end < size && content[end] != U'\n' && classOf(content[end]) == run)
+            ++end;
+        return end;
+    }
+
+    bool hasSelection(int caret, int anchor)
+    {
+        return anchor >= 0 && anchor != caret;
+    }
+
+    void moveCaret(int& caret, int& anchor, int to, bool extend)
+    {
+        if (!extend)
+            anchor = -1;
+        else if (anchor < 0)
+            anchor = caret;
+        caret = to;
+        if (anchor == caret)
+            anchor = -1;
+    }
+
+    bool eraseSelection(std::u32string& content, int& caret, int& anchor)
+    {
+        if (!hasSelection(caret, anchor)) {
+            anchor = -1;
+            return false;
+        }
+        int from = std::min(caret, anchor);
+        content.erase(from, std::abs(caret - anchor));
+        caret = from;
+        anchor = -1;
+        return true;
+    }
+
+    void insertText(std::u32string& content, int& caret, int& anchor, std::u32string_view text)
+    {
+        eraseSelection(content, caret, anchor);
+        content.insert(caret, text);
+        caret += static_cast<int>(text.size());
+    }
+
+    void editAt(std::u32string& content, int& caret, int& anchor, int key, int modifiers)
     {
         size_t at = static_cast<size_t>(caret);
+        bool word = modifiers & (Modifier::Ctrl | Modifier::Alt);
+        bool extend = modifiers & Modifier::Shift;
         switch (key) {
         case '\b': {
-            bool word = modifiers & (Modifier::Ctrl | Modifier::Alt);
-            size_t start = word ? wordStartBefore(content, at) : Unicode::prevCluster(content, at);
+            if (eraseSelection(content, caret, anchor))
+                break;
+            size_t start = word ? wordStartBefore(content, at, true) : Unicode::prevCluster(content, at);
             content.erase(start, at - start);
             caret = static_cast<int>(start);
             break;
         }
-        case Key::Delete:
-            content.erase(at, Unicode::nextCluster(content, at) - at);
-            break;
-        case Key::Left:
-            caret = static_cast<int>(Unicode::prevCluster(content, at));
-            break;
-        case Key::Right:
-            caret = static_cast<int>(Unicode::nextCluster(content, at));
+        case Key::Delete: {
+            if (eraseSelection(content, caret, anchor))
+                break;
+            size_t end = word ? wordEndAfter(content, at, true) : Unicode::nextCluster(content, at);
+            content.erase(at, end - at);
             break;
         }
+        case Key::Left:
+            // A plain arrow first drops the selection at its edge.
+            if (!extend && !word && hasSelection(caret, anchor))
+                moveCaret(caret, anchor, std::min(caret, anchor), false);
+            else
+                moveCaret(caret, anchor, static_cast<int>(word ? wordStartBefore(content, at, false) : Unicode::prevCluster(content, at)), extend);
+            break;
+        case Key::Right:
+            if (!extend && !word && hasSelection(caret, anchor))
+                moveCaret(caret, anchor, std::max(caret, anchor), false);
+            else
+                moveCaret(caret, anchor, static_cast<int>(word ? wordEndAfter(content, at, false) : Unicode::nextCluster(content, at)), extend);
+            break;
+        }
+    }
+
+    void drawSelected(Painter& painter, int x, int y, const std::u32string& content, size_t rowStart, size_t from, size_t to, Style style)
+    {
+        if (to <= from)
+            return;
+        style.bg = Theme::Selection;
+        std::u32string_view text(content);
+        painter.text(x + Unicode::width(text.substr(rowStart, from - rowStart)), y, text.substr(from, to - from), style);
+    }
+
+    std::string selectedText(const std::u32string& content, int caret, int anchor)
+    {
+        if (anchor < 0 || anchor == caret)
+            return {};
+        size_t from = static_cast<size_t>(std::min(caret, anchor));
+        size_t to = std::min(content.size(), static_cast<size_t>(std::max(caret, anchor)));
+        return Utf8::encode(std::u32string_view(content).substr(from, to - from));
     }
 
     UiEvent widgetEvent(UiEvent::Kind kind, long source)
@@ -595,11 +684,17 @@ void TextBox::setText(std::string_view utf8)
 {
     content = sanitize(utf8, true);
     caret = static_cast<int>(content.size());
+    anchor = -1;
 }
 
 std::string TextBox::text() const
 {
     return Utf8::encode(content);
+}
+
+std::string TextBox::selectedText() const
+{
+    return WidgetHelpers::selectedText(content, caret, anchor);
 }
 
 int TextBox::viewStart() const
@@ -624,9 +719,14 @@ void TextBox::draw(Painter& painter, bool focused) const
     if (inner.empty())
         return;
 
-    std::u32string_view visible(content);
-    visible = visible.substr(std::min<size_t>(viewStart(), visible.size()));
-    painter.clipped(inner).text(inner.x, inner.y, Unicode::fit(visible, inner.width), style);
+    size_t start = std::min<size_t>(viewStart(), content.size());
+    std::u32string_view visible = std::u32string_view(content).substr(start);
+    Painter p = painter.clipped(inner);
+    p.text(inner.x, inner.y, Unicode::fit(visible, inner.width), style);
+    if (focused && anchor >= 0) {
+        size_t from = std::max(start, static_cast<size_t>(std::min(caret, anchor)));
+        drawSelected(p, inner.x, inner.y, content, start, from, static_cast<size_t>(std::max(caret, anchor)), style);
+    }
 }
 
 bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
@@ -642,6 +742,7 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
         out.push_back(std::move(submit));
         content.clear();
         caret = 0;
+        anchor = -1;
         scrollX = 0;
         return true;
     }
@@ -649,20 +750,20 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
     case Key::Delete:
     case Key::Left:
     case Key::Right:
-        editAt(content, caret, event.key, event.modifiers);
+        editAt(content, caret, anchor, event.key, event.modifiers);
         return true;
     case Key::Home:
-        caret = 0;
+        moveCaret(caret, anchor, 0, event.modifiers & Modifier::Shift);
         return true;
     case Key::End:
-        caret = size;
+        moveCaret(caret, anchor, size, event.modifiers & Modifier::Shift);
         return true;
     }
 
     // Printable text only; control chars and shortcuts go up to the app.
     if (isPrintable(event)) {
-        content.insert(content.begin() + caret, static_cast<char32_t>(event.key));
-        ++caret;
+        char32_t ch = static_cast<char32_t>(event.key);
+        insertText(content, caret, anchor, std::u32string_view(&ch, 1));
         return true;
     }
     return false;
@@ -670,9 +771,7 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
 
 bool TextBox::onPaste(const std::string& utf8, UiEvents&)
 {
-    std::u32string text = sanitize(utf8, true);
-    content.insert(caret, text);
-    caret += static_cast<int>(text.size());
+    insertText(content, caret, anchor, sanitize(utf8, true));
     return true;
 }
 
@@ -708,6 +807,7 @@ void TextArea::setText(std::string_view utf8)
 {
     content = sanitize(utf8);
     caret = static_cast<int>(content.size());
+    anchor = -1;
     updateCompleters(nullptr);
 }
 
@@ -811,6 +911,7 @@ void TextArea::accept(Completer& completer, bool andSubmit, UiEvents& out)
         return;
 
     std::u32string replacement = std::u32string(1, completer.trigger) + label + U" ";
+    anchor = -1;
     content.replace(start, caret - start, replacement);
     caret = static_cast<int>(start + replacement.size());
     if (andSubmit) {
@@ -828,12 +929,18 @@ void TextArea::submit(UiEvents& out)
     out.push_back(std::move(e));
     content.clear();
     caret = 0;
+    anchor = -1;
     scrollY = 0;
 }
 
 std::string TextArea::text() const
 {
     return Utf8::encode(content);
+}
+
+std::string TextArea::selectedText() const
+{
+    return WidgetHelpers::selectedText(content, caret, anchor);
 }
 
 void TextArea::caretRowColumn(const std::vector<LineSpan>& lines, int& row, int& column) const
@@ -855,15 +962,20 @@ void TextArea::caretRowColumn(const std::vector<LineSpan>& lines, int& row, int&
         column += 1;  // just past a dropped wrap space
 }
 
-bool TextArea::moveVertical(int delta)
+bool TextArea::moveVertical(int delta, bool extend)
 {
     auto lines = wrapLines(content, wrapWidth(contentRect()));
     int row = 0, column = 0;
     caretRowColumn(lines, row, column);
 
     int target = row + delta;
-    if (target < 0 || target >= static_cast<int>(lines.size()))
-        return false;
+    if (target < 0 || target >= static_cast<int>(lines.size())) {
+        // Past the first/last row Shift selects to the very edge; plain arrows go to the app.
+        if (!extend)
+            return false;
+        moveCaret(caret, anchor, delta < 0 ? 0 : static_cast<int>(content.size()), true);
+        return true;
+    }
 
     const LineSpan& line = lines[target];
     size_t last = line.end;
@@ -881,7 +993,7 @@ bool TextArea::moveVertical(int delta)
         used += w;
         index = next;
     }
-    caret = static_cast<int>(index);
+    moveCaret(caret, anchor, static_cast<int>(index), extend);
     return true;
 }
 
@@ -912,9 +1024,22 @@ void TextArea::draw(Painter& painter, bool focused) const
 
     Painter p = painter.clipped(inner);
     std::u32string_view text(content);
+    bool selecting = focused && anchor >= 0;
+    size_t from = static_cast<size_t>(std::min(caret, anchor));
+    size_t to = static_cast<size_t>(std::max(caret, anchor));
     for (int r = 0; r < inner.height && top + r < static_cast<int>(lines.size()); ++r) {
         const LineSpan& line = lines[top + r];
-        p.text(inner.x, inner.y + r, text.substr(line.start, line.end - line.start), style);
+        int y = inner.y + r;
+        p.text(inner.x, y, text.substr(line.start, line.end - line.start), style);
+        if (!selecting)
+            continue;
+        drawSelected(p, inner.x, y, content, line.start, std::max(from, line.start), std::min(to, line.end), style);
+        // A selected line break shows as one highlighted cell after the row.
+        if (line.end < content.size() && content[line.end] == U'\n' && from <= line.end && line.end < to) {
+            Style mark = style;
+            mark.bg = Theme::Selection;
+            p.put(inner.x + Unicode::width(text.substr(line.start, line.end - line.start)), y, U' ', mark);
+        }
     }
 }
 
@@ -931,11 +1056,11 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
 {
     int size = static_cast<int>(content.size());
     bool shift = event.modifiers & Modifier::Shift;
+    bool ctrl = event.modifiers & Modifier::Ctrl;
 
     // Ctrl+Enter arrives as a line feed on Windows.
     if ((event.key == '\r' && shift) || event.key == '\n') {
-        content.insert(content.begin() + caret, U'\n');
-        ++caret;
+        insertText(content, caret, anchor, U"\n");
         return true;
     }
 
@@ -948,27 +1073,30 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
     case Key::Delete:
     case Key::Left:
     case Key::Right:
-        editAt(content, caret, event.key, event.modifiers);
+        editAt(content, caret, anchor, event.key, event.modifiers);
         return true;
+    // Home/End go to the line's edges, with Ctrl to the text's.
     case Key::Home: {
         size_t lineStart = caret == 0 ? std::u32string::npos : content.rfind(U'\n', caret - 1);
-        caret = lineStart == std::u32string::npos ? 0 : static_cast<int>(lineStart) + 1;
+        int to = ctrl || lineStart == std::u32string::npos ? 0 : static_cast<int>(lineStart) + 1;
+        moveCaret(caret, anchor, to, shift);
         return true;
     }
     case Key::End: {
         size_t lineEnd = content.find(U'\n', caret);
-        caret = lineEnd == std::u32string::npos ? size : static_cast<int>(lineEnd);
+        int to = ctrl || lineEnd == std::u32string::npos ? size : static_cast<int>(lineEnd);
+        moveCaret(caret, anchor, to, shift);
         return true;
     }
     case Key::Up:
-        return moveVertical(-1);
+        return moveVertical(-1, shift);
     case Key::Down:
-        return moveVertical(1);
+        return moveVertical(1, shift);
     }
 
     if (isPrintable(event)) {
-        content.insert(content.begin() + caret, static_cast<char32_t>(event.key));
-        ++caret;
+        char32_t ch = static_cast<char32_t>(event.key);
+        insertText(content, caret, anchor, std::u32string_view(&ch, 1));
         return true;
     }
     return false;
@@ -976,9 +1104,7 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
 
 bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
 {
-    std::u32string text = sanitize(utf8);
-    content.insert(caret, text);
-    caret += static_cast<int>(text.size());
+    insertText(content, caret, anchor, sanitize(utf8));
     updateCompleters(&out);
     return true;
 }

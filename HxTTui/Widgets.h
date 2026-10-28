@@ -218,6 +218,8 @@ public:
     void setText(std::string_view utf8);
     std::string text() const;
     int cursorPos() const { return caret; }
+    // What Shift+arrows marked, empty when nothing is.
+    std::string selectedText() const;
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -231,6 +233,8 @@ private:
 
     std::u32string content;
     int caret = 0;
+    // The selection's other end, -1 when there is none.
+    int anchor = -1;
     mutable int scrollX = 0;
 };
 
@@ -246,6 +250,8 @@ public:
     void setText(std::string_view utf8);
     std::string text() const;
     int cursorPos() const { return caret; }
+    // What Shift+arrows marked, empty when nothing is.
+    std::string selectedText() const;
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -266,7 +272,7 @@ private:
     void submit(UiEvents& out);
     // Wrapped row holding the caret and the caret's column in it.
     void caretRowColumn(const std::vector<LineSpan>& lines, int& row, int& column) const;
-    bool moveVertical(int delta);
+    bool moveVertical(int delta, bool extend);
     int viewTop(int caretRow) const;
     // Where the word `completer` completes starts (at its trigger), npos when the caret isn't in one.
     size_t tokenStart(const Completer& completer) const;
@@ -277,6 +283,8 @@ private:
 
     std::u32string content;
     int caret = 0;
+    // The selection's other end, -1 when there is none.
+    int anchor = -1;
     mutable int scrollY = 0;
     std::vector<Completer*> completers;
 };

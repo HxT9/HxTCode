@@ -416,10 +416,13 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
         case '\b':
         case Key::Delete:
         case Key::Left:
-        case Key::Right:
-            editAt(custom, caret, event.key, event.modifiers);
+        case Key::Right: {
+            // No selection here: Shift moves like a plain arrow.
+            int noAnchor = -1;
+            editAt(custom, caret, noAnchor, event.key, event.modifiers & ~Modifier::Shift);
             customEdited();
             return true;
+        }
         case Key::Home:
             caret = 0;
             return true;

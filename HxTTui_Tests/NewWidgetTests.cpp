@@ -440,3 +440,222 @@ public:
         Assert::AreEqual(std::string("va "), box.text());
     }
 };
+
+// Ctrl+Left/Right jump by word; Shift with arrows, Home and End selects.
+TEST_CLASS(CaretNavigationTests)
+{
+    static void press(Panel& panel, int key, int modifiers = Modifier::None, int times = 1)
+    {
+        UiEvents out;
+        for (int i = 0; i < times; ++i)
+            panel.onKey(keyEvent(key, modifiers), out);
+    }
+
+    static void fill(TextBox& b, const char* text)
+    {
+        b.layout({ 0, 0, 40, 1 });
+        type(b, text);
+    }
+
+public:
+    TEST_METHOD(CtrlLeftJumpsToWordStarts)
+    {
+        TextBox b(2);
+        fill(b, "hello big world");
+
+        press(b, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(10, b.cursorPos());
+        press(b, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(6, b.cursorPos());
+        press(b, Key::Left, Modifier::Ctrl, 2);
+        Assert::AreEqual(0, b.cursorPos());
+    }
+
+    TEST_METHOD(CtrlRightJumpsToWordEnds)
+    {
+        TextBox b(2);
+        fill(b, "hello big world");
+        press(b, Key::Home);
+
+        press(b, Key::Right, Modifier::Ctrl);
+        Assert::AreEqual(5, b.cursorPos());
+        press(b, Key::Right, Modifier::Ctrl);
+        Assert::AreEqual(9, b.cursorPos());
+        press(b, Key::Right, Modifier::Ctrl, 2);
+        Assert::AreEqual(15, b.cursorPos());
+    }
+
+    TEST_METHOD(CtrlLeftStopsAtPunctuation)
+    {
+        TextBox b(2);
+        fill(b, "path/to");
+
+        press(b, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(5, b.cursorPos());
+        press(b, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(4, b.cursorPos());
+        press(b, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(0, b.cursorPos());
+    }
+
+    TEST_METHOD(ShiftLeftSelectsAndTypingReplaces)
+    {
+        TextBox b(2);
+        fill(b, "abcd");
+
+        press(b, Key::Left, Modifier::Shift, 2);
+        Assert::AreEqual(std::string("cd"), b.selectedText());
+
+        type(b, "X");
+        Assert::AreEqual(std::string("abX"), b.text());
+        Assert::AreEqual(std::string(), b.selectedText());
+    }
+
+    TEST_METHOD(ShiftRightSelectsForward)
+    {
+        TextBox b(2);
+        fill(b, "abcd");
+        press(b, Key::Home);
+
+        press(b, Key::Right, Modifier::Shift, 3);
+
+        Assert::AreEqual(std::string("abc"), b.selectedText());
+    }
+
+    TEST_METHOD(ShiftHomeAndShiftEndSelectToTheEdges)
+    {
+        TextBox b(2);
+        fill(b, "abc def");
+        press(b, Key::Left, Modifier::None, 3);
+
+        press(b, Key::Home, Modifier::Shift);
+        Assert::AreEqual(std::string("abc "), b.selectedText());
+
+        press(b, Key::End, Modifier::Shift);
+        Assert::AreEqual(std::string("def"), b.selectedText());
+    }
+
+    TEST_METHOD(CtrlShiftLeftSelectsAWord)
+    {
+        TextBox b(2);
+        fill(b, "one two");
+
+        press(b, Key::Left, Modifier::Ctrl | Modifier::Shift);
+
+        Assert::AreEqual(std::string("two"), b.selectedText());
+    }
+
+    TEST_METHOD(BackspaceAndDeleteRemoveTheSelection)
+    {
+        TextBox b(2);
+        fill(b, "abcdef");
+        press(b, Key::Left, Modifier::Shift, 2);
+        press(b, '\b');
+        Assert::AreEqual(std::string("abcd"), b.text());
+
+        press(b, Key::Home);
+        press(b, Key::Right, Modifier::Shift, 2);
+        press(b, Key::Delete);
+        Assert::AreEqual(std::string("cd"), b.text());
+        Assert::AreEqual(0, b.cursorPos());
+    }
+
+    TEST_METHOD(PlainArrowsDropTheSelectionAtItsEdge)
+    {
+        TextBox b(2);
+        fill(b, "abcdef");
+        press(b, Key::Left, Modifier::Shift, 3);
+
+        press(b, Key::Left);
+        Assert::AreEqual(3, b.cursorPos());
+        Assert::AreEqual(std::string(), b.selectedText());
+
+        press(b, Key::Right, Modifier::Shift, 2);
+        press(b, Key::Right);
+        Assert::AreEqual(5, b.cursorPos());
+        Assert::AreEqual(std::string(), b.selectedText());
+    }
+
+    TEST_METHOD(PasteReplacesTheSelection)
+    {
+        TextBox b(2);
+        fill(b, "hello world");
+        press(b, Key::Left, Modifier::Ctrl | Modifier::Shift);
+        UiEvents out;
+
+        b.onPaste("there", out);
+
+        Assert::AreEqual(std::string("hello there"), b.text());
+    }
+
+    TEST_METHOD(SelectionIsDrawnHighlighted)
+    {
+        TextBox b(2);
+        fill(b, "abcd");
+        press(b, Key::Left, Modifier::Shift, 2);
+        ScreenBuffer buffer;
+        buffer.resize(40, 1);
+        Painter painter(buffer, { 0, 0, 40, 1 });
+
+        b.draw(painter, true);
+
+        Assert::AreNotEqual(Theme::Selection, buffer.at(1, 0).style.bg);
+        Assert::AreEqual(Theme::Selection, buffer.at(2, 0).style.bg);
+        Assert::AreEqual(Theme::Selection, buffer.at(3, 0).style.bg);
+        Assert::AreNotEqual(Theme::Selection, buffer.at(4, 0).style.bg);
+    }
+
+    TEST_METHOD(TextAreaShiftHomeSelectsWithinTheLine)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 40, 3 });
+        type(area, "first");
+        press(area, '\r', Modifier::Shift);
+        type(area, "second");
+
+        press(area, Key::Home, Modifier::Shift);
+
+        Assert::AreEqual(std::string("second"), area.selectedText());
+    }
+
+    TEST_METHOD(TextAreaShiftUpExtendsAcrossLines)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 40, 3 });
+        type(area, "first");
+        press(area, '\r', Modifier::Shift);
+        type(area, "second");
+
+        press(area, Key::Up, Modifier::Shift);
+
+        Assert::AreEqual(std::string("\nsecond"), area.selectedText());
+    }
+
+    TEST_METHOD(TextAreaCtrlLeftCrossesTheLineBreak)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 40, 3 });
+        type(area, "ab cd");
+        press(area, '\r', Modifier::Shift);
+        type(area, "ef");
+
+        press(area, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(6, area.cursorPos());
+        press(area, Key::Left, Modifier::Ctrl);
+        Assert::AreEqual(3, area.cursorPos());
+    }
+
+    TEST_METHOD(TextAreaSubmitClearsTheSelection)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 40, 3 });
+        type(area, "abc");
+        press(area, Key::Left, Modifier::Shift);
+
+        press(area, '\r');
+        type(area, "x");
+
+        Assert::AreEqual(std::string("x"), area.text());
+        Assert::AreEqual(std::string(), area.selectedText());
+    }
+};

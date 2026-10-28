@@ -12,8 +12,23 @@ namespace WidgetHelpers {
     // A key that types a char (no Ctrl/Alt shortcut, no control char).
     bool isPrintable(const TerminalEvent& event);
 
-    // Backspace, Delete, Left and Right, one cluster at a time. Ctrl/Alt+Backspace deletes the word before the caret.
-    void editAt(std::u32string& content, int& caret, int key, int modifiers = Modifier::None);
+    // Selections run between the caret and `anchor`; anchor -1 means none.
+    // Moves the caret, keeping (`extend`) or dropping the selection.
+    void moveCaret(int& caret, int& anchor, int to, bool extend);
+    // Removes the selected text; false when nothing was selected.
+    bool eraseSelection(std::u32string& content, int& caret, int& anchor);
+    // Typing and pasting: the text replaces the selection.
+    void insertText(std::u32string& content, int& caret, int& anchor, std::u32string_view text);
+
+    // Backspace, Delete, Left and Right, one cluster at a time. Ctrl/Alt makes them go by word,
+    // Shift makes Left/Right select. Backspace and Delete remove the selection when there is one.
+    void editAt(std::u32string& content, int& caret, int& anchor, int key, int modifiers);
+
+    // Paints content[from, to) of a row starting at rowStart (drawn at x) with the selection color.
+    void drawSelected(Painter& painter, int x, int y, const std::u32string& content, size_t rowStart, size_t from, size_t to, Style style);
+
+    // The text between the caret and the selection anchor (empty when anchor is -1).
+    std::string selectedText(const std::u32string& content, int caret, int anchor);
 
     UiEvent widgetEvent(UiEvent::Kind kind, long source);
 }
