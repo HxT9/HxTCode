@@ -21,9 +21,23 @@ internal sealed class FakeHandler(Func<HttpRequestMessage, string?, HttpResponse
     }
 }
 
-// Streams `pieces`, then optionally fails; or waits forever after them so a test can cancel.
+internal static class Streams
+{
+    // The answer text of a stream, joined; `thoughts` gets the reasoning.
+    public static async Task<string> Collect(IAsyncEnumerable<ChatChunk> chunks, StringBuilder? thoughts = null)
+    {
+        var answer = new StringBuilder();
+        await foreach (ChatChunk chunk in chunks)
+            (chunk.Kind == ChunkKind.Text ? answer : thoughts ?? new StringBuilder()).Append(chunk.Text);
+        return answer.ToString();
+    }
+}
+
+// Streams `Thoughts` as reasoning, then `pieces` as answer, then optionally fails; or waits forever
+// after them so a test can cancel.
 internal sealed class FakeConnection(params string[] pieces) : IConnection
 {
+    public string[] Thoughts { get; init; } = [];
     public Exception? FailWith { get; init; }
     public bool HangAfter { get; init; }
     public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
@@ -33,13 +47,17 @@ internal sealed class FakeConnection(params string[] pieces) : IConnection
     public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancel = default) =>
         Task.FromResult<IReadOnlyList<string>>(["fake"]);
 
-    public async IAsyncEnumerable<string> ChatAsync(IReadOnlyList<ChatMessage> messages,
+    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages,
         [EnumeratorCancellation] CancellationToken cancel = default)
     {
         Calls.Add(messages.ToList());
+        foreach (string thought in Thoughts) {
+            await Task.Yield();
+            yield return ChatChunk.Thought(thought);
+        }
         foreach (string piece in pieces) {
             await Task.Yield();
-            yield return piece;
+            yield return ChatChunk.Answer(piece);
         }
         if (FailWith != null)
             throw FailWith;

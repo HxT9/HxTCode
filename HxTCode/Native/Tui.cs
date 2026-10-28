@@ -103,6 +103,9 @@ internal sealed unsafe class Tui : IDisposable
     public long Spinner(long parent) => (long)NativeMethods.SpinnerCreate(app, H(parent)).Value;
     public long ScrollView(long parent) => (long)NativeMethods.ScrollViewCreate(app, H(parent)).Value;
     public long Message(long parent, string label, int color) => (long)NativeMethods.MessageCreate(app, H(parent), label, color).Value;
+    // Starts closed; the title is its header line (SetTitle changes it).
+    public long Expander(long parent, string title) => (long)NativeMethods.ExpanderCreate(app, H(parent), title).Value;
+    public void Expand(long expander, bool expanded) => NativeMethods.ExpanderSetExpanded(app, H(expander), expanded ? 1 : 0);
     public long Choice(long parent, bool multi = false) => (long)NativeMethods.ChoiceCreate(app, H(parent), multi ? 1 : 0).Value;
     public long Buttons(long parent) => (long)NativeMethods.ButtonsCreate(app, H(parent)).Value;
     public long Completer(long parent, char trigger, bool atStart) =>

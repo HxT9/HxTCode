@@ -52,8 +52,17 @@ public:
     std::u32string label;
     Color accent = Theme::BorderFocused;
 
+    // Children (a thinking box, tool cards) stack under the label, above the text, inside the bar.
     Rect contentIn(const Rect& outer) const override;
+    Rect childArea() const override;
+    void layout(const Rect& r) override;
+    // No empty text row under children while the text hasn't started.
+    int measure(int width) const override;
     void draw(Painter& painter, bool focused) const override;
+
+private:
+    // Rows the children take at `width` (the message's full width).
+    int childRows(int width) const;
 };
 
 // A header line ("> title") that shows or hides its children. Enter, Space or a click on the header

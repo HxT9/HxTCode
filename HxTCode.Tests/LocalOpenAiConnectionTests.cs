@@ -9,14 +9,6 @@ public class LocalOpenAiConnectionTests
     private static LocalOpenAiConnection Connect(FakeHandler handler, string model = "llama3") =>
         new(new HttpClient(handler)) { Url = "http://localhost:11434", Model = model };
 
-    private static async Task<string> Collect(IAsyncEnumerable<string> pieces)
-    {
-        var all = new System.Text.StringBuilder();
-        await foreach (string piece in pieces)
-            all.Append(piece);
-        return all.ToString();
-    }
-
     [Theory]
     [InlineData("http://localhost:11434", "http://localhost:11434/v1")]
     [InlineData("http://localhost:11434/", "http://localhost:11434/v1")]
@@ -28,9 +20,25 @@ public class LocalOpenAiConnectionTests
     [Fact]
     public void StreamLineCarriesTheDeltaContent()
     {
-        string? piece = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}", out bool done);
-        Assert.Equal("Hi", piece);
+        var delta = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}", out bool done);
+        Assert.Equal(("Hi", null), delta);
         Assert.False(done);
+    }
+
+    [Theory]
+    [InlineData("reasoning_content")]
+    [InlineData("reasoning")]
+    public void StreamLineCarriesTheThinking(string field)
+    {
+        var delta = LocalOpenAiConnection.ParseStreamLine($"data: {{\"choices\":[{{\"delta\":{{\"{field}\":\"hmm\"}}}}]}}", out _);
+        Assert.Equal((null, "hmm"), delta);
+    }
+
+    [Fact]
+    public void NullFieldsCarryNothing()
+    {
+        var delta = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":null,\"reasoning_content\":null}}]}", out _);
+        Assert.Equal((null, null), delta);
     }
 
     [Theory]
@@ -41,14 +49,14 @@ public class LocalOpenAiConnectionTests
     [InlineData("data: not json")]
     public void OtherStreamLinesCarryNothing(string line)
     {
-        Assert.Null(LocalOpenAiConnection.ParseStreamLine(line, out bool done));
+        Assert.Equal((null, null), LocalOpenAiConnection.ParseStreamLine(line, out bool done));
         Assert.False(done);
     }
 
     [Fact]
     public void DoneEndsTheStream()
     {
-        Assert.Null(LocalOpenAiConnection.ParseStreamLine("data: [DONE]", out bool done));
+        Assert.Equal((null, null), LocalOpenAiConnection.ParseStreamLine("data: [DONE]", out bool done));
         Assert.True(done);
     }
 
@@ -79,7 +87,7 @@ public class LocalOpenAiConnectionTests
         var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
         ChatMessage[] messages = [new(ChatRole.System, "be brief"), new(ChatRole.User, "hi"), new(ChatRole.Assistant, "hello")];
 
-        await Collect(Connect(handler).ChatAsync(messages));
+        await Streams.Collect(Connect(handler).ChatAsync(messages));
 
         var (request, body) = handler.Requests.Single();
         Assert.Equal(HttpMethod.Post, request.Method);
@@ -102,7 +110,35 @@ public class LocalOpenAiConnectionTests
             "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n";
         var handler = new FakeHandler((_, _) => FakeHandler.Text(stream, type: "text/event-stream"));
 
-        Assert.Equal("Hello", await Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
+        Assert.Equal("Hello", await Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
+    }
+
+    [Fact]
+    public async Task ThinkingFieldsAndThinkTagsBothComeOutAsReasoning()
+    {
+        string stream =
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan \"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"<thi\"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"nk>more</think>Hi\"}}]}\n\n" +
+            "data: [DONE]\n\n";
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(stream, type: "text/event-stream"));
+        var thoughts = new System.Text.StringBuilder();
+
+        string answer = await Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")]), thoughts);
+
+        Assert.Equal("Hi", answer);
+        Assert.Equal("plan more", thoughts.ToString());
+    }
+
+    [Fact]
+    public async Task ALoneLessThanAtTheEndIsStillAnswer()
+    {
+        string stream =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"a <\"}}]}\n\n" +
+            "data: [DONE]\n\n";
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(stream, type: "text/event-stream"));
+
+        Assert.Equal("a <", await Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
     }
 
     [Fact]
@@ -110,7 +146,7 @@ public class LocalOpenAiConnectionTests
     {
         var handler = new FakeHandler((_, _) => FakeHandler.Text(""));
 
-        var e = await Assert.ThrowsAsync<ConnectionException>(() => Collect(Connect(handler, model: "").ChatAsync([new(ChatRole.User, "hi")])));
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => Streams.Collect(Connect(handler, model: "").ChatAsync([new(ChatRole.User, "hi")])));
 
         Assert.Contains("/settings", e.Message);
         Assert.Empty(handler.Requests);
@@ -122,7 +158,7 @@ public class LocalOpenAiConnectionTests
         var handler = new FakeHandler((_, _) =>
             FakeHandler.Text("{\"error\":{\"message\":\"model \\\"nope\\\" not found\"}}", HttpStatusCode.NotFound));
 
-        var e = await Assert.ThrowsAsync<ConnectionException>(() => Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
 
         Assert.Equal("404 Not Found: model \"nope\" not found", e.Message);
     }

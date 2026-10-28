@@ -17,6 +17,7 @@ internal sealed class FakeOpenAiServer : IDisposable
     public string Url { get; }
     public List<JsonNode> ChatRequests { get; } = [];
     public string[] Pieces { get; set; } = ["Hello", " from", " the", " server"];
+    public string[] Thoughts { get; set; } = [];
 
     public FakeOpenAiServer()
     {
@@ -64,8 +65,10 @@ internal sealed class FakeOpenAiServer : IDisposable
                 ChatRequests.Add(request);
             response.ContentType = "text/event-stream";
             response.SendChunked = true;
-            foreach (string piece in Pieces) {
-                var chunk = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = new JsonObject { ["content"] = piece } }) };
+            // Thinking first, the way llama.cpp sends it.
+            var deltas = Thoughts.Select(t => ("reasoning_content", t)).Concat(Pieces.Select(p => ("content", p)));
+            foreach (var (field, piece) in deltas) {
+                var chunk = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = new JsonObject { [field] = piece } }) };
                 byte[] bytes = Encoding.UTF8.GetBytes($"data: {chunk.ToJsonString()}\n\n");
                 await response.OutputStream.WriteAsync(bytes);
                 await response.OutputStream.FlushAsync();
@@ -128,10 +131,10 @@ public sealed class IntegrationTests : IDisposable
         var session = new ChatSession();
 
         var pieces = new List<string>();
-        await foreach (string piece in session.SendAsync(connection, "hi"))
-            pieces.Add(piece);
+        await foreach (ChatChunk chunk in session.SendAsync(connection, "hi"))
+            pieces.Add(chunk.Text);
         server.Pieces = ["again"];
-        await foreach (string _ in session.SendAsync(connection, "more")) { }
+        await foreach (ChatChunk _ in session.SendAsync(connection, "more")) { }
 
         Assert.Equal(["Hello", " from", " the", " server"], pieces);
         Assert.Equal("qwen3:8b", server.ChatRequests[0]["model"]!.GetValue<string>());
@@ -141,14 +144,30 @@ public sealed class IntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task ThinkingStreamsAheadOfTheAnswerAndStaysOutOfHistory()
+    {
+        server.Thoughts = ["The user ", "says hi."];
+        server.Pieces = ["Hi!"];
+        var connection = new LocalOpenAiConnection { Url = server.Url, Model = "m" };
+        var session = new ChatSession();
+
+        var kinds = new List<ChunkKind>();
+        await foreach (ChatChunk chunk in session.SendAsync(connection, "hi"))
+            kinds.Add(chunk.Kind);
+
+        Assert.Equal([ChunkKind.Reasoning, ChunkKind.Reasoning, ChunkKind.Text], kinds);
+        Assert.Equal("Hi!", session.Messages[^1].Content);
+    }
+
+    [Fact]
     public async Task UnicodeSurvivesTheStream()
     {
         server.Pieces = ["café ", "你好 ", "\U0001F600"];
         var connection = new LocalOpenAiConnection { Url = server.Url, Model = "m" };
 
         var all = new StringBuilder();
-        await foreach (string piece in connection.ChatAsync([new(ChatRole.User, "è")]))
-            all.Append(piece);
+        await foreach (ChatChunk piece in connection.ChatAsync([new(ChatRole.User, "è")]))
+            all.Append(piece.Text);
 
         Assert.Equal("café 你好 \U0001F600", all.ToString());
         Assert.Equal("è", server.ChatRequests[0]["messages"]![0]!["content"]!.GetValue<string>());

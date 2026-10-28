@@ -186,6 +186,50 @@ public:
         MessageView message(2);
         Assert::IsFalse(message.focusable());
     }
+
+    // Children (a thinking box, tool cards) sit under the label and above the text, inside the bar.
+    TEST_METHOD(ChildrenSitBetweenLabelAndText)
+    {
+        Ui ui;
+        ui.resize(30, 6);
+        MessageView* message = addMessage(ui, Ui::RootId, "agent", "answer");
+        message->fixedSize = Panel::FitContent;
+        TextView* thinking = ui.create<TextView>(message->id());
+        thinking->setText("think");
+        ui.render();
+
+        Assert::AreEqual(3, message->measure(30));
+        Assert::AreEqual(std::u32string(U"\x258E agent"), trimRight(ui.screen().row(0)));
+        Assert::AreEqual(std::u32string(U"\x258E think"), trimRight(ui.screen().row(1)));
+        Assert::AreEqual(std::u32string(U"\x258E answer"), trimRight(ui.screen().row(2)));
+        Assert::AreEqual(std::u32string(), trimRight(ui.screen().row(3)));
+    }
+
+    TEST_METHOD(HiddenChildTakesNoRow)
+    {
+        Ui ui;
+        ui.resize(30, 6);
+        MessageView* message = addMessage(ui, Ui::RootId, "agent", "answer");
+        message->fixedSize = Panel::FitContent;
+        TextView* thinking = ui.create<TextView>(message->id());
+        thinking->setText("think");
+        thinking->visible = false;
+        ui.render();
+
+        Assert::AreEqual(2, message->measure(30));
+        Assert::AreEqual(std::u32string(U"\x258E answer"), trimRight(ui.screen().row(1)));
+    }
+
+    TEST_METHOD(ChildrenWithoutTextLeaveNoEmptyRow)
+    {
+        Ui ui;
+        ui.resize(30, 6);
+        MessageView* message = addMessage(ui, Ui::RootId, "agent", "");
+        TextView* thinking = ui.create<TextView>(message->id());
+        thinking->setText("think");
+
+        Assert::AreEqual(2, message->measure(30));
+    }
 };
 
 TEST_CLASS(ExpanderTests)

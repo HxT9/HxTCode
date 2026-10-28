@@ -64,22 +64,42 @@ public class ModelPickerTests
 
 public class ChatSessionTests
 {
-    private static async Task<string> Collect(IAsyncEnumerable<string> pieces)
-    {
-        var all = new System.Text.StringBuilder();
-        await foreach (string piece in pieces)
-            all.Append(piece);
-        return all.ToString();
-    }
-
     [Fact]
     public async Task AnswerJoinsTheHistory()
     {
         var session = new ChatSession();
 
-        Assert.Equal("Hello!", await Collect(session.SendAsync(new FakeConnection("Hel", "lo!"), "hi")));
+        Assert.Equal("Hello!", await Streams.Collect(session.SendAsync(new FakeConnection("Hel", "lo!"), "hi")));
 
         Assert.Equal([new(ChatRole.User, "hi"), new(ChatRole.Assistant, "Hello!")], session.Messages);
+    }
+
+    [Fact]
+    public async Task ThinkingIsStreamedButNotKept()
+    {
+        var session = new ChatSession();
+        var thoughts = new System.Text.StringBuilder();
+        var connection = new FakeConnection("Hi") { Thoughts = ["let me ", "think"] };
+
+        Assert.Equal("Hi", await Streams.Collect(session.SendAsync(connection, "hello"), thoughts));
+
+        Assert.Equal("let me think", thoughts.ToString());
+        Assert.Equal([new(ChatRole.User, "hello"), new(ChatRole.Assistant, "Hi")], session.Messages);
+    }
+
+    [Fact]
+    public async Task StoppingWhileOnlyThinkingKeepsNothing()
+    {
+        var session = new ChatSession();
+        using var cancel = new CancellationTokenSource();
+        var connection = new FakeConnection { Thoughts = ["hmm"], HangAfter = true };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => {
+            await foreach (ChatChunk _ in session.SendAsync(connection, "hi", cancel.Token))
+                cancel.Cancel();
+        });
+
+        Assert.Empty(session.Messages);
     }
 
     [Fact]
@@ -88,8 +108,8 @@ public class ChatSessionTests
         var session = new ChatSession();
         var connection = new FakeConnection("ok");
 
-        await Collect(session.SendAsync(connection, "one"));
-        await Collect(session.SendAsync(connection, "two"));
+        await Streams.Collect(session.SendAsync(connection, "one"));
+        await Streams.Collect(session.SendAsync(connection, "two"));
 
         Assert.Equal(["one", "ok", "two"], connection.Calls[1].Select(m => m.Content));
         Assert.Equal(4, session.Messages.Count);
@@ -101,7 +121,7 @@ public class ChatSessionTests
         var session = new ChatSession();
         var connection = new FakeConnection("par") { FailWith = new ConnectionException("boom") };
 
-        await Assert.ThrowsAsync<ConnectionException>(() => Collect(session.SendAsync(connection, "hi")));
+        await Assert.ThrowsAsync<ConnectionException>(() => Streams.Collect(session.SendAsync(connection, "hi")));
 
         Assert.Empty(session.Messages);
     }
@@ -114,7 +134,7 @@ public class ChatSessionTests
         var connection = new FakeConnection("half") { HangAfter = true };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => {
-            await foreach (string _ in session.SendAsync(connection, "hi", cancel.Token))
+            await foreach (ChatChunk _ in session.SendAsync(connection, "hi", cancel.Token))
                 cancel.Cancel();
         });
 
@@ -129,7 +149,7 @@ public class ChatSessionTests
         cancel.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Collect(session.SendAsync(new FakeConnection { HangAfter = true }, "hi", cancel.Token)));
+            Streams.Collect(session.SendAsync(new FakeConnection { HangAfter = true }, "hi", cancel.Token)));
 
         Assert.Empty(session.Messages);
     }
@@ -138,7 +158,7 @@ public class ChatSessionTests
     public async Task ClearForgetsEverything()
     {
         var session = new ChatSession();
-        await Collect(session.SendAsync(new FakeConnection("x"), "hi"));
+        await Streams.Collect(session.SendAsync(new FakeConnection("x"), "hi"));
 
         session.Clear();
 

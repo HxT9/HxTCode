@@ -15,16 +15,18 @@ public sealed class ChatSession
 
     // Streams the answer to `prompt`. The prompt and whatever answer arrived (even a partial one,
     // when stopped) join the history; a failed request leaves the history as it was.
-    public async IAsyncEnumerable<string> SendAsync(IConnection connection, string prompt,
+    // Only the answer is kept: the model's thinking is shown, never sent back.
+    public async IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt,
         [EnumeratorCancellation] CancellationToken cancel = default)
     {
         var request = new List<ChatMessage>(messages) { new(ChatRole.User, prompt) };
         var answer = new StringBuilder();
         bool keep = false;
         try {
-            await foreach (string piece in connection.ChatAsync(request, cancel)) {
-                answer.Append(piece);
-                yield return piece;
+            await foreach (ChatChunk chunk in connection.ChatAsync(request, cancel)) {
+                if (chunk.Kind == ChunkKind.Text)
+                    answer.Append(chunk.Text);
+                yield return chunk;
             }
             keep = true;
         }

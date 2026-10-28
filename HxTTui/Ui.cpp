@@ -334,7 +334,7 @@ void Ui::drawTree(const Panel& panel, const Rect& clip)
     if (!panel.showsChildren())
         return;
 
-    Rect inner = area.intersect(panel.contentRect());
+    Rect inner = area.intersect(panel.childArea());
     for (const auto& child : panel.children())
         drawTree(*child, inner);
 }

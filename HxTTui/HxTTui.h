@@ -230,6 +230,7 @@ extern "C" {
 
 	// Chat message: a colored bar on the left, a bold label, markdown text below. It's a text view:
 	// HxTTui_set_text, HxTTui_append_text and the rest work on it. Not focusable.
+	// Panels created under it (a thinking expander, tool cards) stack under the label, above the text.
 	HXTTUI_API long HxTTui_message_create(HxTTuiApp* app, long parent, const char* label, int color);
 
 	// Expander: a header line that shows or hides its children; raises HXTTUI_EVENT_TOGGLE.

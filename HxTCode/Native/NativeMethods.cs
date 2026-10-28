@@ -139,6 +139,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_message_create", StringMarshalling = StringMarshalling.Utf8)]
     public static partial CLong MessageCreate(nint app, CLong parent, string label, int color);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_expander_create", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial CLong ExpanderCreate(nint app, CLong parent, string title);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_expanded")]
+    public static partial void ExpanderSetExpanded(nint app, CLong expander, int expanded);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_choice_create")]
     public static partial CLong ChoiceCreate(nint app, CLong parent, int multi);
 

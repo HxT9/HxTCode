@@ -72,7 +72,8 @@ internal sealed class ChatView
         }
 
         Add(tui.Message(Log, "you", UserColor), prompt);
-        long answer = Add(tui.Message(Log, ModelName(connection), AgentColor), "");
+        long message = Add(tui.Message(Log, ModelName(connection), AgentColor), "");
+        var reply = new ReplyStream(new TuiReplyView(tui, message));
         tui.SetVisible(Spinner, true);
 
         var cancel = new CancellationTokenSource();
@@ -80,23 +81,60 @@ internal sealed class ChatView
         _ = Task.Run(async () => {
             string? error = null;
             try {
-                await foreach (string piece in session.SendAsync(connection, prompt, cancel.Token))
-                    tui.Post(() => tui.AppendText(answer, piece));
+                await foreach (ChatChunk chunk in session.SendAsync(connection, prompt, cancel.Token))
+                    tui.Post(() => reply.Add(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
-                tui.Post(() => tui.AppendStyled(answer, "\n(stopped)", ErrorColor, attrs: 1 << 4));
+                tui.Post(() => reply.Note("\n(stopped)", ErrorColor, Dim));
             }
             catch (Exception e) {
                 error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
             }
             tui.Post(() => {
                 if (error != null)
-                    tui.AppendStyled(answer, error, ErrorColor);
+                    reply.Note("\n" + error, ErrorColor, 0);
+                reply.Finish();
                 tui.SetVisible(Spinner, false);
                 streaming = null;
                 cancel.Dispose();
             });
         });
+    }
+
+    private const int Italic = 1 << 3;
+    private const int Dim = 1 << 4;
+    private const int ThinkingColor = 0x808080;
+
+    // The pieces of one answer, inside its message: folded thinking boxes and markdown text.
+    // Lives on the UI thread: every call comes through a post.
+    private sealed class TuiReplyView(Tui tui, long message) : IReplyView
+    {
+        private long thinking;
+        private long thoughts;
+        private long text;
+
+        public void BeginThought()
+        {
+            thinking = tui.Expander(message, "Thinking...");
+            thoughts = tui.TextView(thinking);
+            tui.SetFocusable(thoughts, false);
+        }
+
+        public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, ThinkingColor, Italic);
+
+        public void EndThought(TimeSpan took) =>
+            tui.SetTitle(thinking, $"Thought for {Math.Max(1, (int)Math.Round(took.TotalSeconds))}s");
+
+        public void BeginText()
+        {
+            text = tui.TextView(message);
+            tui.SetMarkdown(text, true);
+            tui.SetFocusable(text, false);
+        }
+
+        public void AppendText(string piece) => tui.AppendText(text, piece);
+
+        public void AppendNote(string note, int color, int attrs) => tui.AppendStyled(text, note, color, attrs);
     }
 
     public void Stop() => streaming?.Cancel();

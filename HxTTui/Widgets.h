@@ -87,6 +87,8 @@ public:
     virtual int measure(int width) const;
     // False hides the children (a closed expander): not drawn, not focusable, not clickable.
     virtual bool showsChildren() const { return true; }
+    // Where the children may draw: the content, unless the panel places them elsewhere.
+    virtual Rect childArea() const { return contentRect(); }
     // `descendant` just got the focus: scroll so it can be seen. True when something moved.
     virtual bool reveal(const Panel& /*descendant*/) { return false; }
 

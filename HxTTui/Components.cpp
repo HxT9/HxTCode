@@ -167,11 +167,54 @@ MessageView::MessageView(long id)
     canFocus = false;
 }
 
+int MessageView::childRows(int width) const
+{
+    int inner = std::max(0, TextView::contentIn({ 0, 0, width, 1 }).width - 2);
+    int rows = 0;
+    for (const auto& child : children())
+        if (child->visible)
+            rows += stackedHeight(*child, inner);
+    return rows;
+}
+
 Rect MessageView::contentIn(const Rect& outer) const
 {
     Rect r = TextView::contentIn(outer);
-    int top = label.empty() ? 0 : 1;
+    int top = (label.empty() ? 0 : 1) + childRows(outer.width);
     return { r.x + 2, r.y + top, std::max(0, r.width - 2), std::max(0, r.height - top) };
+}
+
+Rect MessageView::childArea() const
+{
+    Rect inner = TextView::contentIn(rect());
+    int top = label.empty() ? 0 : 1;
+    return { inner.x + 2, inner.y + top, std::max(0, inner.width - 2), std::max(0, inner.height - top) };
+}
+
+int MessageView::measure(int width) const
+{
+    if (text().empty() && childRows(width) > 0)
+        return frameHeight(width);
+    return TextView::measure(width);
+}
+
+void MessageView::layout(const Rect& r)
+{
+    // Takes the rect; the children it lays out in the text's place are moved right after.
+    TextView::layout(r);
+    Rect inner = TextView::contentIn(r);
+    int x = inner.x + 2;
+    int width = std::max(0, inner.width - 2);
+    int y = inner.y + (label.empty() ? 0 : 1);
+    for (const auto& child : children()) {
+        if (!child->visible) {
+            child->layout({ x, y, 0, 0 });
+            continue;
+        }
+        int height = stackedHeight(*child, width);
+        child->layout({ x, y, width, height });
+        y += height;
+    }
 }
 
 void MessageView::draw(Painter& painter, bool focused) const

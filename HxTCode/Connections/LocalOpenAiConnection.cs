@@ -48,7 +48,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         return models;
     }
 
-    public async IAsyncEnumerable<string> ChatAsync(IReadOnlyList<ChatMessage> messages,
+    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages,
         [EnumeratorCancellation] CancellationToken cancel = default)
     {
         if (string.IsNullOrWhiteSpace(Model))
@@ -66,38 +66,49 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         using HttpResponseMessage response = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
         using Stream stream = await response.Content.ReadAsStreamAsync(cancel);
         using var reader = new StreamReader(stream);
+        var tags = new ThinkTagSplitter();
         while (await reader.ReadLineAsync(cancel) is { } line) {
-            string? piece = ParseStreamLine(line, out bool done);
+            var delta = ParseStreamLine(line, out bool done);
             if (done)
-                yield break;
-            if (!string.IsNullOrEmpty(piece))
-                yield return piece;
+                break;
+            if (!string.IsNullOrEmpty(delta.Reasoning))
+                yield return ChatChunk.Thought(delta.Reasoning);
+            if (!string.IsNullOrEmpty(delta.Content))
+                foreach (ChatChunk chunk in tags.Feed(delta.Content))
+                    yield return chunk;
         }
+        foreach (ChatChunk chunk in tags.Flush())
+            yield return chunk;
     }
 
-    // One line of the server-sent event stream: "data: {json}" carries a piece, "data: [DONE]" ends it.
-    // Anything else (blank lines, comments, other fields) carries nothing.
-    internal static string? ParseStreamLine(string line, out bool done)
+    // One line of the server-sent event stream: "data: {json}" carries a delta, "data: [DONE]" ends it.
+    // Anything else (blank lines, comments, other fields) carries nothing. Servers name the thinking
+    // "reasoning_content" (llama.cpp, vLLM, LM Studio) or "reasoning" (Ollama, OpenRouter).
+    internal static (string? Content, string? Reasoning) ParseStreamLine(string line, out bool done)
     {
         done = false;
         if (!line.StartsWith("data:", StringComparison.Ordinal))
-            return null;
+            return default;
         string data = line[5..].Trim();
         if (data == "[DONE]") {
             done = true;
-            return null;
+            return default;
         }
         JsonNode? chunk;
         try {
             chunk = JsonNode.Parse(data);
         }
         catch (JsonException) {
-            return null;
+            return default;
         }
         if (chunk?["error"] is JsonNode error)
             throw new ConnectionException(ErrorText(error));
-        return chunk?["choices"]?[0]?["delta"]?["content"]?.GetValue<string>();
+        JsonNode? delta = chunk?["choices"]?[0]?["delta"];
+        return (Text(delta?["content"]), Text(delta?["reasoning_content"]) ?? Text(delta?["reasoning"]));
     }
+
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
 
     private static string RoleName(ChatRole role) => role switch {
         ChatRole.System => "system",
