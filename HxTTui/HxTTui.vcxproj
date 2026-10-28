@@ -163,6 +163,7 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="Clipboard.h" />
     <ClInclude Include="InputParser.h" />
     <ClInclude Include="Unicode.h" />
     <ClInclude Include="Markdown.h" />
@@ -177,6 +178,7 @@
     <ClInclude Include="TerminalWindows.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="Clipboard.cpp" />
     <ClCompile Include="TerminalPosix.cpp" />
     <ClCompile Include="InputParser.cpp" />
     <ClCompile Include="Unicode.cpp" />

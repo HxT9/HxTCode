@@ -154,6 +154,32 @@ public:
         Assert::IsFalse(md.at(4).attrs & Attr::Bold);
     }
 
+    TEST_METHOD(ResumePointIsAfterTheLastBlankLineOrClosingFence)
+    {
+        std::u32string text, out;
+        std::vector<Style> styles;
+        MarkdownResume resume;
+
+        text = U"**a**\n\nb";
+        renderMarkdown(text, std::vector<Style>(text.size()), out, styles, &resume);
+        Assert::AreEqual<size_t>(7, resume.source);
+        Assert::AreEqual<size_t>(3, resume.output);  // "a\n\n"
+
+        text = U"```\nx\n\n```\ny";
+        renderMarkdown(text, std::vector<Style>(text.size()), out, styles, &resume);
+        Assert::AreEqual<size_t>(11, resume.source);  // the blank line inside the fence doesn't count
+        Assert::AreEqual<size_t>(3, resume.output);   // "x\n\n"
+    }
+
+    TEST_METHOD(NoResumePointInASingleParagraph)
+    {
+        std::u32string text = U"a\nb", out;
+        std::vector<Style> styles;
+        MarkdownResume resume;
+        renderMarkdown(text, std::vector<Style>(text.size()), out, styles, &resume);
+        Assert::AreEqual<size_t>(0, resume.source);
+    }
+
     TEST_METHOD(CallerColorWinsOverMarkdownColor)
     {
         std::u32string source = U"`x`";

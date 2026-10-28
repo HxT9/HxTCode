@@ -67,7 +67,7 @@ namespace {
 
     struct Writer {
         std::u32string_view text;
-        const std::vector<Style>& styles;
+        std::span<const Style> styles;
         std::u32string& outText;
         std::vector<Style>& outStyles;
 
@@ -228,8 +228,8 @@ namespace {
     };
 }
 
-void renderMarkdown(std::u32string_view text, const std::vector<Style>& styles,
-    std::u32string& outText, std::vector<Style>& outStyles)
+void renderMarkdown(std::u32string_view text, std::span<const Style> styles,
+    std::u32string& outText, std::vector<Style>& outStyles, MarkdownResume* resume)
 {
     outText.clear();
     outStyles.clear();
@@ -256,6 +256,10 @@ void renderMarkdown(std::u32string_view text, const std::vector<Style>& styles,
     size_t li = 0;
     while (li < lines.size()) {
         const Line& line = lines[li];
+
+        // After a blank line or a closing fence nothing carries over: no paragraph, no open fence.
+        if (resume && li > 0 && !inFence && (lines[li - 1].kind == Kind::Blank || lines[li - 1].kind == Kind::Fence))
+            *resume = { line.begin, outText.size() };
 
         // Fences vanish, newline included.
         if (line.kind == Kind::Fence) {

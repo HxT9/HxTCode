@@ -67,6 +67,8 @@ private:
     std::unordered_map<long, Panel*> panels;
     long nextId = RootId + 1;
     Panel* focused = nullptr;
+    // Got the last mouse press: drags and the release go to it until then.
+    Panel* captured = nullptr;
 
     ScreenBuffer front;
     ScreenBuffer back;

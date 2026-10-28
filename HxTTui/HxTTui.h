@@ -25,7 +25,11 @@ extern "C" {
 		// A list's selection moved: `index` is the new one.
 		HXTTUI_EVENT_SELECT,
 		// A list item was activated (Enter, or a click on the selected item): `index` is the item.
-		HXTTUI_EVENT_ACTIVATE
+		HXTTUI_EVENT_ACTIVATE,
+		// Text was pasted and no widget took it (text boxes and text areas do): `text` holds it, newlines as \n.
+		HXTTUI_EVENT_PASTE,
+		// Text was selected with the mouse in a text view and is already on the clipboard: `text` holds it.
+		HXTTUI_EVENT_COPY
 	} HxTTuiEventType;
 
 	typedef enum {
@@ -102,7 +106,7 @@ extern "C" {
 		// RESIZE: new size in cells.
 		int width;
 		int height;
-		// SUBMIT: UTF-8 text, valid only during the callback. NULL otherwise.
+		// SUBMIT, PASTE, COPY: UTF-8 text, valid only during the callback. NULL otherwise.
 		const char* text;
 		// MOUSE only.
 		HxTTuiMouseAction mouse_action;
@@ -136,6 +140,9 @@ extern "C" {
 	HXTTUI_API void HxTTui_post(HxTTuiApp* app, HxTTuiPostCallback callback, void* user_data);
 
 	HXTTUI_API void HxTTui_get_size(HxTTuiApp* app, int* width, int* height);
+
+	// Puts UTF-8 text on the system clipboard (Win32 clipboard on Windows, OSC 52 through the terminal elsewhere).
+	HXTTUI_API void HxTTui_set_clipboard(HxTTuiApp* app, const char* text);
 
 	// Panels. Everything below must be called from the thread running HxTTui_run (or before it starts).
 	// Creation returns the new panel's handle, 0 if `parent` doesn't exist.

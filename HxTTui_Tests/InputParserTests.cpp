@@ -159,7 +159,7 @@ public:
 
     TEST_METHOD(UnknownSequencesAreDropped)
     {
-        auto out = parse("\x1b[200~x\x1b[201~");
+        auto out = parse("\x1b[99~x\x1b[5;9X");
         Assert::AreEqual<size_t>(1, out.size());
         assertKey(out[0], 'x');
     }

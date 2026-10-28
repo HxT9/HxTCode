@@ -12,7 +12,9 @@ enum class TerminalEventType {
     Resize,
     Quit,
     // readEvent's timeout ran out with no input.
-    Tick
+    Tick,
+    // Pasted text, newlines as \n, in `text`.
+    Paste
 };
 
 // Non-character keys live above the Unicode range so they never clash with a code point.
@@ -72,6 +74,8 @@ struct TerminalEvent {
     int y = 0;
     int width = 0;
     int height = 0;
+    // Paste: UTF-8 text.
+    std::string text{};
 };
 
 class Terminal {
@@ -91,4 +95,7 @@ public:
     virtual void interrupt() = 0;
 
     virtual void writeOutput(const std::string& text) = 0;
+
+    // Puts UTF-8 text on the system clipboard.
+    virtual void setClipboard(const std::string& utf8) = 0;
 };

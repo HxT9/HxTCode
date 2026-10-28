@@ -2,9 +2,24 @@
 
 #ifdef _WIN32
 
+#include "InputParser.h"
+
 #include <algorithm>
 
 namespace {
+    // A burst ending in Enter waits this long for more input, in case it's the first part of a paste.
+    constexpr DWORD PasteSettleMs = 15;
+
+    bool burstEndsInEnter(const std::deque<TerminalEvent>& events, size_t from)
+    {
+        if (events.size() < from + 2)
+            return false;
+        const TerminalEvent& last = events.back();
+        const TerminalEvent& before = events[events.size() - 2];
+        return last.type == TerminalEventType::Key && last.key == '\r'
+            && before.type == TerminalEventType::Key && before.key >= 0x20 && before.key < Key::Up;
+    }
+
     int translateModifiers(DWORD state)
     {
         int mods = Modifier::None;
@@ -42,6 +57,8 @@ TerminalWindows::~TerminalWindows()
     shutdown();
     if (wakeEvent)
         CloseHandle(wakeEvent);
+    if (clipboardOwner)
+        DestroyWindow(clipboardOwner);
 }
 
 bool TerminalWindows::initialize()
@@ -164,13 +181,23 @@ bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
         if (wait != WAIT_OBJECT_0 + 1)
             return false;
 
-        INPUT_RECORD records[64];
-        DWORD count = 0;
-        if (!ReadConsoleInputW(in, records, static_cast<DWORD>(std::size(records)), &count))
-            return false;
+        // The console has no paste markers: a paste is a burst of keys. Read all of it, then group it.
+        size_t before = pending.size();
+        while (true) {
+            INPUT_RECORD records[64];
+            DWORD count = 0;
+            if (!ReadConsoleInputW(in, records, static_cast<DWORD>(std::size(records)), &count))
+                return false;
+            for (DWORD i = 0; i < count; ++i)
+                translate(records[i]);
 
-        for (DWORD i = 0; i < count; ++i)
-            translate(records[i]);
+            DWORD more = 0;
+            if (!GetNumberOfConsoleInputEvents(in, &more))
+                break;
+            if (more == 0 && !(burstEndsInEnter(pending, before) && WaitForSingleObject(in, PasteSettleMs) == WAIT_OBJECT_0))
+                break;
+        }
+        groupPastes(pending, before);
     }
 
     event = pending.front();
@@ -200,6 +227,38 @@ void TerminalWindows::writeOutput(const std::string& text)
         data += written;
         left -= written;
     }
+}
+
+void TerminalWindows::setClipboard(const std::string& utf8)
+{
+    // Windows apps expect CRLF line breaks.
+    std::string text;
+    for (size_t i = 0; i < utf8.size(); ++i) {
+        if (utf8[i] == '\n' && (i == 0 || utf8[i - 1] != '\r'))
+            text += '\r';
+        text += utf8[i];
+    }
+
+    int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (static_cast<size_t>(length) + 1) * sizeof(wchar_t));
+    if (!memory)
+        return;
+    auto* wide = static_cast<wchar_t*>(GlobalLock(memory));
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide, length);
+    wide[length] = L'\0';
+    GlobalUnlock(memory);
+
+    if (!clipboardOwner)
+        clipboardOwner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!OpenClipboard(clipboardOwner)) {
+        GlobalFree(memory);
+        return;
+    }
+    EmptyClipboard();
+    // On success the clipboard owns the memory.
+    if (!SetClipboardData(CF_UNICODETEXT, memory))
+        GlobalFree(memory);
+    CloseClipboard();
 }
 
 BOOL WINAPI TerminalWindows::ctrlHandler(DWORD ctrlType)

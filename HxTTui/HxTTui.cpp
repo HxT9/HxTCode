@@ -56,6 +56,10 @@ namespace {
 		case UiEvent::Kind::Activate:
 			event.type = HXTTUI_EVENT_ACTIVATE;
 			return event;
+		case UiEvent::Kind::Copy:
+			event.type = HXTTUI_EVENT_COPY;
+			event.text = source.text.c_str();
+			return event;
 		case UiEvent::Kind::Terminal:
 			break;
 		}
@@ -67,6 +71,10 @@ namespace {
 		case TerminalEventType::Resize: event.type = HXTTUI_EVENT_RESIZE; break;
 		case TerminalEventType::Quit:   event.type = HXTTUI_EVENT_CLOSE; break;
 		case TerminalEventType::Tick:   break;  // never forwarded by Ui
+		case TerminalEventType::Paste:
+			event.type = HXTTUI_EVENT_PASTE;
+			event.text = terminal.text.c_str();
+			break;
 		}
 		event.mouse_action = static_cast<HxTTuiMouseAction>(terminal.mouse);
 		event.key = terminal.key;
@@ -166,6 +174,8 @@ int HxTTui_run(HxTTuiApp* app) {
 			events.clear();
 			app->ui.dispatch(source, events);
 			for (const UiEvent& uiEvent : events) {
+				if (uiEvent.kind == UiEvent::Kind::Copy)
+					app->terminal->setClipboard(uiEvent.text);
 				HxTTuiEvent event = toPublicEvent(uiEvent);
 				if (app->callback)
 					app->callback(&event, app->userData);
@@ -222,6 +232,11 @@ void HxTTui_get_size(HxTTuiApp* app, int* width, int* height) {
 		*width = size.width;
 	if (height)
 		*height = size.height;
+}
+
+void HxTTui_set_clipboard(HxTTuiApp* app, const char* text) {
+	if (app && text)
+		app->terminal->setClipboard(text);
 }
 
 long HxTTui_root(HxTTuiApp* app) {

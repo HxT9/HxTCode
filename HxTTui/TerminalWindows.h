@@ -28,6 +28,8 @@ public:
 
     // Expects UTF-8, may contain VT escape sequences.
     void writeOutput(const std::string& text) override;
+    // Win32 clipboard: works in any console host.
+    void setClipboard(const std::string& utf8) override;
 
 private:
     static BOOL WINAPI ctrlHandler(DWORD ctrlType);
@@ -45,6 +47,8 @@ private:
     UINT originalOutCodePage = 0;
     bool initialized = false;
     HANDLE wakeEvent = nullptr;
+    // Owns the clipboard data we set: SetClipboardData needs a window.
+    HWND clipboardOwner = nullptr;
 
     TerminalSize lastSize{ 0, 0 };
     wchar_t pendingHighSurrogate = 0;

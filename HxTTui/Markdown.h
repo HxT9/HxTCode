@@ -1,6 +1,7 @@
 #pragma once
 #include "ScreenBuffer.h"
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,5 +16,14 @@ namespace Theme {
 // # headings, ``` fenced blocks, `code`, **bold** / __bold__, *italic*, - / * / + bullets, > quotes.
 // Unclosed inline markers stay literal, so half-streamed text renders sensibly.
 // `styles` holds the caller's style per input char; markdown styling is layered on top.
-void renderMarkdown(std::u32string_view text, const std::vector<Style>& styles,
-    std::u32string& outText, std::vector<Style>& outStyles);
+//
+// `resume`, when given, gets the last line where rendering can start over: rendering
+// text[resume.source..] on its own and appending it to the first resume.output chars of this result
+// gives the same as rendering all of `text`. Both stay 0 when there's no such line.
+struct MarkdownResume {
+    size_t source = 0;
+    size_t output = 0;
+};
+
+void renderMarkdown(std::u32string_view text, std::span<const Style> styles,
+    std::u32string& outText, std::vector<Style>& outStyles, MarkdownResume* resume = nullptr);

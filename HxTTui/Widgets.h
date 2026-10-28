@@ -1,7 +1,9 @@
 #pragma once
+#include "Markdown.h"
 #include "ScreenBuffer.h"
 #include "Terminal.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -17,7 +19,9 @@ struct UiEvent {
         // List: selection moved, `index` is the new one.
         Select,
         // List: Enter or a click on the selected item.
-        Activate
+        Activate,
+        // Text view: a mouse selection ended, `text` holds it (the app puts it on the clipboard).
+        Copy
     };
 
     Kind kind = Kind::Terminal;
@@ -72,6 +76,7 @@ public:
     // Return true when the event was used. Widgets may push events for the app into `out`.
     virtual bool onKey(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
     virtual bool onMouse(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
+    virtual bool onPaste(const std::string& /*utf8*/, UiEvents& /*out*/) { return false; }
 
     // Absolute cursor position while focused; false hides the cursor.
     virtual bool cursor(int& /*x*/, int& /*y*/) const { return false; }
@@ -116,6 +121,12 @@ public:
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
 
+    // Dragging with the left button selects text; the release raises Copy with it.
+    // The mouse selection as UTF-8, empty when nothing is selected.
+    std::string selectedText() const;
+
+    // Wrapped lines at the current width.
+    int lineCount() const { return static_cast<int>(rendered().lines.size()); }
     // First visible wrapped line.
     int scrollTop() const;
 
@@ -126,11 +137,19 @@ private:
         std::vector<LineSpan> lines;
     };
 
-    // Display text and wrapped lines, cached per content version and width.
+    // Display text and wrapped lines. Appends only redo the tail: markdown from its last restart
+    // point, wrapping from the first changed line.
     const Rendered& rendered() const;
     void scrollBy(int lines);
     int maxScroll() const;
-    void changed() { ++version; }
+    // content[from..] changed.
+    void changed(size_t from) { dirtyFrom = std::min(dirtyFrom, from); }
+    // What's drawn: the rendered markdown, or the content itself.
+    std::u32string_view displayText() const;
+    // Display text index of the cluster in cell (x, y). Rows past the text give its end.
+    size_t indexAt(int x, int y) const;
+    // Selected display text as [first, last), the cluster under each end included.
+    std::pair<size_t, size_t> selectionRange() const;
 
     std::u32string content;
     std::vector<Style> styles;
@@ -138,10 +157,17 @@ private:
     int scroll = 0;
     bool followTail = true;
 
-    uint64_t version = 0;
     mutable Rendered cache;
-    mutable uint64_t cacheVersion = UINT64_MAX;
+    mutable Rendered scratch;
+    mutable size_t dirtyFrom = 0;
     mutable int cacheWidth = -1;
+    mutable MarkdownResume resume;
+
+    // Display text indices of the press and of the mouse now.
+    size_t selectionAnchor = 0;
+    size_t selectionEnd = 0;
+    bool selecting = false;
+    bool hasSelection = false;
 };
 
 // Single-line input. Enter submits the text and clears the box.
@@ -156,6 +182,7 @@ public:
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onPaste(const std::string& utf8, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
 
 private:
@@ -179,6 +206,7 @@ public:
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
+    bool onPaste(const std::string& utf8, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
 
 private:

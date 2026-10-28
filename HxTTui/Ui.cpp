@@ -18,6 +18,8 @@ void Ui::unregister(Panel& panel)
 {
     if (focused == &panel)
         focused = nullptr;
+    if (captured == &panel)
+        captured = nullptr;
     panels.erase(panel.id());
     for (const auto& child : panel.children())
         unregister(*child);
@@ -165,9 +167,29 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
         break;
     }
 
+    case TerminalEventType::Paste:
+        if (focused && !isShown(focused))
+            focused = nullptr;
+        for (Panel* p = focused; p; p = p->parent())
+            if (p->onPaste(event.text, out)) {
+                markDirty();
+                return;
+            }
+        passThrough.source = focused ? focused->id() : 0;
+        break;
+
     case TerminalEventType::Mouse: {
         Panel* target = hitTest(*rootPanel, event.x, event.y);
-        if (event.mouse == MouseAction::Press && target) {
+        bool continuesPress = event.mouse == MouseAction::Drag || event.mouse == MouseAction::Release;
+        if (continuesPress && captured)
+            target = captured;
+        if (event.mouse == MouseAction::Release)
+            captured = nullptr;
+
+        if (event.mouse == MouseAction::Press) {
+            captured = target;
+            // A press may clear a selection even when nobody handles it.
+            markDirty();
             Panel* focusTarget = target;
             while (focusTarget && !focusTarget->focusable())
                 focusTarget = focusTarget->parent();

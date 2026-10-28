@@ -1,5 +1,8 @@
 #include "InputParser.h"
 
+#include "Utf8.h"
+
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -78,6 +81,35 @@ namespace {
         return 0;
     }
 
+    constexpr std::string_view PasteEnd = "\x1b[201~";
+
+    TerminalEvent paste(std::string_view text)
+    {
+        // CRLF and lone CR both become \n.
+        TerminalEvent e{ TerminalEventType::Paste };
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '\r') {
+                e.text += '\n';
+                if (i + 1 < text.size() && text[i + 1] == '\n')
+                    ++i;
+            }
+            else {
+                e.text += text[i];
+            }
+        }
+        return e;
+    }
+
+    // What a paste is made of when it arrives as plain keys.
+    bool pasteKey(const TerminalEvent& e)
+    {
+        if (e.type != TerminalEventType::Key || (e.modifiers & Modifier::Alt))
+            return false;
+        if (e.key == '\r' || e.key == '\n' || e.key == '\t')
+            return true;
+        return e.key >= 0x20 && e.key < Key::Up && !(e.modifiers & Modifier::Ctrl);
+    }
+
     size_t utf8Length(unsigned char lead)
     {
         if (lead < 0x80) return 1;
@@ -88,11 +120,43 @@ namespace {
     }
 }
 
+void groupPastes(std::deque<TerminalEvent>& events, size_t from)
+{
+    std::deque<TerminalEvent> grouped(events.begin(), events.begin() + std::min(from, events.size()));
+
+    size_t i = grouped.size();
+    while (i < events.size()) {
+        size_t end = i;
+        bool innerNewline = false;
+        while (end < events.size() && pasteKey(events[end])) {
+            bool newline = events[end].key == '\r' || events[end].key == '\n';
+            if (newline && end + 1 < events.size() && pasteKey(events[end + 1]))
+                innerNewline = true;
+            ++end;
+        }
+
+        if (!innerNewline) {
+            // Typed keys (a trailing Enter alone still submits), or something that isn't a key.
+            if (end == i)
+                ++end;
+            grouped.insert(grouped.end(), events.begin() + i, events.begin() + end);
+        }
+        else {
+            std::string text;
+            for (size_t k = i; k < end; ++k)
+                Utf8::append(text, static_cast<char32_t>(events[k].key));
+            grouped.push_back(paste(text));
+        }
+        i = end;
+    }
+    events.swap(grouped);
+}
+
 void InputParser::feed(std::string_view bytes, std::deque<TerminalEvent>& out)
 {
     buffer.append(bytes);
     while (!buffer.empty()) {
-        size_t used = parseOne(out, false);
+        size_t used = pasting ? parsePaste(out) : parseOne(out, false);
         if (used == 0)
             break;
         buffer.erase(0, used);
@@ -101,6 +165,8 @@ void InputParser::feed(std::string_view bytes, std::deque<TerminalEvent>& out)
 
 void InputParser::flush(std::deque<TerminalEvent>& out)
 {
+    if (pasting)
+        return;
     while (!buffer.empty()) {
         size_t used = parseOne(out, true);
         buffer.erase(0, used == 0 ? 1 : used);
@@ -160,9 +226,12 @@ size_t InputParser::parseCsi(std::deque<TerminalEvent>& out, bool final)
     std::vector<int> values = splitParams(params);
 
     if (finalByte == '~') {
-        if (int code = tildeKey(values.empty() ? 0 : values[0]))
-            out.push_back(key(code, modifiersFromParam(values, 1)));
-        // Anything else (bracketed paste markers, unknown keys) is dropped.
+        int code = values.empty() ? 0 : values[0];
+        if (code == 200)
+            pasting = true;
+        else if (int keyCode = tildeKey(code))
+            out.push_back(key(keyCode, modifiersFromParam(values, 1)));
+        // Anything else (a stray paste end, unknown keys) is dropped.
         return used;
     }
 
@@ -174,6 +243,28 @@ size_t InputParser::parseCsi(std::deque<TerminalEvent>& out, bool final)
     if (int code = letterKey(finalByte))
         out.push_back(key(code, modifiersFromParam(values, 1)));
     return used;
+}
+
+size_t InputParser::parsePaste(std::deque<TerminalEvent>& out)
+{
+    size_t end = buffer.find(PasteEnd);
+    if (end != std::string::npos) {
+        pasteText.append(buffer, 0, end);
+        out.push_back(paste(pasteText));
+        pasteText.clear();
+        pasting = false;
+        return end + PasteEnd.size();
+    }
+
+    // Hold back a tail that may be the start of the end marker.
+    size_t keep = 0;
+    for (size_t n = std::min(buffer.size(), PasteEnd.size() - 1); n > 0 && keep == 0; --n)
+        if (std::string_view(buffer).substr(buffer.size() - n) == PasteEnd.substr(0, n))
+            keep = n;
+
+    size_t take = buffer.size() - keep;
+    pasteText.append(buffer, 0, take);
+    return take;
 }
 
 size_t InputParser::parseSs3(std::deque<TerminalEvent>& out, bool final)

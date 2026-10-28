@@ -40,6 +40,29 @@ namespace {
         return event.key >= 0x20 && event.key != 0x7F && event.key < Key::Up && !ctrlOrAlt;
     }
 
+    // Backspace, Delete, Left and Right, one cluster at a time.
+    void editAt(std::u32string& content, int& caret, int key)
+    {
+        size_t at = static_cast<size_t>(caret);
+        switch (key) {
+        case '\b': {
+            size_t start = Unicode::prevCluster(content, at);
+            content.erase(start, at - start);
+            caret = static_cast<int>(start);
+            break;
+        }
+        case Key::Delete:
+            content.erase(at, Unicode::nextCluster(content, at) - at);
+            break;
+        case Key::Left:
+            caret = static_cast<int>(Unicode::prevCluster(content, at));
+            break;
+        case Key::Right:
+            caret = static_cast<int>(Unicode::nextCluster(content, at));
+            break;
+        }
+    }
+
     UiEvent widgetEvent(UiEvent::Kind kind, long source)
     {
         UiEvent e;
@@ -162,13 +185,14 @@ std::vector<LineSpan> wrapLines(std::u32string_view text, int width)
             size_t i = pos;
             size_t lastSpace = std::u32string_view::npos;
             while (i < end) {
-                int w = Unicode::width(text[i]);
+                size_t next = Unicode::nextCluster(text, i);
+                int w = Unicode::clusterWidth(text.substr(i, next - i));
                 if (used + w > width)
                     break;
                 if (text[i] == U' ')
                     lastSpace = i;
                 used += w;
-                ++i;
+                i = next;
             }
 
             if (i == end) {
@@ -186,7 +210,7 @@ std::vector<LineSpan> wrapLines(std::u32string_view text, int width)
             }
             else {
                 if (i == pos)
-                    i = pos + 1;  // a single char wider than the line
+                    i = Unicode::nextCluster(text, pos);  // a single cluster wider than the line
                 lines.push_back({ pos, i });
                 pos = i;
             }
@@ -215,15 +239,17 @@ void TextView::setText(std::string_view utf8)
     styles.assign(content.size(), Style{});
     scroll = 0;
     followTail = true;
-    changed();
+    selecting = false;
+    hasSelection = false;
+    changed(0);
 }
 
 void TextView::append(std::string_view utf8, const Style& style)
 {
     std::u32string text = sanitize(utf8);
+    changed(content.size());
     content += text;
     styles.insert(styles.end(), text.size(), style);
-    changed();
 }
 
 void TextView::setMarkdown(bool enabled)
@@ -231,26 +257,56 @@ void TextView::setMarkdown(bool enabled)
     if (markdownEnabled == enabled)
         return;
     markdownEnabled = enabled;
-    changed();
+    changed(0);
 }
 
 const TextView::Rendered& TextView::rendered() const
 {
+    constexpr size_t Clean = SIZE_MAX;
     int width = contentRect().width;
-    if (cacheVersion == version && cacheWidth == width)
+    if (dirtyFrom == Clean && cacheWidth == width)
         return cache;
 
+    // Display text from here on is new and gets wrapped again. Always a line start.
+    size_t rewrapFrom = 0;
     if (markdownEnabled) {
-        renderMarkdown(content, styles, cache.text, cache.styles);
-        cache.lines = wrapLines(cache.text, width);
+        if (dirtyFrom != Clean) {
+            if (dirtyFrom < resume.source)
+                resume = {};
+            MarkdownResume next;
+            renderMarkdown(std::u32string_view(content).substr(resume.source), std::span(styles).subspan(resume.source),
+                scratch.text, scratch.styles, &next);
+
+            cache.text.resize(resume.output);
+            cache.styles.resize(resume.output);
+            cache.text += scratch.text;
+            cache.styles.insert(cache.styles.end(), scratch.styles.begin(), scratch.styles.end());
+
+            rewrapFrom = resume.output;
+            if (next.source > 0)
+                resume = { resume.source + next.source, resume.output + next.output };
+        }
     }
     else {
         // Plain text is drawn straight from `content`; no need to copy it.
         cache.text.clear();
         cache.styles.clear();
-        cache.lines = wrapLines(content, width);
+        if (dirtyFrom != Clean) {
+            size_t newline = dirtyFrom == 0 ? std::u32string::npos : content.rfind(U'\n', dirtyFrom - 1);
+            rewrapFrom = newline == std::u32string::npos ? 0 : newline + 1;
+        }
     }
-    cacheVersion = version;
+    if (cacheWidth != width)
+        rewrapFrom = 0;
+
+    std::u32string_view display = markdownEnabled ? std::u32string_view(cache.text) : std::u32string_view(content);
+    auto firstStale = std::lower_bound(cache.lines.begin(), cache.lines.end(), rewrapFrom,
+        [](const LineSpan& line, size_t from) { return line.start < from; });
+    cache.lines.erase(firstStale, cache.lines.end());
+    for (const LineSpan& line : wrapLines(display.substr(rewrapFrom), width))
+        cache.lines.push_back({ line.start + rewrapFrom, line.end + rewrapFrom });
+
+    dirtyFrom = Clean;
     cacheWidth = width;
     return cache;
 }
@@ -283,14 +339,22 @@ void TextView::draw(Painter& painter, bool focused) const
     const std::u32string& text = markdownEnabled ? view.text : content;
     const std::vector<Style>& textStyles = markdownEnabled ? view.styles : styles;
     int top = scrollTop();
+    auto [selectedFirst, selectedLast] = selectionRange();
 
     Painter p = painter.clipped(inner);
     for (int row = 0; row < inner.height && top + row < static_cast<int>(view.lines.size()); ++row) {
         const LineSpan& line = view.lines[top + row];
         int x = inner.x;
-        for (size_t i = line.start; i < line.end; ++i) {
-            p.put(x, inner.y + row, text[i], layered(textStyles[i], style));
-            x += Unicode::width(text[i]);
+        for (size_t i = line.start; i < line.end;) {
+            // A cluster takes the style of its first code point.
+            size_t next = std::min(Unicode::nextCluster(text, i), line.end);
+            std::u32string_view cluster = std::u32string_view(text).substr(i, next - i);
+            Style cellStyle = layered(textStyles[i], style);
+            if (i >= selectedFirst && i < selectedLast)
+                cellStyle.bg = Theme::Selection;
+            p.put(x, inner.y + row, cluster, cellStyle);
+            x += Unicode::clusterWidth(cluster);
+            i = next;
         }
     }
 }
@@ -309,12 +373,97 @@ bool TextView::onKey(const TerminalEvent& event, UiEvents&)
     return false;
 }
 
-bool TextView::onMouse(const TerminalEvent& event, UiEvents&)
+bool TextView::onMouse(const TerminalEvent& event, UiEvents& out)
 {
-    if (event.mouse != MouseAction::Wheel)
+    Rect inner = contentRect();
+    switch (event.mouse) {
+    case MouseAction::Wheel:
+        scrollBy(event.key == MouseButton::WheelUp ? -3 : 3);
+        return true;
+
+    case MouseAction::Press:
+        hasSelection = false;
+        selecting = event.key == MouseButton::Left && inner.contains(event.x, event.y);
+        if (selecting)
+            selectionAnchor = selectionEnd = indexAt(event.x, event.y);
+        // Clicks still reach the app.
         return false;
-    scrollBy(event.key == MouseButton::WheelUp ? -3 : 3);
-    return true;
+
+    case MouseAction::Drag:
+        if (!selecting)
+            return false;
+        // Dragging past the top or bottom edge scrolls, one line per move.
+        if (event.y < inner.y)
+            scrollBy(-1);
+        else if (event.y >= inner.y + inner.height)
+            scrollBy(1);
+        selectionEnd = indexAt(event.x, event.y);
+        hasSelection = true;
+        return true;
+
+    case MouseAction::Release: {
+        if (!selecting)
+            return false;
+        selecting = false;
+        if (!hasSelection)
+            return false;
+        selectionEnd = indexAt(event.x, event.y);
+        UiEvent copy = widgetEvent(UiEvent::Kind::Copy, id());
+        copy.text = selectedText();
+        out.push_back(std::move(copy));
+        return true;
+    }
+    }
+    return false;
+}
+
+std::u32string_view TextView::displayText() const
+{
+    const Rendered& view = rendered();
+    return markdownEnabled ? std::u32string_view(view.text) : std::u32string_view(content);
+}
+
+size_t TextView::indexAt(int x, int y) const
+{
+    const Rendered& view = rendered();
+    std::u32string_view text = displayText();
+    Rect inner = contentRect();
+    if (view.lines.empty())
+        return 0;
+
+    // Above or below the view counts as its first or last row.
+    size_t row = static_cast<size_t>(scrollTop() + std::clamp(y - inner.y, 0, std::max(0, inner.height - 1)));
+    if (row >= view.lines.size())
+        return text.size();
+
+    const LineSpan& line = view.lines[row];
+    int column = x - inner.x;
+    int used = 0;
+    for (size_t i = line.start; i < line.end;) {
+        size_t next = std::min(Unicode::nextCluster(text, i), line.end);
+        used += Unicode::clusterWidth(text.substr(i, next - i));
+        if (column < used)
+            return i;
+        i = next;
+    }
+    // Past the end: the line break (or the space a wrap dropped).
+    return line.end;
+}
+
+std::pair<size_t, size_t> TextView::selectionRange() const
+{
+    if (!hasSelection)
+        return { 0, 0 };
+    std::u32string_view text = displayText();
+    size_t first = std::min({ selectionAnchor, selectionEnd, text.size() });
+    size_t last = std::min(std::max(selectionAnchor, selectionEnd), text.size());
+    return { first, Unicode::nextCluster(text, last) };
+}
+
+std::string TextView::selectedText() const
+{
+    auto [first, last] = selectionRange();
+    return Utf8::encode(displayText().substr(first, last - first));
 }
 
 // --- TextBox ---
@@ -340,7 +489,7 @@ int TextBox::viewStart() const
     if (caret < scrollX)
         scrollX = caret;
     while (scrollX < caret && Unicode::width(std::u32string_view(content).substr(scrollX, caret - scrollX)) > width - 1)
-        ++scrollX;
+        scrollX = static_cast<int>(Unicode::nextCluster(content, scrollX));
     return scrollX;
 }
 
@@ -374,20 +523,10 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
         return true;
     }
     case '\b':
-        if (caret > 0) {
-            content.erase(caret - 1, 1);
-            --caret;
-        }
-        return true;
     case Key::Delete:
-        if (caret < size)
-            content.erase(caret, 1);
-        return true;
     case Key::Left:
-        caret = std::max(0, caret - 1);
-        return true;
     case Key::Right:
-        caret = std::min(size, caret + 1);
+        editAt(content, caret, event.key);
         return true;
     case Key::Home:
         caret = 0;
@@ -404,6 +543,14 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
         return true;
     }
     return false;
+}
+
+bool TextBox::onPaste(const std::string& utf8, UiEvents&)
+{
+    std::u32string text = sanitize(utf8, true);
+    content.insert(caret, text);
+    caret += static_cast<int>(text.size());
+    return true;
 }
 
 bool TextBox::cursor(int& x, int& y) const
@@ -477,11 +624,12 @@ bool TextArea::moveVertical(int delta)
     size_t index = line.start;
     int used = 0;
     while (index < last) {
-        int w = Unicode::width(content[index]);
+        size_t next = Unicode::nextCluster(content, index);
+        int w = Unicode::clusterWidth(std::u32string_view(content).substr(index, next - index));
         if (used + w > column)
             break;
         used += w;
-        ++index;
+        index = next;
     }
     caret = static_cast<int>(index);
     return true;
@@ -545,20 +693,10 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
         return true;
     }
     case '\b':
-        if (caret > 0) {
-            content.erase(caret - 1, 1);
-            --caret;
-        }
-        return true;
     case Key::Delete:
-        if (caret < size)
-            content.erase(caret, 1);
-        return true;
     case Key::Left:
-        caret = std::max(0, caret - 1);
-        return true;
     case Key::Right:
-        caret = std::min(size, caret + 1);
+        editAt(content, caret, event.key);
         return true;
     case Key::Home: {
         size_t lineStart = caret == 0 ? std::u32string::npos : content.rfind(U'\n', caret - 1);
@@ -582,6 +720,14 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
         return true;
     }
     return false;
+}
+
+bool TextArea::onPaste(const std::string& utf8, UiEvents&)
+{
+    std::u32string text = sanitize(utf8);
+    content.insert(caret, text);
+    caret += static_cast<int>(text.size());
+    return true;
 }
 
 bool TextArea::cursor(int& x, int& y) const

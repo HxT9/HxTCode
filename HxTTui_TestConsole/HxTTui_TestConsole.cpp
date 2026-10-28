@@ -25,7 +25,7 @@ struct Demo {
     std::atomic<bool> quitting{ false };
 };
 
-static const char* help = " Enter: send | Shift+Enter: newline | Tab: focus | F2: tools panel | Ctrl+N: new session | Ctrl+C: quit";
+static const char* help = " Enter: send | Shift+Enter: newline | Tab: focus | drag: copy | F2: tools | Ctrl+N: new session | Ctrl+C: quit";
 
 struct Chunk {
     Demo* demo;
@@ -129,6 +129,9 @@ void on_event(const HxTTuiEvent* event, void* user_data)
         break;
     case HXTTUI_EVENT_RESIZE:
         set_status(demo, help);
+        break;
+    case HXTTUI_EVENT_COPY:
+        set_status(demo, " copied " + std::to_string(std::string(event->text).size()) + " bytes to the clipboard");
         break;
     default:
         break;

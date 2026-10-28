@@ -80,6 +80,9 @@
     <ClCompile Include="..\HxTTui\Unicode.cpp" />
     <ClCompile Include="..\HxTTui\Widgets.cpp" />
     <ClCompile Include="..\HxTTui\Ui.cpp" />
+    <ClCompile Include="..\HxTTui\Clipboard.cpp" />
+    <ClCompile Include="..\HxTTui\TerminalWindows.cpp" />
+    <ClCompile Include="WindowsClipboardTests.cpp" />
     <ClCompile Include="InputParserTests.cpp" />
     <ClCompile Include="MarkdownTests.cpp" />
     <ClCompile Include="ScreenBufferTests.cpp" />
@@ -88,6 +91,10 @@
     <ClCompile Include="WidgetTests.cpp" />
     <ClCompile Include="NewWidgetTests.cpp" />
     <ClCompile Include="UiTests.cpp" />
+    <ClCompile Include="ClusterTests.cpp" />
+    <ClCompile Include="PasteTests.cpp" />
+    <ClCompile Include="TextViewCacheTests.cpp" />
+    <ClCompile Include="SelectionTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="TestHelpers.h" />

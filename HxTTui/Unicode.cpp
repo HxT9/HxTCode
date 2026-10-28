@@ -72,11 +72,93 @@ int Unicode::width(char32_t cp)
     return 1;
 }
 
+namespace {
+    constexpr char32_t Zwj = 0x200D;
+    constexpr char32_t EmojiPresentation = 0xFE0F;
+
+    bool isRegionalIndicator(char32_t cp)
+    {
+        return cp >= 0x1F1E6 && cp <= 0x1F1FF;
+    }
+
+    // Combining marks, ZWJ, variation selectors, skin tones, tags: they attach to the code point before.
+    bool extends(char32_t cp)
+    {
+        return cp >= 0x300 && inTable(zeroWidth, cp);
+    }
+
+    // What a ZWJ glues on: emoji and pictographs, not letters.
+    bool pictographic(char32_t cp)
+    {
+        return cp >= 0x1F000 || (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x2B00 && cp <= 0x2BFF);
+    }
+}
+
+size_t Unicode::nextCluster(std::u32string_view s, size_t i)
+{
+    if (i >= s.size())
+        return s.size();
+
+    char32_t first = s[i];
+    size_t end = i + 1;
+    // Controls (newlines above all) always stand alone.
+    if (first < 0x20 || first == 0x7F)
+        return end;
+
+    if (isRegionalIndicator(first) && end < s.size() && isRegionalIndicator(s[end]))
+        return end + 1;
+
+    while (end < s.size() && extends(s[end])) {
+        bool joiner = s[end] == Zwj;
+        ++end;
+        if (joiner && end < s.size() && pictographic(s[end]))
+            ++end;
+    }
+    return end;
+}
+
+size_t Unicode::prevCluster(std::u32string_view s, size_t i)
+{
+    i = std::min(i, s.size());
+    if (i == 0)
+        return 0;
+
+    // Back up to a code point that can only start a cluster, then walk forward to the one ending at i.
+    size_t pos = i - 1;
+    while (pos > 0 && (extends(s[pos]) || isRegionalIndicator(s[pos]) || s[pos - 1] == Zwj))
+        --pos;
+    while (true) {
+        size_t next = nextCluster(s, pos);
+        if (next >= i)
+            return pos;
+        pos = next;
+    }
+}
+
+int Unicode::clusterWidth(std::u32string_view cluster)
+{
+    if (cluster.empty())
+        return 0;
+
+    char32_t first = cluster[0];
+    if (isRegionalIndicator(first))
+        return cluster.size() >= 2 && isRegionalIndicator(cluster[1]) ? 2 : 1;
+
+    int columns = width(first);
+    // VS16 asks for the emoji look, which terminals draw two columns wide.
+    if (columns == 1 && cluster.find(EmojiPresentation) != std::u32string_view::npos)
+        return 2;
+    return columns;
+}
+
 int Unicode::width(std::u32string_view s)
 {
     int total = 0;
-    for (char32_t cp : s)
-        total += width(cp);
+    for (size_t i = 0; i < s.size();) {
+        size_t next = nextCluster(s, i);
+        total += clusterWidth(s.substr(i, next - i));
+        i = next;
+    }
     return total;
 }
 
@@ -84,11 +166,13 @@ std::u32string_view Unicode::fit(std::u32string_view s, int columns)
 {
     int used = 0;
     size_t i = 0;
-    for (; i < s.size(); ++i) {
-        int w = width(s[i]);
+    while (i < s.size()) {
+        size_t next = nextCluster(s, i);
+        int w = clusterWidth(s.substr(i, next - i));
         if (used + w > columns)
             break;
         used += w;
+        i = next;
     }
     return s.substr(0, i);
 }

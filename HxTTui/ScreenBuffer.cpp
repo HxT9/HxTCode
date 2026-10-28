@@ -23,11 +23,13 @@ void ScreenBuffer::resize(int width, int height)
     w = std::max(0, width);
     h = std::max(0, height);
     cells.assign(static_cast<size_t>(w) * h, Cell{});
+    clusters.clear();
 }
 
 void ScreenBuffer::clear()
 {
     std::fill(cells.begin(), cells.end(), Cell{});
+    clusters.clear();
 }
 
 void ScreenBuffer::splitWide(int x, int y)
@@ -44,14 +46,19 @@ void ScreenBuffer::splitWide(int x, int y)
 
 void ScreenBuffer::set(int x, int y, char32_t ch, const Style& style)
 {
+    set(x, y, std::u32string_view(&ch, 1), style);
+}
+
+void ScreenBuffer::set(int x, int y, std::u32string_view cluster, const Style& style)
+{
     if (x < 0 || y < 0 || x >= w || y >= h)
         return;
 
-    int columns = Unicode::width(ch);
+    int columns = Unicode::clusterWidth(cluster);
     if (columns <= 0)
         return;
     if (columns == 2 && x + 1 >= w) {
-        ch = U' ';
+        cluster = U" ";
         columns = 1;
     }
 
@@ -60,9 +67,36 @@ void ScreenBuffer::set(int x, int y, char32_t ch, const Style& style)
     if (columns == 2)
         splitWide(x + 1, y);
 
+    char32_t ch = cluster[0];
+    if (cluster.size() > 1) {
+        ch = Cell::ClusterFlag | static_cast<char32_t>(clusters.size());
+        clusters.emplace_back(cluster);
+    }
+
     cellAt(x, y) = { ch, style };
     if (columns == 2)
         cellAt(x + 1, y) = { Cell::WideTail, style };
+}
+
+std::u32string_view ScreenBuffer::text(int x, int y) const
+{
+    const Cell& cell = at(x, y);
+    if (cell.ch == Cell::WideTail)
+        return {};
+    if (cell.ch & Cell::ClusterFlag)
+        return clusters[cell.ch & ~Cell::ClusterFlag];
+    return std::u32string_view(&cell.ch, 1);
+}
+
+bool ScreenBuffer::sameCell(int x, int y, const ScreenBuffer& other) const
+{
+    const Cell& mine = at(x, y);
+    const Cell& theirs = other.at(x, y);
+    if (!(mine.style == theirs.style))
+        return false;
+    if (!(mine.ch & Cell::ClusterFlag) && !(theirs.ch & Cell::ClusterFlag))
+        return mine.ch == theirs.ch;
+    return text(x, y) == other.text(x, y);
 }
 
 std::u32string ScreenBuffer::row(int y) const
@@ -71,8 +105,7 @@ std::u32string ScreenBuffer::row(int y) const
     if (y < 0 || y >= h)
         return s;
     for (int x = 0; x < w; ++x)
-        if (at(x, y).ch != Cell::WideTail)
-            s += at(x, y).ch;
+        s += text(x, y);
     return s;
 }
 
@@ -83,21 +116,29 @@ Painter::Painter(ScreenBuffer& buffer, Rect clip)
 
 void Painter::put(int x, int y, char32_t ch, const Style& style)
 {
+    put(x, y, std::u32string_view(&ch, 1), style);
+}
+
+void Painter::put(int x, int y, std::u32string_view cluster, const Style& style)
+{
     if (!area.contains(x, y))
         return;
-    if (Unicode::width(ch) == 2 && !area.contains(x + 1, y))
-        ch = U' ';
-    buffer.set(x, y, ch, style);
+    if (Unicode::clusterWidth(cluster) == 2 && !area.contains(x + 1, y))
+        cluster = U" ";
+    buffer.set(x, y, cluster, style);
 }
 
 int Painter::text(int x, int y, std::u32string_view s, const Style& style)
 {
     int column = 0;
-    for (char32_t ch : s) {
-        int columns = Unicode::width(ch);
+    for (size_t i = 0; i < s.size();) {
+        size_t next = Unicode::nextCluster(s, i);
+        std::u32string_view cluster = s.substr(i, next - i);
+        i = next;
+        int columns = Unicode::clusterWidth(cluster);
         if (columns == 0)
             continue;
-        put(x + column, y, ch, style);
+        put(x + column, y, cluster, style);
         column += columns;
     }
     return column;
@@ -187,7 +228,7 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
                 continue;
 
             bool wideLead = x + 1 < back.width() && back.at(x + 1, y).ch == Cell::WideTail;
-            bool changed = full || !(front.at(x, y) == cell) || (wideLead && !(front.at(x + 1, y) == back.at(x + 1, y)));
+            bool changed = full || !back.sameCell(x, y, front) || (wideLead && !back.sameCell(x + 1, y, front));
             if (!changed)
                 continue;
 
@@ -202,7 +243,8 @@ std::string renderDiff(const ScreenBuffer& front, const ScreenBuffer& back)
                 styleKnown = true;
             }
 
-            Utf8::append(out, cell.ch);
+            for (char32_t cp : back.text(x, y))
+                Utf8::append(out, cp);
             cursorX += wideLead ? 2 : 1;
         }
     }
