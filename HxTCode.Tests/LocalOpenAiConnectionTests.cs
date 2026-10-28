@@ -1,0 +1,161 @@
+using System.Net;
+using System.Text.Json.Nodes;
+using HxTCode.Connections;
+
+namespace HxTCode.Tests;
+
+public class LocalOpenAiConnectionTests
+{
+    private static LocalOpenAiConnection Connect(FakeHandler handler, string model = "llama3") =>
+        new(new HttpClient(handler)) { Url = "http://localhost:11434", Model = model };
+
+    private static async Task<string> Collect(IAsyncEnumerable<string> pieces)
+    {
+        var all = new System.Text.StringBuilder();
+        await foreach (string piece in pieces)
+            all.Append(piece);
+        return all.ToString();
+    }
+
+    [Theory]
+    [InlineData("http://localhost:11434", "http://localhost:11434/v1")]
+    [InlineData("http://localhost:11434/", "http://localhost:11434/v1")]
+    [InlineData("http://localhost:11434/v1", "http://localhost:11434/v1")]
+    [InlineData(" http://localhost:1234/V1/ ", "http://localhost:1234/V1")]
+    public void ApiRootAddsV1OnlyWhenMissing(string url, string expected) =>
+        Assert.Equal(expected, LocalOpenAiConnection.ApiRoot(url));
+
+    [Fact]
+    public void StreamLineCarriesTheDeltaContent()
+    {
+        string? piece = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}", out bool done);
+        Assert.Equal("Hi", piece);
+        Assert.False(done);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(": keep-alive")]
+    [InlineData("event: message")]
+    [InlineData("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}")]
+    [InlineData("data: not json")]
+    public void OtherStreamLinesCarryNothing(string line)
+    {
+        Assert.Null(LocalOpenAiConnection.ParseStreamLine(line, out bool done));
+        Assert.False(done);
+    }
+
+    [Fact]
+    public void DoneEndsTheStream()
+    {
+        Assert.Null(LocalOpenAiConnection.ParseStreamLine("data: [DONE]", out bool done));
+        Assert.True(done);
+    }
+
+    [Fact]
+    public void ErrorInTheStreamThrows()
+    {
+        var e = Assert.Throws<ConnectionException>(() =>
+            LocalOpenAiConnection.ParseStreamLine("data: {\"error\":{\"message\":\"model crashed\"}}", out _));
+        Assert.Equal("model crashed", e.Message);
+    }
+
+    [Fact]
+    public async Task ModelsAreReadFromDataIdsAndSorted()
+    {
+        var handler = new FakeHandler((_, _) =>
+            FakeHandler.Text("{\"object\":\"list\",\"data\":[{\"id\":\"qwen3\"},{\"id\":\"Gemma\"},{\"id\":\"\"},{\"id\":\"llama3\"}]}"));
+
+        IReadOnlyList<string> models = await Connect(handler).ListModelsAsync();
+
+        Assert.Equal(["Gemma", "llama3", "qwen3"], models);
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Request.Method);
+        Assert.Equal("http://localhost:11434/v1/models", handler.Requests[0].Request.RequestUri!.ToString());
+    }
+
+    [Fact]
+    public async Task ChatSendsModelStreamAndMessages()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+        ChatMessage[] messages = [new(ChatRole.System, "be brief"), new(ChatRole.User, "hi"), new(ChatRole.Assistant, "hello")];
+
+        await Collect(Connect(handler).ChatAsync(messages));
+
+        var (request, body) = handler.Requests.Single();
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://localhost:11434/v1/chat/completions", request.RequestUri!.ToString());
+        JsonNode json = JsonNode.Parse(body!)!;
+        Assert.Equal("llama3", json["model"]!.GetValue<string>());
+        Assert.True(json["stream"]!.GetValue<bool>());
+        Assert.Equal(["system", "user", "assistant"], json["messages"]!.AsArray().Select(m => m!["role"]!.GetValue<string>()));
+        Assert.Equal("hi", json["messages"]![1]!["content"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ChatJoinsThePiecesUntilDone()
+    {
+        string stream =
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\n" +
+            "data: [DONE]\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ignored\"}}]}\n\n";
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(stream, type: "text/event-stream"));
+
+        Assert.Equal("Hello", await Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
+    }
+
+    [Fact]
+    public async Task ChatWithoutAModelSaysSoBeforeSending()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(""));
+
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => Collect(Connect(handler, model: "").ChatAsync([new(ChatRole.User, "hi")])));
+
+        Assert.Contains("/settings", e.Message);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ErrorStatusThrowsWithTheServersMessage()
+    {
+        var handler = new FakeHandler((_, _) =>
+            FakeHandler.Text("{\"error\":{\"message\":\"model \\\"nope\\\" not found\"}}", HttpStatusCode.NotFound));
+
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")])));
+
+        Assert.Equal("404 Not Found: model \"nope\" not found", e.Message);
+    }
+
+    [Fact]
+    public async Task NonJsonModelListThrows()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("<html>hi</html>", type: "text/html"));
+
+        await Assert.ThrowsAsync<ConnectionException>(() => Connect(handler).ListModelsAsync());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("localhost:11434")]
+    [InlineData("ftp://localhost")]
+    public async Task BadUrlThrowsWithoutSending(string url)
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("{}"));
+        var connection = Connect(handler);
+        connection.Url = url;
+
+        await Assert.ThrowsAsync<ConnectionException>(() => connection.ListModelsAsync());
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task UnreachableServerThrowsConnectionException()
+    {
+        var handler = new FakeHandler((_, _) => throw new HttpRequestException("connection refused"));
+
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => Connect(handler).ListModelsAsync());
+
+        Assert.Contains("Can't reach http://localhost:11434", e.Message);
+    }
+}

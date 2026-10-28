@@ -1,0 +1,158 @@
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
+
+namespace HxTCode.Native;
+
+internal sealed record UiEvent(EventType Type, long Handle, int Key, int Modifiers, string? Text, int Index);
+
+// The terminal UI. Everything but Post must run on the thread inside Run (or before it starts).
+internal sealed unsafe class Tui : IDisposable
+{
+    private nint app;
+    private GCHandle self;
+    private readonly Lock postLock = new();
+    // An exception thrown inside a callback can't cross into C: it stops the loop and Run rethrows it.
+    private ExceptionDispatchInfo? failure;
+
+    public event Action<UiEvent>? Event;
+
+    private Tui(nint app)
+    {
+        this.app = app;
+        self = GCHandle.Alloc(this);
+        NativeMethods.SetCallback(app, &OnEvent, GCHandle.ToIntPtr(self));
+    }
+
+    // Null when there is no usable console.
+    public static Tui? Create()
+    {
+        nint app = NativeMethods.Create();
+        return app == 0 ? null : new Tui(app);
+    }
+
+    public void Run()
+    {
+        NativeMethods.Run(app);
+        failure?.Throw();
+    }
+
+    public void Stop() => NativeMethods.Stop(app);
+
+    // Runs `action` on the UI thread. Safe from any thread; dropped once the UI is gone.
+    public void Post(Action action)
+    {
+        lock (postLock) {
+            if (app == 0)
+                return;
+            GCHandle handle = GCHandle.Alloc((Action)(() => Guard(action)));
+            NativeMethods.Post(app, &OnPost, GCHandle.ToIntPtr(handle));
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (postLock) {
+            if (app == 0)
+                return;
+            NativeMethods.Destroy(app);
+            app = 0;
+        }
+        self.Free();
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static void OnEvent(NativeEvent* native, nint userData)
+    {
+        var tui = (Tui)GCHandle.FromIntPtr(userData).Target!;
+        var e = new UiEvent(native->Type, (long)native->Handle.Value, native->Key, native->Modifiers,
+            native->Text == 0 ? null : Marshal.PtrToStringUTF8(native->Text), native->Index);
+        tui.Guard(() => tui.Event?.Invoke(e));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvCdecl)])]
+    private static void OnPost(nint app, nint userData)
+    {
+        GCHandle handle = GCHandle.FromIntPtr(userData);
+        var action = (Action)handle.Target!;
+        handle.Free();
+        action();
+    }
+
+    private void Guard(Action action)
+    {
+        try {
+            action();
+        }
+        catch (Exception e) {
+            failure ??= ExceptionDispatchInfo.Capture(e);
+            if (app != 0)
+                NativeMethods.Stop(app);
+        }
+    }
+
+    private static CLong H(long handle) => new((nint)handle);
+
+    public long Root => (long)NativeMethods.Root(app).Value;
+
+    public long Panel(long parent, bool row = false) =>
+        (long)NativeMethods.PanelCreate(app, H(parent), row ? NativeMethods.RowLayout : NativeMethods.ColumnLayout).Value;
+    public long TextView(long parent) => (long)NativeMethods.TextViewCreate(app, H(parent)).Value;
+    public long TextBox(long parent) => (long)NativeMethods.TextBoxCreate(app, H(parent)).Value;
+    public long TextArea(long parent) => (long)NativeMethods.TextAreaCreate(app, H(parent)).Value;
+    public long List(long parent) => (long)NativeMethods.ListCreate(app, H(parent)).Value;
+    public long Spinner(long parent) => (long)NativeMethods.SpinnerCreate(app, H(parent)).Value;
+    public long ScrollView(long parent) => (long)NativeMethods.ScrollViewCreate(app, H(parent)).Value;
+    public long Message(long parent, string label, int color) => (long)NativeMethods.MessageCreate(app, H(parent), label, color).Value;
+    public long Choice(long parent, bool multi = false) => (long)NativeMethods.ChoiceCreate(app, H(parent), multi ? 1 : 0).Value;
+    public long Buttons(long parent) => (long)NativeMethods.ButtonsCreate(app, H(parent)).Value;
+    public long Completer(long parent, char trigger, bool atStart) =>
+        (long)NativeMethods.CompleterCreate(app, H(parent), trigger, atStart ? 1 : 0).Value;
+    public long Status(long parent) => (long)NativeMethods.StatusCreate(app, H(parent)).Value;
+
+    public void Destroy(long panel) => NativeMethods.PanelDestroy(app, H(panel));
+
+    // `fixedSize` > 0 cells, NativeMethods.SizeFit for the content's height, otherwise `flex` shares.
+    public void SetSize(long panel, int fixedSize, int flex = 0) => NativeMethods.SetSize(app, H(panel), fixedSize, flex);
+    public void SetBorder(long panel, bool enabled) => NativeMethods.SetBorder(app, H(panel), enabled ? 1 : 0);
+    public void SetTitle(long panel, string title) => NativeMethods.SetTitle(app, H(panel), title);
+    public void SetVisible(long panel, bool visible) => NativeMethods.SetVisible(app, H(panel), visible ? 1 : 0);
+    public void SetColors(long panel, int fg, int bg) => NativeMethods.SetColors(app, H(panel), fg, bg);
+    public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);
+    public void Focus(long panel) => NativeMethods.SetFocus(app, H(panel));
+    public void SetText(long panel, string text) => NativeMethods.SetText(app, H(panel), text);
+    public void AppendText(long panel, string text) => NativeMethods.AppendText(app, H(panel), text);
+    public void AppendStyled(long panel, string text, int fg, int attrs = 0) =>
+        NativeMethods.AppendStyledText(app, H(panel), text, fg, Colors.Default, attrs);
+    public void SetMarkdown(long panel, bool enabled) => NativeMethods.SetMarkdown(app, H(panel), enabled ? 1 : 0);
+
+    public string GetText(long panel)
+    {
+        int size = NativeMethods.GetText(app, H(panel), null, 0);
+        if (size <= 0)
+            return "";
+        var buffer = new byte[size + 1];
+        fixed (byte* p = buffer)
+            NativeMethods.GetText(app, H(panel), p, buffer.Length);
+        return System.Text.Encoding.UTF8.GetString(buffer, 0, size);
+    }
+
+    public int ListAdd(long list, string item) => NativeMethods.ListAdd(app, H(list), item);
+    public void ListSelect(long list, int index) => NativeMethods.ListSetSelected(app, H(list), index);
+    public void SetGap(long scrollView, int rows) => NativeMethods.ScrollViewSetGap(app, H(scrollView), rows);
+
+    public int ChoiceAdd(long choice, string option) => NativeMethods.ChoiceAdd(app, H(choice), option);
+    public void ChoiceClear(long choice) => NativeMethods.ChoiceClear(app, H(choice));
+    public void ChoiceSetCustom(long choice, string? label, string? placeholder) =>
+        NativeMethods.ChoiceSetCustom(app, H(choice), label, placeholder);
+    public bool ChoiceChecked(long choice, int index) => NativeMethods.ChoiceGetChecked(app, H(choice), index) != 0;
+    public void ChoiceCheck(long choice, int index, bool isChecked = true) =>
+        NativeMethods.ChoiceSetChecked(app, H(choice), index, isChecked ? 1 : 0);
+
+    public void CompleterAttach(long completer, long textArea) => NativeMethods.CompleterAttach(app, H(completer), H(textArea));
+    public void CompleterAdd(long completer, string label, string? description = null) =>
+        NativeMethods.CompleterAdd(app, H(completer), label, description);
+    public void CompleterSubmits(long completer, bool enabled) => NativeMethods.CompleterSetSubmit(app, H(completer), enabled ? 1 : 0);
+
+    public void Toast(string text, int durationMs = 3000, int color = Colors.Default) => NativeMethods.Toast(app, text, durationMs, color);
+    public void StatusRight(long bar, string text) => NativeMethods.StatusSetRight(app, H(bar), text);
+}

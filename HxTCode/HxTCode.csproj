@@ -1,0 +1,26 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Platforms>x64;x86</Platforms>
+    <RootNamespace>HxTCode</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="HxTCode.Tests" />
+  </ItemGroup>
+
+  <!-- The native UI library, built by HxTTui.vcxproj into the solution's output folder. -->
+  <PropertyGroup>
+    <NativeDir Condition="'$(Platform)' == 'x86'">$(MSBuildThisFileDirectory)..\$(Configuration)\</NativeDir>
+    <NativeDir Condition="'$(Platform)' != 'x86'">$(MSBuildThisFileDirectory)..\x64\$(Configuration)\</NativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(NativeDir)HxTTui.dll" Condition="Exists('$(NativeDir)HxTTui.dll')" Link="HxTTui.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+</Project>
