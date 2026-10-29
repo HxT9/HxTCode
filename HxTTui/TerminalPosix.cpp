@@ -166,7 +166,7 @@ void TerminalPosix::drainWakePipe()
 bool TerminalPosix::readEvent(TerminalEvent& event, int timeoutMs)
 {
     if (!initialized)
-        return false;
+        return fail();
 
     int64_t deadline = timeoutMs >= 0 ? nowMs() + timeoutMs : 0;
 
@@ -201,7 +201,7 @@ bool TerminalPosix::readEvent(TerminalEvent& event, int timeoutMs)
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
-            return false;
+            return fail();
         }
 
         if (ready == 0) {
@@ -223,7 +223,7 @@ bool TerminalPosix::readEvent(TerminalEvent& event, int timeoutMs)
             if (count < 0) {
                 if (errno == EINTR || errno == EAGAIN)
                     continue;
-                return false;
+                return fail();
             }
             if (count == 0) {
                 // The terminal went away.

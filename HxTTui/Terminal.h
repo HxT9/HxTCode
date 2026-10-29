@@ -88,7 +88,7 @@ public:
     virtual TerminalSize getSize() = 0;
 
     // Blocks until an event is available, or yields a Tick once `timeoutMs` passes (negative: no timeout).
-    // Returns false on error or after interrupt().
+    // Returns false after interrupt(), or on error (then failed() turns true).
     virtual bool readEvent(TerminalEvent& event, int timeoutMs = -1) = 0;
 
     // Thread-safe: wakes a blocked readEvent, which then returns false.
@@ -100,4 +100,18 @@ public:
     virtual void setClipboard(const std::string& utf8) = 0;
     // The clipboard's text as UTF-8 with '\n' line breaks, empty when there is none or it can't be read.
     virtual std::string getClipboard() { return {}; }
+
+    // True once readEvent failed for good (the console is gone), as opposed to waking up after interrupt().
+    bool failed() const { return broken; }
+
+protected:
+    // For readEvent's error paths: `return fail();`.
+    bool fail()
+    {
+        broken = true;
+        return false;
+    }
+
+private:
+    bool broken = false;
 };

@@ -155,7 +155,7 @@ TerminalSize TerminalWindows::getSize()
 bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
 {
     if (!initialized)
-        return false;
+        return fail();
 
     ULONGLONG deadline = timeoutMs >= 0 ? GetTickCount64() + timeoutMs : 0;
 
@@ -185,8 +185,10 @@ bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
         DWORD wait = WaitForMultipleObjects(2, handles, FALSE, slice);
         if (wait == WAIT_TIMEOUT)
             continue;
-        if (wait != WAIT_OBJECT_0 + 1)
+        if (wait == WAIT_OBJECT_0)
             return false;
+        if (wait != WAIT_OBJECT_0 + 1)
+            return fail();
 
         // The console has no paste markers: a paste is a burst of keys. Read all of it, then group it.
         size_t before = pending.size();
@@ -194,7 +196,7 @@ bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
             INPUT_RECORD records[64];
             DWORD count = 0;
             if (!ReadConsoleInputW(in, records, static_cast<DWORD>(std::size(records)), &count))
-                return false;
+                return fail();
             for (DWORD i = 0; i < count; ++i)
                 translate(records[i]);
 

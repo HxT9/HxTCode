@@ -40,8 +40,6 @@ struct HxTTuiApp {
 
 	std::mutex postMutex;
 	std::vector<std::pair<HxTTuiPostCallback, void*>> posts;
-	// Set by HxTTui_post, so run can tell a post wake-up from a console error.
-	std::atomic<bool> wakePending{ false };
 };
 
 namespace {
@@ -157,19 +155,15 @@ namespace {
 	}
 }
 
-HxTTuiApp* HxTTui_create(void) {
+// Not exported: the tests run the loop on a terminal of their own.
+HxTTuiApp* HxTTui_create_on(std::unique_ptr<Terminal> terminal)
+{
 	auto app = new (std::nothrow) HxTTuiApp;
 	if (!app)
 		return nullptr;
 
-	try {
-		app->terminal = createTerminal();
-		app->ui.readClipboard = [app] { return app->terminal->getClipboard(); };
-	}
-	catch (...) {
-		delete app;
-		return nullptr;
-	}
+	app->terminal = std::move(terminal);
+	app->ui.readClipboard = [app] { return app->terminal->getClipboard(); };
 
 	if (!app->terminal->initialize()) {
 		delete app;
@@ -179,6 +173,15 @@ HxTTuiApp* HxTTui_create(void) {
 	TerminalSize size = app->terminal->getSize();
 	app->ui.resize(size.width, size.height);
 	return app;
+}
+
+HxTTuiApp* HxTTui_create(void) {
+	try {
+		return HxTTui_create_on(createTerminal());
+	}
+	catch (...) {
+		return nullptr;
+	}
 }
 
 void HxTTui_set_callback(HxTTuiApp* app, TuiEventCallback callback, void* user_data) {
@@ -202,9 +205,11 @@ int HxTTui_run(HxTTuiApp* app) {
 		// Wake up on a timer only while something animates.
 		int timeout = app->ui.animating() ? Spinner::FrameMs : -1;
 		if (!app->terminal->readEvent(source, timeout)) {
+			// Woken up: by a stop, by a post, or late by a post that already ran (a flag can't tell those
+			// apart from an error, so the terminal says when it broke).
 			if (!app->running)
 				return 0;
-			if (!app->wakePending.exchange(false)) {
+			if (app->terminal->failed()) {
 				app->running = false;
 				return -1;
 			}
@@ -258,7 +263,6 @@ void HxTTui_post(HxTTuiApp* app, HxTTuiPostCallback callback, void* user_data) {
 		std::lock_guard lock(app->postMutex);
 		app->posts.emplace_back(callback, user_data);
 	}
-	app->wakePending = true;
 	app->terminal->interrupt();
 }
 
