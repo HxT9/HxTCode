@@ -273,3 +273,86 @@ public:
         Assert::AreEqual<uint32_t>('c', buffer.at(1, 2).ch);
     }
 };
+
+namespace {
+    constexpr int CtrlA = 0x01;
+
+    void click(Panel& panel, int x, int y, MouseAction action = MouseAction::Press)
+    {
+        UiEvents out;
+        panel.onMouse(mouseEvent(MouseButton::Left, x, y, action), out);
+    }
+}
+
+TEST_CLASS(InputSelectionTests)
+{
+public:
+    TEST_METHOD(CtrlASelectsAllAndBackspaceErasesIt)
+    {
+        TextBox box(2);
+        box.setText("hello");
+        UiEvents out;
+
+        Assert::IsTrue(box.onKey(keyEvent(CtrlA, Modifier::Ctrl), out));
+        Assert::AreEqual(std::string("hello"), box.selectedText());
+
+        box.onKey(keyEvent('\b'), out);
+        Assert::AreEqual(std::string(), box.text());
+    }
+
+    TEST_METHOD(CtrlAInATextAreaAndDeleteErasesIt)
+    {
+        TextArea area(2);
+        area.setText("one\ntwo");
+        UiEvents out;
+
+        Assert::IsTrue(area.onKey(keyEvent(CtrlA, Modifier::Ctrl), out));
+        Assert::AreEqual(std::string("one\ntwo"), area.selectedText());
+
+        area.onKey(keyEvent(Key::Delete), out);
+        Assert::AreEqual(std::string(), area.text());
+    }
+
+    TEST_METHOD(ClickMovesTheCaretInATextBox)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 10, 1 });
+        box.setText("hello");
+
+        click(box, 2, 0);
+        Assert::AreEqual(2, box.cursorPos());
+
+        click(box, 9, 0);
+        Assert::AreEqual(5, box.cursorPos());
+    }
+
+    TEST_METHOD(DragMarksTextInATextBox)
+    {
+        TextBox box(2);
+        box.layout({ 0, 0, 10, 1 });
+        box.setText("hello");
+
+        click(box, 1, 0);
+        click(box, 4, 0, MouseAction::Drag);
+        click(box, 4, 0, MouseAction::Release);
+
+        Assert::AreEqual(std::string("ell"), box.selectedText());
+    }
+
+    TEST_METHOD(ClickMovesTheCaretInATextArea)
+    {
+        TextArea area(2);
+        area.layout({ 0, 0, 10, 3 });
+        area.setText("ab\ncdef");
+
+        click(area, 2, 1);
+        Assert::AreEqual(5, area.cursorPos());
+
+        click(area, 8, 0);
+        Assert::AreEqual(2, area.cursorPos());
+
+        // Below the text: the last row.
+        click(area, 0, 2);
+        Assert::AreEqual(3, area.cursorPos());
+    }
+};

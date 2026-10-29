@@ -101,6 +101,8 @@ public:
     virtual std::string copyText() const { return {}; }
     // A right click pastes the clipboard into it.
     virtual bool pastesOnRightClick() const { return false; }
+    // A left drag inside marks its own text instead of starting a screen selection.
+    virtual bool selectsWithMouse() const { return false; }
     virtual void draw(Painter& painter, bool focused) const;
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
@@ -225,11 +227,14 @@ public:
     std::string selectedText() const;
     std::string copyText() const override { return selectedText(); }
     bool pastesOnRightClick() const override { return true; }
+    bool selectsWithMouse() const override { return true; }
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;
+    // A click puts the caret there, a drag marks text, Shift+click extends.
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
     int measure(int width) const override { return 1 + frameHeight(width); }
 
@@ -259,6 +264,7 @@ public:
     std::string selectedText() const;
     std::string copyText() const override { return selectedText(); }
     bool pastesOnRightClick() const override { return true; }
+    bool selectsWithMouse() const override { return true; }
 
     bool focusable() const override { return canFocus; }
     // Up/Down past the first/last line belong to the app (prompt history).
@@ -266,6 +272,7 @@ public:
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;
+    bool onMouse(const TerminalEvent& event, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
     // Its wrapped lines, at least one.
     int measure(int width) const override;
@@ -282,6 +289,8 @@ private:
     // Wrapped row holding the caret and the caret's column in it.
     void caretRowColumn(const std::vector<LineSpan>& lines, int& row, int& column) const;
     bool moveVertical(int delta, bool extend);
+    // Index of the wrapped row `row`'s cluster at `column`.
+    size_t indexAt(const std::vector<LineSpan>& lines, int row, int column) const;
     int viewTop(int caretRow) const;
     // Where the word `completer` completes starts (at its trigger), npos when the caret isn't in one.
     size_t tokenStart(const Completer& completer) const;

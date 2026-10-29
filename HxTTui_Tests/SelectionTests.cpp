@@ -220,3 +220,32 @@ public:
         Assert::AreEqual(std::string("\x1b]52;c;YWJj\x07"), osc52("abc"));
     }
 };
+
+// Regression: a drag inside the prompt made a screen selection, so Backspace couldn't erase it.
+TEST_CLASS(InputMouseTests)
+{
+public:
+    TEST_METHOD(DragInsideAnInputMarksItsText)
+    {
+        Ui ui;
+        ui.resize(20, 2);
+        TextView* chat = ui.create<TextView>(Ui::RootId);
+        chat->fixedSize = 1;
+        chat->setText("chat");
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        prompt->setText("hello world");
+        ui.setFocus(prompt);
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::Left, 0, 1), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 5, 1, MouseAction::Drag), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 5, 1, MouseAction::Release), out);
+
+        Assert::IsFalse(ui.hasSelection());
+        Assert::AreEqual(std::string("hello"), prompt->selectedText());
+
+        ui.dispatch(keyEvent('\b'), out);
+        Assert::AreEqual(std::string(" world"), prompt->text());
+    }
+};

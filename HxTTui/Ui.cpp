@@ -387,13 +387,13 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
         }
         if (event.mouse == MouseAction::Press || event.mouse == MouseAction::Wheel)
             clearSelection();
-        if (event.mouse == MouseAction::Press && event.key == MouseButton::Left) {
+        Panel* target = hitTest(*rootPanel, event.x, event.y);
+        if (event.mouse == MouseAction::Press && event.key == MouseButton::Left && !(target && target->selectsWithMouse())) {
             selecting = true;
             selectFromX = selectToX = event.x;
             selectFromY = selectToY = event.y;
         }
 
-        Panel* target = hitTest(*rootPanel, event.x, event.y);
         bool continuesPress = event.mouse == MouseAction::Drag || event.mouse == MouseAction::Release;
         if (continuesPress && captured)
             target = captured;

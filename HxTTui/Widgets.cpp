@@ -166,6 +166,43 @@ namespace WidgetHelpers {
         }
     }
 
+    // Index of the cluster at `column` cells into content[start, end): the last one starting at or before it.
+    size_t indexAtColumn(const std::u32string& content, size_t start, size_t end, int column)
+    {
+        size_t index = start;
+        int used = 0;
+        while (index < end) {
+            size_t next = Unicode::nextCluster(content, index);
+            int w = Unicode::clusterWidth(std::u32string_view(content).substr(index, next - index));
+            if (used + w > column)
+                break;
+            used += w;
+            index = next;
+        }
+        return index;
+    }
+
+    // Ctrl+A marks everything, the caret at the end.
+    void selectAll(const std::u32string& content, int& caret, int& anchor)
+    {
+        caret = static_cast<int>(content.size());
+        anchor = content.empty() ? -1 : 0;
+    }
+
+    // Left press/drag at text index `to`. False for other mouse events.
+    bool mouseCaret(const TerminalEvent& event, int& caret, int& anchor, int to)
+    {
+        if (!(event.key & MouseButton::Left))
+            return false;
+        if (event.mouse == MouseAction::Press)
+            moveCaret(caret, anchor, to, event.modifiers & Modifier::Shift);
+        else if (event.mouse == MouseAction::Drag)
+            moveCaret(caret, anchor, to, true);
+        else if (event.mouse != MouseAction::Release)
+            return false;
+        return true;
+    }
+
     void drawSelected(Painter& painter, int x, int y, const std::u32string& content, size_t rowStart, size_t from, size_t to, Style style)
     {
         if (to <= from)
@@ -718,6 +755,9 @@ bool TextBox::onKey(const TerminalEvent& event, UiEvents& out)
     case Key::End:
         moveCaret(caret, anchor, size, event.modifiers & Modifier::Shift);
         return true;
+    case 0x01:
+        selectAll(content, caret, anchor);
+        return true;
     }
 
     // Printable text only; control chars and shortcuts go up to the app.
@@ -733,6 +773,14 @@ bool TextBox::onPaste(const std::string& utf8, UiEvents&)
 {
     insertText(content, caret, anchor, sanitize(utf8, true));
     return true;
+}
+
+bool TextBox::onMouse(const TerminalEvent& event, UiEvents&)
+{
+    Rect inner = contentRect();
+    size_t start = std::min<size_t>(viewStart(), content.size());
+    size_t to = indexAtColumn(content, start, content.size(), std::max(0, event.x - inner.x));
+    return mouseCaret(event, caret, anchor, static_cast<int>(to));
 }
 
 bool TextBox::cursor(int& x, int& y) const
@@ -937,24 +985,20 @@ bool TextArea::moveVertical(int delta, bool extend)
         return true;
     }
 
-    const LineSpan& line = lines[target];
+    moveCaret(caret, anchor, static_cast<int>(indexAt(lines, target, column)), extend);
+    return true;
+}
+
+size_t TextArea::indexAt(const std::vector<LineSpan>& lines, int row, int column) const
+{
+    if (lines.empty())
+        return 0;
+    const LineSpan& line = lines[row];
     size_t last = line.end;
     // On a hard-split row the end index already belongs to the next row.
-    if (target + 1 < static_cast<int>(lines.size()) && lines[target + 1].start == line.end && line.end > line.start)
+    if (row + 1 < static_cast<int>(lines.size()) && lines[row + 1].start == line.end && line.end > line.start)
         last = line.end - 1;
-
-    size_t index = line.start;
-    int used = 0;
-    while (index < last) {
-        size_t next = Unicode::nextCluster(content, index);
-        int w = Unicode::clusterWidth(std::u32string_view(content).substr(index, next - index));
-        if (used + w > column)
-            break;
-        used += w;
-        index = next;
-    }
-    moveCaret(caret, anchor, static_cast<int>(index), extend);
-    return true;
+    return indexAtColumn(content, line.start, last, column);
 }
 
 int TextArea::viewTop(int caretRow) const
@@ -1052,6 +1096,9 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
         return moveVertical(-1, shift);
     case Key::Down:
         return moveVertical(1, shift);
+    case 0x01:
+        selectAll(content, caret, anchor);
+        return true;
     }
 
     if (isPrintable(event)) {
@@ -1065,6 +1112,19 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
 bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
 {
     insertText(content, caret, anchor, sanitize(utf8));
+    updateCompleters(&out);
+    return true;
+}
+
+bool TextArea::onMouse(const TerminalEvent& event, UiEvents& out)
+{
+    Rect inner = contentRect();
+    auto lines = wrapLines(content, wrapWidth(inner));
+    int last = std::max(0, static_cast<int>(lines.size()) - 1);
+    int row = std::clamp(scrollY + event.y - inner.y, 0, last);
+    size_t to = indexAt(lines, row, std::max(0, event.x - inner.x));
+    if (!mouseCaret(event, caret, anchor, static_cast<int>(to)))
+        return false;
     updateCompleters(&out);
     return true;
 }
