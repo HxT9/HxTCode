@@ -172,6 +172,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_choice_set_dropdown")]
     public static partial void ChoiceSetDropdown(nint app, CLong choice, int dropdown);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_choice_set_filterable")]
+    public static partial void ChoiceSetFilterable(nint app, CLong choice, int filterable);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_list_set_filterable")]
+    public static partial void ListSetFilterable(nint app, CLong list, int filterable);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_buttons_create")]
     public static partial CLong ButtonsCreate(nint app, CLong parent);
 

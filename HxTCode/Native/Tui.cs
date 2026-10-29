@@ -153,6 +153,8 @@ internal sealed unsafe class Tui : IDisposable
     public void ChoiceCheck(long choice, int index, bool isChecked = true) =>
         NativeMethods.ChoiceSetChecked(app, H(choice), index, isChecked ? 1 : 0);
     public void ChoiceDropdown(long choice, bool dropdown) => NativeMethods.ChoiceSetDropdown(app, H(choice), dropdown ? 1 : 0);
+    public void ChoiceFilterable(long choice, bool filterable) => NativeMethods.ChoiceSetFilterable(app, H(choice), filterable ? 1 : 0);
+    public void ListFilterable(long list, bool filterable) => NativeMethods.ListSetFilterable(app, H(list), filterable ? 1 : 0);
 
     public void CompleterAttach(long completer, long textArea) => NativeMethods.CompleterAttach(app, H(completer), H(textArea));
     public void CompleterAdd(long completer, string label, string? description = null) =>

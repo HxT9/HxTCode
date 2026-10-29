@@ -5,8 +5,6 @@
 namespace Theme {
     constexpr Color Track = 0x585858;
     constexpr Color Thumb = 0x5FAFFF;
-    constexpr Color Mark = 0x5FAFFF;
-    constexpr Color Placeholder = 0x808080;
     constexpr Color Inactive = 0x3A3A3A;
     constexpr Color DiffGutter = 0x6C6C6C;
 }
@@ -106,6 +104,9 @@ public:
     bool dropdown = false;
     // Rows an open dropdown shows at most; more scroll.
     int maxOpenRows = 8;
+    // Typing away from the custom row shows only the options containing it (see ListView::filterable).
+    // A closed dropdown opens on the first key.
+    bool filterable = false;
 
     bool isOpen() const { return dropdown && open; }
     void setOpen(bool value);
@@ -127,7 +128,8 @@ public:
     bool checked(int index) const;
     void setChecked(int index, bool value);
 
-    int cursorRow() const { return row; }
+    // The option (or count() for the custom row) the cursor is on, -1 when a filter hides them all.
+    int cursorRow() const { return current(); }
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -140,10 +142,17 @@ public:
 
 private:
     int rows() const { return count() + (hasCustom() ? 1 : 0); }
+    // The rows on screen, as option indices: the ones containing the filter, then the custom row.
+    std::vector<int> shownRows() const;
+    int shownCount() const { return static_cast<int>(shownRows().size()); }
+    int current() const;
+    // An open dropdown being filtered shows what was typed on a line of its own.
+    int filterRows() const { return filter.empty() ? 0 : 1; }
+    void setFilter(std::u32string text);
     // Closed dropdowns show one summary row instead of the list.
     bool listShown() const { return !dropdown || open; }
     void drawClosed(Painter& painter, const Rect& inner, bool focused) const;
-    bool onCustom() const { return hasCustom() && row == count(); }
+    bool onCustom() const { return hasCustom() && current() == count(); }
     // Checks the row (single) or flips it (multi), raising Select.
     void pick(int index, UiEvents& out);
     // The custom row is picked exactly when it holds text.
@@ -158,9 +167,12 @@ private:
     std::u32string placeholder;
     std::u32string custom;
     int caret = 0;
+    // Position of the cursor among the shown rows.
     int row = 0;
     mutable int scroll = 0;
     bool open = false;
+    // Typed in an open dropdown, away from the custom row: only options containing it are shown.
+    std::u32string filter;
 };
 
 // A row of buttons ("[ Yes ]  [ No ]") on top of a list: the list API adds the labels.

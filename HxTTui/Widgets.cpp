@@ -41,6 +41,56 @@ namespace WidgetHelpers {
         return event.key >= 0x20 && event.key != 0x7F && event.key < Key::Up && !ctrlOrAlt;
     }
 
+    bool containsFolded(std::u32string_view text, std::u32string_view needle)
+    {
+        auto fold = [](char32_t ch) { return ch >= U'A' && ch <= U'Z' ? ch + (U'a' - U'A') : ch; };
+        if (needle.size() > text.size())
+            return false;
+        for (size_t at = 0; at + needle.size() <= text.size(); ++at) {
+            size_t k = 0;
+            while (k < needle.size() && fold(text[at + k]) == fold(needle[k]))
+                ++k;
+            if (k == needle.size())
+                return true;
+        }
+        return false;
+    }
+
+    bool editFilter(std::u32string& filter, const TerminalEvent& event)
+    {
+        if (event.key == '\b' && !filter.empty()) {
+            filter.pop_back();
+            return true;
+        }
+        if (isPrintable(event) && !(event.key == ' ' && filter.empty())) {
+            filter += static_cast<char32_t>(event.key);
+            return true;
+        }
+        return false;
+    }
+
+    constexpr std::u32string_view FilterLabel = U"Filter: ";
+
+    void drawFilterLine(Painter& painter, int x, int y, const std::u32string& filter, const Style& style)
+    {
+        Style label = style;
+        label.fg = Theme::Mark;
+        painter.text(x + painter.text(x, y, FilterLabel, label), y, filter, style);
+    }
+
+    int filterLineWidth(const std::u32string& filter)
+    {
+        return Unicode::width(FilterLabel) + Unicode::width(filter);
+    }
+
+    void drawNoMatches(Painter& painter, int x, int y, const Style& style)
+    {
+        Style hint = style;
+        hint.fg = Theme::Placeholder;
+        hint.attrs |= Attr::Italic;
+        painter.text(x, y, U"(no matches)", hint);
+    }
+
     enum class CharClass { Space, Word, Other };
 
     CharClass classOf(char32_t ch)
@@ -1180,6 +1230,30 @@ void ListView::clear()
     items.clear();
     selection = -1;
     scroll = 0;
+    filter.clear();
+}
+
+std::vector<int> ListView::shownItems() const
+{
+    std::vector<int> shown;
+    for (int i = 0; i < count(); ++i)
+        if (filter.empty() || containsFolded(items[i], filter))
+            shown.push_back(i);
+    return shown;
+}
+
+void ListView::setFilter(std::u32string text, UiEvents* out)
+{
+    filter = std::move(text);
+    scroll = 0;
+    std::vector<int> shown = shownItems();
+    if (!filter.empty() && !shown.empty())
+        select(shown.front(), out);
+}
+
+int ListView::measure(int width) const
+{
+    return static_cast<int>(shownItems().size()) + filterRows() + frameHeight(width);
 }
 
 void ListView::select(int index, UiEvents* out)
@@ -1198,17 +1272,20 @@ void ListView::select(int index, UiEvents* out)
 
 int ListView::scrollTop() const
 {
-    int height = contentRect().height;
+    int height = contentRect().height - filterRows();
     if (height <= 0)
         return 0;
 
-    if (selection >= 0) {
-        if (selection < scroll)
-            scroll = selection;
-        else if (selection >= scroll + height)
-            scroll = selection - height + 1;
+    // Scrolling counts shown rows, not items.
+    std::vector<int> shown = shownItems();
+    int at = static_cast<int>(std::find(shown.begin(), shown.end(), selection) - shown.begin());
+    if (at < static_cast<int>(shown.size())) {
+        if (at < scroll)
+            scroll = at;
+        else if (at >= scroll + height)
+            scroll = at - height + 1;
     }
-    scroll = std::clamp(scroll, 0, std::max(0, count() - height));
+    scroll = std::clamp(scroll, 0, std::max(0, static_cast<int>(shown.size()) - height));
     return scroll;
 }
 
@@ -1219,32 +1296,63 @@ void ListView::draw(Painter& painter, bool focused) const
     Rect inner = contentRect();
     Painter p = painter.clipped(inner);
     int top = scrollTop();
+    std::vector<int> shown = shownItems();
+    int first = inner.y + filterRows();
+    if (!filter.empty()) {
+        drawFilterLine(p, inner.x, inner.y, filter, style);
+        if (shown.empty())
+            drawNoMatches(p, inner.x, first, style);
+    }
 
-    for (int row = 0; row < inner.height && top + row < count(); ++row) {
-        int index = top + row;
+    for (int row = 0; first + row < inner.y + inner.height && top + row < static_cast<int>(shown.size()); ++row) {
+        int index = shown[top + row];
+        int y = first + row;
         Style itemStyle = style;
         if (index == selection) {
             itemStyle.bg = focused ? Theme::Selection : 0x3A3A3A;
-            p.fill({ inner.x, inner.y + row, inner.width, 1 }, U' ', itemStyle);
+            p.fill({ inner.x, y, inner.width, 1 }, U' ', itemStyle);
         }
-        p.text(inner.x, inner.y + row, Unicode::fit(items[index], inner.width), itemStyle);
+        p.text(inner.x, y, Unicode::fit(items[index], inner.width), itemStyle);
     }
 }
 
 bool ListView::onKey(const TerminalEvent& event, UiEvents& out)
 {
+    if (filterable) {
+        if (event.key == 0x1B && !filter.empty()) {
+            setFilter(U"", &out);
+            return true;
+        }
+        std::u32string edited = filter;
+        if (editFilter(edited, event)) {
+            setFilter(std::move(edited), &out);
+            return true;
+        }
+    }
     if (items.empty())
         return false;
 
-    int page = std::max(1, contentRect().height - 1);
+    // Moves go by shown rows, so filtered-out items are skipped.
+    std::vector<int> shown = shownItems();
+    int last = static_cast<int>(shown.size()) - 1;
+    int at = static_cast<int>(std::find(shown.begin(), shown.end(), selection) - shown.begin());
+    auto moveTo = [&](int position) {
+        if (last >= 0)
+            select(shown[std::clamp(position, 0, last)], &out);
+        return true;
+    };
+    int page = std::max(1, contentRect().height - filterRows() - 1);
     switch (event.key) {
-    case Key::Up:       select(selection - 1, &out); return true;
-    case Key::Down:     select(selection + 1, &out); return true;
-    case Key::PageUp:   select(selection - page, &out); return true;
-    case Key::PageDown: select(selection + page, &out); return true;
-    case Key::Home:     select(0, &out); return true;
-    case Key::End:      select(count() - 1, &out); return true;
+    case Key::Up:       return moveTo(at - 1);
+    case Key::Down:     return moveTo(at > last ? 0 : at + 1);
+    case Key::PageUp:   return moveTo(at - page);
+    case Key::PageDown: return moveTo(at > last ? page : at + page);
+    case Key::Home:     return moveTo(0);
+    case Key::End:      return moveTo(last);
     case '\r': {
+        // Nothing to open while the filter hides the selection.
+        if (at > last)
+            return true;
         UiEvent e = widgetEvent(UiEvent::Kind::Activate, id());
         e.index = selection;
         out.push_back(std::move(e));
@@ -1267,9 +1375,13 @@ bool ListView::onMouse(const TerminalEvent& event, UiEvents& out)
     if (event.mouse != MouseAction::Press || event.key != MouseButton::Left)
         return false;
 
-    int index = scrollTop() + (event.y - contentRect().y);
-    if (!contentRect().contains(event.x, event.y) || index >= count())
+    std::vector<int> shown = shownItems();
+    int position = scrollTop() + (event.y - contentRect().y - filterRows());
+    if (!contentRect().contains(event.x, event.y) || position >= static_cast<int>(shown.size()))
         return false;
+    if (position < 0)
+        return true;
+    int index = shown[position];
 
     if (index == selection) {
         UiEvent e = widgetEvent(UiEvent::Kind::Activate, id());

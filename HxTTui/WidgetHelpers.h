@@ -12,6 +12,16 @@ namespace WidgetHelpers {
     // A key that types a char (no Ctrl/Alt shortcut, no control char).
     bool isPrintable(const TerminalEvent& event);
 
+    // Type-to-filter lists. `text` contains `needle`, ignoring the case of ASCII letters.
+    bool containsFolded(std::u32string_view text, std::u32string_view needle);
+    // Typing adds to the filter, Backspace takes from it; a space can't start one. False when the key isn't for it.
+    bool editFilter(std::u32string& filter, const TerminalEvent& event);
+    // The "Filter: ..." line on top of a filtered list, and where its cursor goes.
+    void drawFilterLine(Painter& painter, int x, int y, const std::u32string& filter, const Style& style);
+    int filterLineWidth(const std::u32string& filter);
+    // In place of the rows when nothing matches.
+    void drawNoMatches(Painter& painter, int x, int y, const Style& style);
+
     // Selections run between the caret and `anchor`; anchor -1 means none.
     // Moves the caret, keeping (`extend`) or dropping the selection.
     void moveCaret(int& caret, int& anchor, int to, bool extend);

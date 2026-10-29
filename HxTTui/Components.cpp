@@ -332,7 +332,34 @@ void ChoiceList::clearOptions()
 {
     options.clear();
     marks.assign(1, marks.back());
+    filter.clear();
     row = 0;
+    scroll = 0;
+}
+
+std::vector<int> ChoiceList::shownRows() const
+{
+    std::vector<int> shown;
+    for (int i = 0; i < count(); ++i)
+        if (filter.empty() || containsFolded(options[i], filter))
+            shown.push_back(i);
+    if (hasCustom())
+        shown.push_back(count());
+    return shown;
+}
+
+int ChoiceList::current() const
+{
+    std::vector<int> shown = shownRows();
+    return row >= 0 && row < static_cast<int>(shown.size()) ? shown[row] : -1;
+}
+
+void ChoiceList::setFilter(std::u32string text)
+{
+    // Without a filter, stay on the same option; with one, go to the first match.
+    int was = current();
+    filter = std::move(text);
+    row = filter.empty() ? std::max(0, was) : 0;
     scroll = 0;
 }
 
@@ -391,6 +418,7 @@ void ChoiceList::setOpen(bool value)
     if (!dropdown || open == value)
         return;
     open = value;
+    filter.clear();
     if (!open)
         return;
     // Open on the pick, so Enter right away keeps it.
@@ -408,7 +436,7 @@ int ChoiceList::measure(int width) const
 {
     int shown = rows();
     if (dropdown)
-        shown = open ? std::clamp(shown, 1, std::max(1, maxOpenRows)) : 1;
+        shown = open ? std::clamp(shownCount(), 1, std::max(1, maxOpenRows)) + filterRows() : 1;
     return shown + frameHeight(width);
 }
 
@@ -429,14 +457,14 @@ void ChoiceList::customEdited()
 
 int ChoiceList::viewTop() const
 {
-    int height = contentRect().height;
+    int height = contentRect().height - filterRows();
     if (height <= 0)
         return 0;
     if (row < scroll)
         scroll = row;
     else if (row >= scroll + height)
         scroll = row - height + 1;
-    scroll = std::clamp(scroll, 0, std::max(0, rows() - height));
+    scroll = std::clamp(scroll, 0, std::max(0, shownCount() - height));
     return scroll;
 }
 
@@ -487,12 +515,20 @@ void ChoiceList::draw(Painter& painter, bool focused) const
         return;
     }
     int top = viewTop();
+    std::vector<int> shown = shownRows();
+    int first = inner.y;
+    if (!filter.empty()) {
+        drawFilterLine(p, inner.x, first, filter, style);
+        ++first;
+        if (shown.empty())
+            drawNoMatches(p, inner.x, first, style);
+    }
 
-    for (int r = 0; r < inner.height && top + r < rows(); ++r) {
-        int index = top + r;
-        int y = inner.y + r;
+    for (int r = 0; first + r < inner.y + inner.height && top + r < static_cast<int>(shown.size()); ++r) {
+        int index = shown[top + r];
+        int y = first + r;
         Style line = style;
-        if (index == row) {
+        if (top + r == row) {
             line.bg = focused ? Theme::Selection : Theme::Inactive;
             p.fill({ inner.x, y, inner.width, 1 }, U' ', line);
         }
@@ -520,10 +556,18 @@ void ChoiceList::draw(Painter& painter, bool focused) const
 bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
 {
     if (!listShown()) {
-        // Closed: only opening is ours, arrows move between fields.
-        if (event.key != ' ' && event.key != '\r')
+        // Closed: only opening is ours, arrows move between fields. Typing opens it filtered.
+        bool typed = filterable && isPrintable(event) && event.key != ' ';
+        if (event.key != ' ' && event.key != '\r' && !typed)
             return false;
         setOpen(true);
+        if (typed)
+            setFilter(std::u32string(1, static_cast<char32_t>(event.key)));
+        return true;
+    }
+    // First the filter goes, then the list.
+    if (event.key == 0x1B && !filter.empty()) {
+        setFilter(U"");
         return true;
     }
     if (isOpen() && event.key == 0x1B) {
@@ -531,7 +575,21 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
         return true;
     }
 
-    if (onCustom()) {
+    // While filtering, typing and Backspace edit the filter, even with only the custom row left.
+    if (!filter.empty()) {
+        std::u32string edited = filter;
+        if (editFilter(edited, event)) {
+            setFilter(std::move(edited));
+            return true;
+        }
+        // Enter on the custom row takes the filter as the answer when there's none yet.
+        if (event.key == '\r' && onCustom() && custom.empty()) {
+            custom = filter;
+            caret = static_cast<int>(custom.size());
+            customEdited();
+        }
+    }
+    else if (onCustom()) {
         switch (event.key) {
         case '\b':
         case Key::Delete:
@@ -559,7 +617,7 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
         }
     }
 
-    int last = rows() - 1;
+    int last = shownCount() - 1;
     switch (event.key) {
     case Key::Up:
         if (row <= 0)
@@ -584,12 +642,17 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
         // On the custom row the text already decides; options get checked.
         if (onCustom())
             setOpen(false);
-        else
-            pick(row, out);
+        else if (current() >= 0)
+            pick(current(), out);
         return true;
     }
 
     if (isPrintable(event)) {
+        // Typing filters, when that's on.
+        if (filterable && event.key != ' ') {
+            setFilter(std::u32string(1, static_cast<char32_t>(event.key)));
+            return true;
+        }
         if (event.key >= '1' && event.key <= '9' && event.key - '1' < count()) {
             row = event.key - '1';
             pick(row, out);
@@ -618,12 +681,15 @@ bool ChoiceList::onMouse(const TerminalEvent& event, UiEvents& out)
         setOpen(true);
         return true;
     }
-    int index = viewTop() + (event.y - inner.y);
-    if (index >= rows())
+    std::vector<int> shown = shownRows();
+    int position = viewTop() + (event.y - inner.y - filterRows());
+    if (position < 0)
+        return true;
+    if (position >= static_cast<int>(shown.size()))
         return false;
-    row = index;
-    if (index < count())
-        pick(index, out);
+    row = position;
+    if (shown[position] < count())
+        pick(shown[position], out);
     else
         caret = static_cast<int>(custom.size());
     return true;
@@ -634,6 +700,7 @@ bool ChoiceList::onPaste(const std::string& utf8, UiEvents&)
     if (!hasCustom() || !listShown())
         return false;
     if (!onCustom()) {
+        filter.clear();
         row = count();
         caret = static_cast<int>(custom.size());
     }
@@ -646,9 +713,14 @@ bool ChoiceList::onPaste(const std::string& utf8, UiEvents&)
 
 bool ChoiceList::cursor(int& x, int& y) const
 {
+    Rect inner = contentRect();
+    if (!filter.empty() && listShown()) {
+        x = inner.x + filterLineWidth(filter);
+        y = inner.y;
+        return true;
+    }
     if (!onCustom() || !listShown())
         return false;
-    Rect inner = contentRect();
     x = inner.x + Unicode::width(prefix(count())) + Unicode::width(customLabel + U": ")
         + Unicode::width(std::u32string_view(custom).substr(0, caret));
     y = inner.y + row - viewTop();

@@ -219,6 +219,9 @@ extern "C" {
 	HXTTUI_API void HxTTui_list_set_selected(HxTTuiApp* app, long list, int index);
 	// -1 when the list is empty.
 	HXTTUI_API int HxTTui_list_get_selected(HxTTuiApp* app, long list);
+	// Typing filters the items by "contains" (on a line of its own); Backspace edits it, Esc clears it.
+	// Events still carry the items' own indices. Off by default.
+	HXTTUI_API void HxTTui_list_set_filterable(HxTTuiApp* app, long list, int filterable);
 
 	// Spinners.
 	HXTTUI_API void HxTTui_spinner_set_active(HxTTuiApp* app, long spinner, int active);
@@ -257,6 +260,8 @@ extern "C" {
 	HXTTUI_API void HxTTui_choice_set_checked(HxTTuiApp* app, long choice, int index, int checked);
 	// A dropdown shows only the pick; Enter, Space or a click opens the list, a pick or Esc closes it.
 	HXTTUI_API void HxTTui_choice_set_dropdown(HxTTuiApp* app, long choice, int dropdown);
+	// Typing away from the custom row shows only the options containing it; a closed dropdown opens on it.
+	HXTTUI_API void HxTTui_choice_set_filterable(HxTTuiApp* app, long choice, int filterable);
 
 	// Buttons in a row ("[ Yes ]  [ No ]"): add labels with HxTTui_list_add. Enter, a click or a
 	// label's first letter raises HXTTUI_EVENT_ACTIVATE with the button's index.

@@ -42,7 +42,9 @@ internal sealed class SettingsView
         list = tui.List(root);
         tui.SetBorder(list, true);
         tui.SetTitle(list, "Settings");
-        tui.SetSize(list, Sections.Length + 2);
+        // Grows a row for the filter line while typing.
+        tui.SetSize(list, NativeMethods.SizeFit);
+        tui.ListFilterable(list, true);
         foreach (string section in Sections)
             tui.ListAdd(list, section);
 
@@ -65,6 +67,7 @@ internal sealed class SettingsView
         // One row with the pick; Enter opens the list, so long lists don't push Save off the screen.
         model = tui.Choice(endpoint);
         tui.ChoiceDropdown(model, true);
+        tui.ChoiceFilterable(model, true);
         tui.SetBorder(model, true);
         tui.SetSize(model, NativeMethods.SizeFit);
 

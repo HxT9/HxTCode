@@ -696,6 +696,100 @@ public:
 
         Assert::IsFalse(choice->isOpen());
     }
+
+    TEST_METHOD(TypingInAnOpenDropdownFiltersByContains)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.filterable = true;
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+
+        send(choice, "EM", out);
+
+        Assert::AreEqual(3, choice.measure(30));
+        choice.layout({ 0, 0, 30, 3 });
+        Assert::AreEqual(std::u32string(U"Filter: EM"), row(choice, 30, 3, 0));
+        Assert::AreEqual(std::u32string(U"( ) gemma"), row(choice, 30, 3, 1));
+        Assert::AreEqual(std::u32string(U"( ) Other: type one"), row(choice, 30, 3, 2));
+        Assert::AreEqual(std::string(), choice.customText());
+
+        choice.onKey(keyEvent('\r'), out);
+        Assert::IsFalse(choice.isOpen());
+        Assert::IsTrue(choice.checked(2));
+    }
+
+    TEST_METHOD(TypingOnAClosedDropdownOpensItFiltered)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.filterable = true;
+        UiEvents out;
+
+        Assert::IsTrue(choice.onKey(keyEvent('3'), out));
+
+        Assert::IsTrue(choice.isOpen());
+        Assert::AreEqual(0, choice.cursorRow());
+        choice.onKey(keyEvent(Key::Down), out);
+        choice.onKey(keyEvent('\r'), out);
+        Assert::IsTrue(choice.checked(1));
+    }
+
+    TEST_METHOD(BackspaceAndEscEditTheFilter)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.filterable = true;
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        send(choice, "gx", out);
+        // Nothing matches: only the custom row is left.
+        Assert::AreEqual(2, choice.measure(30));
+        Assert::AreEqual(3, choice.cursorRow());
+
+        choice.onKey(keyEvent('\b'), out);
+        Assert::AreEqual(2, choice.cursorRow());
+
+        choice.onKey(keyEvent('\x1b'), out);
+        Assert::IsTrue(choice.isOpen());
+        Assert::AreEqual(4, choice.measure(30));
+
+        choice.onKey(keyEvent('\x1b'), out);
+        Assert::IsFalse(choice.isOpen());
+    }
+
+    TEST_METHOD(AClickPicksTheFilteredRow)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.filterable = true;
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        send(choice, "ma", out);
+        choice.layout({ 0, 0, 30, choice.measure(30) });
+
+        // Row 0 is the filter, then llama3 and gemma.
+        choice.onMouse(mouseEvent(MouseButton::Left, 2, 2), out);
+
+        Assert::IsTrue(choice.checked(2));
+        Assert::IsFalse(choice.isOpen());
+    }
+
+    TEST_METHOD(TheFilterStartsEmptyOnEveryOpen)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.filterable = true;
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        send(choice, "gem", out);
+        choice.setOpen(false);
+
+        choice.setOpen(true);
+
+        Assert::AreEqual(4, choice.measure(30));
+        Assert::AreEqual(1, choice.cursorRow());
+    }
 };
 
 TEST_CLASS(ButtonRowTests)
@@ -846,5 +940,129 @@ public:
         view.setMarkdown(true);
         view.setDiff("+**x**");
         Assert::IsFalse(view.markdown());
+    }
+};
+
+TEST_CLASS(FilterTests)
+{
+public:
+    static void fill(ListView& list)
+    {
+        for (const char* item : { "Endpoint", "Theme", "Keys", "About" })
+            list.addItem(item);
+        list.select(0);
+    }
+
+    TEST_METHOD(ListsDoNotFilterUnlessAsked)
+    {
+        ListView list(2);
+        fill(list);
+        UiEvents out;
+
+        Assert::IsFalse(list.onKey(keyEvent('e'), out));
+        Assert::AreEqual(4, list.measure(20));
+    }
+
+    TEST_METHOD(TypingFiltersAListAndKeepsTheIndices)
+    {
+        ListView list(2);
+        list.filterable = true;
+        fill(list);
+        UiEvents out;
+
+        // Only "Keys" contains "ey", whatever the case.
+        send(list, "Ey", out);
+
+        Assert::AreEqual(std::u32string(U"Ey"), list.filterText());
+        Assert::AreEqual(2, list.measure(20));
+        list.layout({ 0, 0, 20, 2 });
+        Assert::AreEqual(std::u32string(U"Filter: Ey"), row(list, 20, 2, 0));
+        Assert::AreEqual(std::u32string(U"Keys"), row(list, 20, 2, 1));
+        Assert::AreEqual(2, list.selected());
+
+        out.clear();
+        list.onKey(keyEvent('\r'), out);
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Activate);
+        Assert::AreEqual(2, out[0].index);
+    }
+
+    TEST_METHOD(ArrowsSkipFilteredOutItems)
+    {
+        ListView list(2);
+        list.filterable = true;
+        fill(list);
+        UiEvents out;
+        send(list, "o", out);
+
+        Assert::AreEqual(0, list.selected());
+        list.onKey(keyEvent(Key::Down), out);
+        Assert::AreEqual(3, list.selected());
+        list.onKey(keyEvent(Key::Down), out);
+        Assert::AreEqual(3, list.selected());
+    }
+
+    TEST_METHOD(EscClearsTheFilterThenIsNotOurs)
+    {
+        ListView list(2);
+        list.filterable = true;
+        fill(list);
+        UiEvents out;
+        send(list, "zz", out);
+        // Just the filter line.
+        Assert::AreEqual(1, list.measure(20));
+
+        list.onKey(keyEvent('\b'), out);
+        Assert::AreEqual(std::u32string(U"z"), list.filterText());
+        Assert::IsTrue(list.onKey(keyEvent('\x1b'), out));
+        Assert::AreEqual(std::u32string(), list.filterText());
+        Assert::IsFalse(list.onKey(keyEvent('\x1b'), out));
+    }
+
+    TEST_METHOD(NoMatchesOpensNothing)
+    {
+        ListView list(2);
+        list.filterable = true;
+        fill(list);
+        UiEvents out;
+        send(list, "zz", out);
+        out.clear();
+
+        Assert::IsTrue(list.onKey(keyEvent('\r'), out));
+        Assert::AreEqual<size_t>(0, out.size());
+        list.layout({ 0, 0, 20, 2 });
+        Assert::AreEqual(std::u32string(U"(no matches)"), row(list, 20, 2, 1));
+    }
+
+    TEST_METHOD(AClickPicksTheShownItem)
+    {
+        ListView list(2);
+        list.filterable = true;
+        fill(list);
+        UiEvents out;
+        send(list, "ou", out);
+        list.layout({ 0, 0, 20, 3 });
+
+        // Row 0 is the filter; About is the only match.
+        list.onMouse(mouseEvent(MouseButton::Left, 1, 1), out);
+
+        Assert::AreEqual(3, list.selected());
+    }
+
+    TEST_METHOD(DropdownsDoNotFilterUnlessAsked)
+    {
+        ChoiceList choice(2);
+        choice.dropdown = true;
+        choice.addOption("llama3");
+        choice.addOption("gemma");
+        choice.setCustom("Other", "type one");
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+
+        send(choice, "em", out);
+
+        // As before: typing starts the custom answer.
+        Assert::AreEqual(std::string("em"), choice.customText());
+        Assert::AreEqual(3, choice.measure(30));
     }
 };

@@ -501,6 +501,13 @@ int HxTTui_list_get_selected(HxTTuiApp* app, long list) {
 	return view ? view->selected() : -1;
 }
 
+void HxTTui_list_set_filterable(HxTTuiApp* app, long list, int filterable) {
+	if (ListView* view = findAs<ListView>(app, list)) {
+		view->filterable = filterable != 0;
+		app->ui.markDirty();
+	}
+}
+
 void HxTTui_spinner_set_active(HxTTuiApp* app, long spinner, int active) {
 	if (Spinner* view = findAs<Spinner>(app, spinner)) {
 		view->setActive(active != 0);
@@ -599,6 +606,13 @@ void HxTTui_choice_set_dropdown(HxTTuiApp* app, long choice, int dropdown) {
 	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
 		list->setOpen(false);
 		list->dropdown = dropdown != 0;
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_choice_set_filterable(HxTTuiApp* app, long choice, int filterable) {
+	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
+		list->filterable = filterable != 0;
 		app->ui.markDirty();
 	}
 }

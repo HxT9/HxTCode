@@ -49,6 +49,8 @@ namespace Theme {
     constexpr Color Border = 0x585858;
     constexpr Color Selection = 0x264F78;
     constexpr Color Spinner = 0x5FAFFF;
+    constexpr Color Mark = 0x5FAFFF;
+    constexpr Color Placeholder = 0x808080;
 }
 
 class Panel {
@@ -312,6 +314,11 @@ class ListView : public Panel {
 public:
     using Panel::Panel;
 
+    // Typing shows only the items containing what was typed (on a "Filter:" line on top);
+    // Backspace edits it, Esc clears it. Indices stay the items' own.
+    bool filterable = false;
+    const std::u32string& filterText() const { return filter; }
+
     int addItem(std::string_view utf8);
     void setItem(int index, std::string_view utf8);
     void removeItem(int index);
@@ -326,14 +333,21 @@ public:
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
-    int measure(int width) const override { return count() + frameHeight(width); }
+    int measure(int width) const override;
 
     int scrollTop() const;
 
 protected:
+    // Items passing the filter, by index.
+    std::vector<int> shownItems() const;
+    int filterRows() const { return filter.empty() ? 0 : 1; }
+    // A new filter jumps to the first match.
+    void setFilter(std::u32string text, UiEvents* out);
+
     std::vector<std::u32string> items;
     int selection = -1;
     mutable int scroll = 0;
+    std::u32string filter;
 };
 
 // Pop-up list of completions for a text area: "/" commands, "@" files and the like.
