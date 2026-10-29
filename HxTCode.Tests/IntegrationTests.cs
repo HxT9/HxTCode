@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using HxTCode.Connections;
 using HxTCode.Native;
+using HxTCode.Tools;
 
 namespace HxTCode.Tests;
 
@@ -18,6 +19,8 @@ internal sealed class FakeOpenAiServer : IDisposable
     public List<JsonNode> ChatRequests { get; } = [];
     public string[] Pieces { get; set; } = ["Hello", " from", " the", " server"];
     public string[] Thoughts { get; set; } = [];
+    // The first chat request asks for these tools, streamed in small pieces like llama.cpp does.
+    public (string Name, string Arguments)[] ToolCalls { get; set; } = [];
 
     public FakeOpenAiServer()
     {
@@ -61,14 +64,28 @@ internal sealed class FakeOpenAiServer : IDisposable
         else if (path == "/v1/chat/completions") {
             using var reader = new StreamReader(context.Request.InputStream);
             JsonNode request = JsonNode.Parse(await reader.ReadToEndAsync())!;
-            lock (ChatRequests)
+            int number;
+            lock (ChatRequests) {
                 ChatRequests.Add(request);
+                number = ChatRequests.Count;
+            }
             response.ContentType = "text/event-stream";
             response.SendChunked = true;
             // Thinking first, the way llama.cpp sends it.
-            var deltas = Thoughts.Select(t => ("reasoning_content", t)).Concat(Pieces.Select(p => ("content", p)));
-            foreach (var (field, piece) in deltas) {
-                var chunk = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = new JsonObject { [field] = piece } }) };
+            var deltas = new List<JsonObject>();
+            deltas.AddRange(Thoughts.Select(t => new JsonObject { ["reasoning_content"] = t }));
+            if (number == 1 && ToolCalls.Length > 0) {
+                for (int i = 0; i < ToolCalls.Length; ++i) {
+                    var (name, arguments) = ToolCalls[i];
+                    deltas.Add(ToolDelta(i, new JsonObject { ["name"] = name, ["arguments"] = "" }, $"call_{i}"));
+                    for (int at = 0; at < arguments.Length; at += 5)
+                        deltas.Add(ToolDelta(i, new JsonObject { ["arguments"] = arguments.Substring(at, Math.Min(5, arguments.Length - at)) }));
+                }
+            }
+            else
+                deltas.AddRange(Pieces.Select(p => new JsonObject { ["content"] = p }));
+            foreach (JsonObject delta in deltas) {
+                var chunk = new JsonObject { ["choices"] = new JsonArray(new JsonObject { ["delta"] = delta }) };
                 byte[] bytes = Encoding.UTF8.GetBytes($"data: {chunk.ToJsonString()}\n\n");
                 await response.OutputStream.WriteAsync(bytes);
                 await response.OutputStream.FlushAsync();
@@ -81,6 +98,16 @@ internal sealed class FakeOpenAiServer : IDisposable
             response.StatusCode = 404;
             await Write(response, "application/json", "{\"error\":{\"message\":\"no such route\"}}");
         }
+    }
+
+    private static JsonObject ToolDelta(int index, JsonObject function, string? id = null)
+    {
+        var call = new JsonObject { ["index"] = index, ["function"] = function };
+        if (id != null) {
+            call["id"] = id;
+            call["type"] = "function";
+        }
+        return new JsonObject { ["tool_calls"] = new JsonArray(call) };
     }
 
     private static async Task Write(HttpListenerResponse response, string type, string body)
@@ -157,6 +184,35 @@ public sealed class IntegrationTests : IDisposable
 
         Assert.Equal([ChunkKind.Reasoning, ChunkKind.Reasoning, ChunkKind.Text], kinds);
         Assert.Equal("Hi!", session.Messages[^1].Content);
+    }
+
+    [Fact]
+    public async Task ToolCallsRunAgainstRealFilesAndTheResultGoesBack()
+    {
+        using var temp = new TempWorkspace().With("src/calc.cs", "int Div(int a) => a / 0;\n");
+        server.ToolCalls = [("grep", "{\"pattern\":\"/ 0\",\"glob\":\"*.cs\"}"), ("read_file", "{\"path\":\"src/calc.cs\"}")];
+        server.Pieces = ["Line 1 ", "divides by zero."];
+        var connection = new LocalOpenAiConnection { Url = server.Url, Model = "m" };
+        var session = new ChatSession(ToolBox.ReadOnly(temp.Workspace), "look first");
+
+        var titles = new List<string>();
+        string answer = "";
+        await foreach (ChatChunk chunk in session.SendAsync(connection, "find the bug")) {
+            if (chunk.Kind == ChunkKind.ToolCall)
+                titles.Add(chunk.Text);
+            if (chunk.Kind == ChunkKind.Text)
+                answer += chunk.Text;
+        }
+
+        Assert.Equal(["Grep \"/ 0\"", "Read src/calc.cs"], titles);
+        Assert.Equal("Line 1 divides by zero.", answer);
+        Assert.Equal(2, server.ChatRequests.Count);
+        Assert.Equal("grep", server.ChatRequests[0]["tools"]![2]!["function"]!["name"]!.GetValue<string>());
+        JsonArray sent = server.ChatRequests[1]["messages"]!.AsArray();
+        Assert.Equal(["system", "user", "assistant", "tool", "tool"], sent.Select(m => m!["role"]!.GetValue<string>()));
+        Assert.Equal("call_1", sent[2]!["tool_calls"]![1]!["id"]!.GetValue<string>());
+        Assert.Equal("src/calc.cs:1: int Div(int a) => a / 0;\n", sent[3]!["content"]!.GetValue<string>());
+        Assert.Equal("1  int Div(int a) => a / 0;\n", sent[4]!["content"]!.GetValue<string>());
     }
 
     [Fact]

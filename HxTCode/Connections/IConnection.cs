@@ -1,18 +1,32 @@
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace HxTCode.Connections;
 
-public enum ChatRole { System, User, Assistant }
+public enum ChatRole { System, User, Assistant, Tool }
 
-public sealed record ChatMessage(ChatRole Role, string Content);
+// An assistant message may ask for tools; a tool message answers one of those asks by its id.
+public sealed record ChatMessage(ChatRole Role, string Content, IReadOnlyList<ToolCall>? ToolCalls = null, string? ToolCallId = null);
 
-// Answer text, or the model thinking out loud before it answers.
-public enum ChunkKind { Text, Reasoning }
+// The model asking to run a tool. Arguments is the raw JSON the model wrote.
+public sealed record ToolCall(string Id, string Name, string Arguments);
 
-public readonly record struct ChatChunk(ChunkKind Kind, string Text)
+// What a tool hands back: the text for the model, a few words for the screen.
+public sealed record ToolResult(string Text, string Summary, bool Ok);
+
+// A tool the model may call: its name, what it does, and a JSON schema for its arguments.
+public sealed record ToolSpec(string Name, string Description, JsonObject Parameters);
+
+// Answer text, the model thinking out loud, a tool call, or what a tool answered.
+public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult }
+
+// For a tool call, Text is a short title ("Read App.cs"); for a tool result, it is the tool's text.
+public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? Call = null, ToolResult? Result = null)
 {
     public static ChatChunk Answer(string text) => new(ChunkKind.Text, text);
     public static ChatChunk Thought(string text) => new(ChunkKind.Reasoning, text);
+    public static ChatChunk ToolUse(ToolCall call, string title = "") => new(ChunkKind.ToolCall, title, call);
+    public static ChatChunk ToolDone(ToolCall call, ToolResult result) => new(ChunkKind.ToolResult, result.Text, call, result);
 }
 
 // Where the model lives. Settings keep one; the chat talks to it.
@@ -27,6 +41,8 @@ public interface IConnection
     // Model names the server offers.
     Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancel = default);
 
-    // The answer to the conversation so far, piece by piece as it streams in.
-    IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, CancellationToken cancel = default);
+    // The answer to the conversation so far, piece by piece as it streams in. When `tools` are given
+    // the model may ask for them: each ask comes as one ToolCall chunk once it has fully arrived.
+    IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
+        CancellationToken cancel = default);
 }

@@ -16,6 +16,8 @@ public class ReplyStreamTests
         public void BeginText() => Calls.Add("text{");
         public void AppendText(string text) => Calls.Add("a:" + text);
         public void AppendNote(string text, int color, int attrs) => Calls.Add("note:" + text);
+        public void BeginTool(ToolCall call, string title) => Calls.Add($"tool{{{call.Id}:{title}");
+        public void EndTool(ToolCall call, ToolResult result) => Calls.Add($"}}{call.Id}:{result.Summary}");
     }
 
     private sealed class ManualTime : TimeProvider
@@ -127,5 +129,33 @@ public class ReplyStreamTests
         stream.Note("\n(stopped)", 0, 0);
 
         Assert.Equal(["think{", "t:hmm", "}2s", "text{", "note:(stopped)"], view.Calls);
+    }
+
+    [Fact]
+    public void ToolCardsSitBetweenThePiecesAndCloseTheThinkingBox()
+    {
+        var stream = Stream();
+        var call = new ToolCall("c1", "read_file", "{}");
+
+        stream.Add(ChatChunk.Thought("look at it"));
+        time.Now = 2;
+        stream.Add(ChatChunk.ToolUse(call, "Read a.cs"));
+        stream.Add(ChatChunk.ToolDone(call, new ToolResult("1  x", "1 line", true)));
+        stream.Add(ChatChunk.Answer("It has one line."));
+
+        Assert.Equal(["think{", "t:look at it", "}2s", "tool{c1:Read a.cs", "}c1:1 line", "text{", "a:It has one line."], view.Calls);
+    }
+
+    [Fact]
+    public void TextBeforeAndAfterAToolAreTwoPieces()
+    {
+        var stream = Stream();
+        var call = new ToolCall("c1", "glob", "{}");
+
+        stream.Add(ChatChunk.Answer("Let me look."));
+        stream.Add(ChatChunk.ToolUse(call));
+        stream.Add(ChatChunk.Answer("Found it."));
+
+        Assert.Equal(["text{", "a:Let me look.", "tool{c1:glob", "text{", "a:Found it."], view.Calls);
     }
 }

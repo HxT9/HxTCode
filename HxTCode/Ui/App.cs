@@ -1,5 +1,6 @@
 using HxTCode.Connections;
 using HxTCode.Native;
+using HxTCode.Tools;
 
 namespace HxTCode.Ui;
 
@@ -12,13 +13,13 @@ internal sealed class App
     private readonly long status;
     private bool inSettings;
 
-    public App(Tui tui, Settings settings, string settingsPath)
+    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace)
     {
         this.tui = tui;
         this.settings = settings;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root);
+        chat = new ChatView(tui, root, workspace);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += ShowStatus;
 

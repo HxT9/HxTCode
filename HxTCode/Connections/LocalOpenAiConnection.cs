@@ -48,7 +48,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         return models;
     }
 
-    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages,
+    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
         [EnumeratorCancellation] CancellationToken cancel = default)
     {
         if (string.IsNullOrWhiteSpace(Model))
@@ -57,16 +57,23 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         var request = new JsonObject {
             ["model"] = Model,
             ["stream"] = true,
-            ["messages"] = new JsonArray(messages.Select(m => (JsonNode)new JsonObject {
-                ["role"] = RoleName(m.Role),
-                ["content"] = m.Content,
-            }).ToArray()),
+            ["messages"] = new JsonArray(messages.Select(MessageJson).ToArray()),
         };
+        if (tools is { Count: > 0 })
+            request["tools"] = new JsonArray(tools.Select(t => (JsonNode)new JsonObject {
+                ["type"] = "function",
+                ["function"] = new JsonObject {
+                    ["name"] = t.Name,
+                    ["description"] = t.Description,
+                    ["parameters"] = t.Parameters.DeepClone(),
+                },
+            }).ToArray());
 
         using HttpResponseMessage response = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
         using Stream stream = await response.Content.ReadAsStreamAsync(cancel);
         using var reader = new StreamReader(stream);
         var tags = new ThinkTagSplitter();
+        var calls = new ToolCallAssembler();
         while (await reader.ReadLineAsync(cancel) is { } line) {
             var delta = ParseStreamLine(line, out bool done);
             if (done)
@@ -76,15 +83,34 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
             if (!string.IsNullOrEmpty(delta.Content))
                 foreach (ChatChunk chunk in tags.Feed(delta.Content))
                     yield return chunk;
+            if (delta.ToolCalls != null)
+                calls.Feed(delta.ToolCalls);
         }
         foreach (ChatChunk chunk in tags.Flush())
             yield return chunk;
+        foreach (ToolCall call in calls.Build())
+            yield return ChatChunk.ToolUse(call);
+    }
+
+    internal static JsonNode MessageJson(ChatMessage message)
+    {
+        var json = new JsonObject { ["role"] = RoleName(message.Role), ["content"] = message.Content };
+        if (message.ToolCalls is { Count: > 0 } calls)
+            json["tool_calls"] = new JsonArray(calls.Select(c => (JsonNode)new JsonObject {
+                ["id"] = c.Id,
+                ["type"] = "function",
+                ["function"] = new JsonObject { ["name"] = c.Name, ["arguments"] = c.Arguments },
+            }).ToArray());
+        if (message.ToolCallId != null)
+            json["tool_call_id"] = message.ToolCallId;
+        return json;
     }
 
     // One line of the server-sent event stream: "data: {json}" carries a delta, "data: [DONE]" ends it.
     // Anything else (blank lines, comments, other fields) carries nothing. Servers name the thinking
     // "reasoning_content" (llama.cpp, vLLM, LM Studio) or "reasoning" (Ollama, OpenRouter).
-    internal static (string? Content, string? Reasoning) ParseStreamLine(string line, out bool done)
+    // Tool calls come as pieces, put together by ToolCallAssembler.
+    internal static (string? Content, string? Reasoning, JsonArray? ToolCalls) ParseStreamLine(string line, out bool done)
     {
         done = false;
         if (!line.StartsWith("data:", StringComparison.Ordinal))
@@ -104,7 +130,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         if (chunk?["error"] is JsonNode error)
             throw new ConnectionException(ErrorText(error));
         JsonNode? delta = chunk?["choices"]?[0]?["delta"];
-        return (Text(delta?["content"]), Text(delta?["reasoning_content"]) ?? Text(delta?["reasoning"]));
+        return (Text(delta?["content"]), Text(delta?["reasoning_content"]) ?? Text(delta?["reasoning"]), delta?["tool_calls"] as JsonArray);
     }
 
     private static string? Text(JsonNode? node) =>
@@ -113,6 +139,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
     private static string RoleName(ChatRole role) => role switch {
         ChatRole.System => "system",
         ChatRole.Assistant => "assistant",
+        ChatRole.Tool => "tool",
         _ => "user",
     };
 

@@ -1,5 +1,6 @@
 using HxTCode;
 using HxTCode.Native;
+using HxTCode.Tools;
 using HxTCode.Ui;
 
 string path = Settings.DefaultPath;
@@ -11,6 +12,7 @@ if (tui == null) {
     return 1;
 }
 
-_ = new App(tui, settings, path);
+// The tools look into the folder HxTCode was started in.
+_ = new App(tui, settings, path, new Workspace(Environment.CurrentDirectory));
 tui.Run();
 return 0;

@@ -1,4 +1,5 @@
 using HxTCode.Connections;
+using HxTCode.Tools;
 
 namespace HxTCode.Tests;
 
@@ -163,5 +164,129 @@ public class ChatSessionTests
         session.Clear();
 
         Assert.Empty(session.Messages);
+    }
+}
+
+public sealed class ChatSessionToolTests : IDisposable
+{
+    private readonly TempWorkspace temp = new TempWorkspace().With("a.txt", "hello\n");
+    private readonly ChatSession session;
+
+    public ChatSessionToolTests() => session = new ChatSession(ToolBox.ReadOnly(temp.Workspace), "be useful");
+
+    public void Dispose() => temp.Dispose();
+
+    private static readonly ToolCall ReadA = new("c1", "read_file", "{\"path\":\"a.txt\"}");
+
+    private static async Task<List<ChatChunk>> All(IAsyncEnumerable<ChatChunk> chunks)
+    {
+        var all = new List<ChatChunk>();
+        await foreach (ChatChunk chunk in chunks)
+            all.Add(chunk);
+        return all;
+    }
+
+    [Fact]
+    public async Task ToolResultsGoBackForAnotherAnswer()
+    {
+        var connection = new FakeConnection {
+            Script = [
+                [ChatChunk.Answer("Let me look."), ChatChunk.ToolUse(ReadA)],
+                [ChatChunk.Answer("It says hello.")],
+            ],
+        };
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "what is in a.txt?"));
+
+        Assert.Equal([ChunkKind.Text, ChunkKind.ToolCall, ChunkKind.ToolResult, ChunkKind.Text], chunks.Select(c => c.Kind));
+        Assert.Equal("Read a.txt", chunks[1].Text);
+        Assert.Equal("1  hello\n", chunks[2].Result!.Text);
+        IReadOnlyList<ChatMessage> second = connection.Calls[1];
+        Assert.Equal([ChatRole.System, ChatRole.User, ChatRole.Assistant, ChatRole.Tool], second.Select(m => m.Role));
+        Assert.Equal([ReadA], second[2].ToolCalls!);
+        Assert.Equal("c1", second[3].ToolCallId);
+        Assert.Equal("1  hello\n", second[3].Content);
+        Assert.Equal(["read_file", "glob", "grep"], connection.Tools[0]!.Select(t => t.Name));
+    }
+
+    [Fact]
+    public async Task HistoryKeepsTheToolStepsButNotTheSystemPrompt()
+    {
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA)], [ChatChunk.Answer("done")]] };
+
+        await All(session.SendAsync(connection, "go"));
+
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], session.Messages.Select(m => m.Role));
+        Assert.Equal("done", session.Messages[^1].Content);
+    }
+
+    [Fact]
+    public async Task EveryCallOfOneAnswerRunsInOrder()
+    {
+        var glob = new ToolCall("c2", "glob", "{\"pattern\":\"*.txt\"}");
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA), ChatChunk.ToolUse(glob)], [ChatChunk.Answer("ok")]] };
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+
+        Assert.Equal(["c1", "c2", "c1", "c2"], chunks.Where(c => c.Call != null).Select(c => c.Call!.Id));
+        Assert.Equal(["c1", "c2"], connection.Calls[1].Where(m => m.Role == ChatRole.Tool).Select(m => m.ToolCallId));
+    }
+
+    [Fact]
+    public async Task AFailingToolAnswersWithTheError()
+    {
+        var bad = new ToolCall("c1", "read_file", "{\"path\":\"nope.txt\"}");
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(bad)], [ChatChunk.Answer("sorry")]] };
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+
+        Assert.False(chunks[1].Result!.Ok);
+        Assert.StartsWith("Error:", connection.Calls[1][^1].Content);
+    }
+
+    [Fact]
+    public async Task AModelThatNeverStopsIsCutOff()
+    {
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA)]] };
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+
+        Assert.Equal(ChatSession.MaxSteps, connection.Calls.Count);
+        Assert.Contains("too many tool steps", chunks[^1].Text);
+        // The last ask still gets an answer, so the next prompt is a valid request.
+        Assert.Equal(ChatRole.Tool, session.Messages[^2].Role);
+        Assert.Contains("limit", session.Messages[^2].Content);
+    }
+
+    [Fact]
+    public async Task StoppingDuringToolsAnswersTheUnrunCalls()
+    {
+        var glob = new ToolCall("c2", "glob", "{\"pattern\":\"*.txt\"}");
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA), ChatChunk.ToolUse(glob)]] };
+        using var cancel = new CancellationTokenSource();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => {
+            await foreach (ChatChunk chunk in session.SendAsync(connection, "go", cancel.Token))
+                if (chunk.Kind == ChunkKind.ToolResult)
+                    cancel.Cancel();
+        });
+
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Tool], session.Messages.Select(m => m.Role));
+        Assert.Equal("1  hello\n", session.Messages[2].Content);
+        Assert.Equal("c2", session.Messages[3].ToolCallId);
+        Assert.Contains("stopped by the user", session.Messages[3].Content);
+    }
+
+    [Fact]
+    public async Task WithoutAToolboxNoToolsAreOfferedOrRun()
+    {
+        var plain = new ChatSession();
+        var connection = new FakeConnection { Script = [[ChatChunk.Answer("hi"), ChatChunk.ToolUse(ReadA)]] };
+
+        List<ChatChunk> chunks = await All(plain.SendAsync(connection, "go"));
+
+        Assert.Null(connection.Tools[0]);
+        Assert.Single(connection.Calls);
+        Assert.Equal([ChunkKind.Text], chunks.Select(c => c.Kind));
     }
 }

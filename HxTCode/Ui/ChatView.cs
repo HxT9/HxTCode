@@ -1,5 +1,6 @@
 using HxTCode.Connections;
 using HxTCode.Native;
+using HxTCode.Tools;
 
 namespace HxTCode.Ui;
 
@@ -11,7 +12,7 @@ internal sealed class ChatView
     private const int ErrorColor = 0xFF5F5F;
 
     private readonly Tui tui;
-    private readonly ChatSession session = new();
+    private readonly ChatSession session;
     private readonly List<long> items = [];
     private CancellationTokenSource? streaming;
 
@@ -22,9 +23,10 @@ internal sealed class ChatView
 
     public bool Streaming => streaming != null;
 
-    public ChatView(Tui tui, long parent)
+    public ChatView(Tui tui, long parent, Workspace workspace)
     {
         this.tui = tui;
+        session = new ChatSession(ToolBox.ReadOnly(workspace), SystemPrompt(workspace));
 
         Log = tui.ScrollView(parent);
         tui.SetSize(Log, 0, 1);
@@ -135,7 +137,42 @@ internal sealed class ChatView
         public void AppendText(string piece) => tui.AppendText(text, piece);
 
         public void AppendNote(string note, int color, int attrs) => tui.AppendStyled(text, note, color, attrs);
+
+        // Folded cards: the title says what ran and how it went, the inside shows the start of the output.
+        private readonly Dictionary<string, (long Card, string Title)> tools = [];
+
+        public void BeginTool(ToolCall call, string title)
+        {
+            long card = tui.Expander(message, "… " + title);
+            tools[call.Id] = (card, title);
+        }
+
+        public void EndTool(ToolCall call, ToolResult result)
+        {
+            if (!tools.Remove(call.Id, out var tool))
+                return;
+            tui.SetTitle(tool.Card, $"{(result.Ok ? "✓" : "✗")} {tool.Title} · {result.Summary}");
+            long output = tui.TextView(tool.Card);
+            tui.SetFocusable(output, false);
+            tui.AppendStyled(output, Preview(result.Text), result.Ok ? ThinkingColor : ErrorColor);
+        }
+
+        private static string Preview(string text)
+        {
+            string[] lines = text.TrimEnd('\n').Split('\n');
+            if (lines.Length <= PreviewLines)
+                return string.Join('\n', lines);
+            return string.Join('\n', lines.Take(PreviewLines)) + $"\n… {lines.Length - PreviewLines} more lines";
+        }
     }
+
+    private const int PreviewLines = 20;
+
+    private static string SystemPrompt(Workspace workspace) =>
+        "You are HxTCode, a coding assistant in a terminal. The user's project is in " + workspace.Root + ". " +
+        "You can look at it with the tools read_file, glob and grep; paths are relative to that folder. " +
+        "Look before you answer questions about the code, and say which files you looked at. " +
+        "You can only read: you cannot change files or run commands.";
 
     public void Stop() => streaming?.Cancel();
 

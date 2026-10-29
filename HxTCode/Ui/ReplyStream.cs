@@ -12,10 +12,13 @@ internal interface IReplyView
     void AppendText(string text);
     // A styled line in the answer text (stopped, an error).
     void AppendNote(string text, int color, int attrs);
+    // A card for a tool the model asked for, then filled in once the tool has run.
+    void BeginTool(ToolCall call, string title);
+    void EndTool(ToolCall call, ToolResult result);
 }
 
 // Turns a streamed reply into pieces in the order they came: every thinking phase gets its own box,
-// every stretch of answer its own text. Blank lines at a piece's edges are dropped, so the pieces
+// every stretch of answer its own text, every tool call its own card. Blank lines at a piece's edges are dropped, so the pieces
 // sit tight; a phase that is only blank lines shows nothing.
 internal sealed class ReplyStream(IReplyView view, TimeProvider? time = null)
 {
@@ -30,6 +33,14 @@ internal sealed class ReplyStream(IReplyView view, TimeProvider? time = null)
 
     public void Add(ChatChunk chunk)
     {
+        if (chunk.Call is { } call && chunk.Kind is ChunkKind.ToolCall or ChunkKind.ToolResult) {
+            Close();
+            if (chunk.Kind == ChunkKind.ToolCall)
+                view.BeginTool(call, chunk.Text.Length > 0 ? chunk.Text : call.Name);
+            else if (chunk.Result is { } result)
+                view.EndTool(call, result);
+            return;
+        }
         if (current != chunk.Kind) {
             Close();
             current = chunk.Kind;

@@ -34,23 +34,36 @@ internal static class Streams
 }
 
 // Streams `Thoughts` as reasoning, then `pieces` as answer, then optionally fails; or waits forever
-// after them so a test can cancel.
+// after them so a test can cancel. With `Script`, request n streams Script[n] instead (the last one
+// once they run out), so a test can have the model ask for tools first.
 internal sealed class FakeConnection(params string[] pieces) : IConnection
 {
     public string[] Thoughts { get; init; } = [];
     public Exception? FailWith { get; init; }
     public bool HangAfter { get; init; }
+    public ChatChunk[][]? Script { get; init; }
     public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
+    public List<IReadOnlyList<ToolSpec>?> Tools { get; } = [];
 
     public string DisplayType => "fake";
 
     public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancel = default) =>
         Task.FromResult<IReadOnlyList<string>>(["fake"]);
 
-    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages,
+    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
         [EnumeratorCancellation] CancellationToken cancel = default)
     {
         Calls.Add(messages.ToList());
+        Tools.Add(tools);
+        if (Script != null) {
+            foreach (ChatChunk chunk in Script[Math.Min(Calls.Count - 1, Script.Length - 1)]) {
+                await Task.Yield();
+                yield return chunk;
+            }
+            if (HangAfter)
+                await Task.Delay(Timeout.Infinite, cancel);
+            yield break;
+        }
         foreach (string thought in Thoughts) {
             await Task.Yield();
             yield return ChatChunk.Thought(thought);

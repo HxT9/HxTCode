@@ -21,7 +21,7 @@ public class LocalOpenAiConnectionTests
     public void StreamLineCarriesTheDeltaContent()
     {
         var delta = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}", out bool done);
-        Assert.Equal(("Hi", null), delta);
+        Assert.Equal(("Hi", null, null), delta);
         Assert.False(done);
     }
 
@@ -31,14 +31,14 @@ public class LocalOpenAiConnectionTests
     public void StreamLineCarriesTheThinking(string field)
     {
         var delta = LocalOpenAiConnection.ParseStreamLine($"data: {{\"choices\":[{{\"delta\":{{\"{field}\":\"hmm\"}}}}]}}", out _);
-        Assert.Equal((null, "hmm"), delta);
+        Assert.Equal((null, "hmm", null), delta);
     }
 
     [Fact]
     public void NullFieldsCarryNothing()
     {
         var delta = LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":null,\"reasoning_content\":null}}]}", out _);
-        Assert.Equal((null, null), delta);
+        Assert.Equal((null, null, null), delta);
     }
 
     [Theory]
@@ -49,14 +49,14 @@ public class LocalOpenAiConnectionTests
     [InlineData("data: not json")]
     public void OtherStreamLinesCarryNothing(string line)
     {
-        Assert.Equal((null, null), LocalOpenAiConnection.ParseStreamLine(line, out bool done));
+        Assert.Equal((null, null, null), LocalOpenAiConnection.ParseStreamLine(line, out bool done));
         Assert.False(done);
     }
 
     [Fact]
     public void DoneEndsTheStream()
     {
-        Assert.Equal((null, null), LocalOpenAiConnection.ParseStreamLine("data: [DONE]", out bool done));
+        Assert.Equal((null, null, null), LocalOpenAiConnection.ParseStreamLine("data: [DONE]", out bool done));
         Assert.True(done);
     }
 
@@ -97,6 +97,62 @@ public class LocalOpenAiConnectionTests
         Assert.True(json["stream"]!.GetValue<bool>());
         Assert.Equal(["system", "user", "assistant"], json["messages"]!.AsArray().Select(m => m!["role"]!.GetValue<string>()));
         Assert.Equal("hi", json["messages"]![1]!["content"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ToolsAndToolMessagesGoInTheRequest()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+        var call = new ToolCall("call_1", "read_file", "{\"path\":\"a.cs\"}");
+        ChatMessage[] messages = [
+            new(ChatRole.User, "read a.cs"),
+            new(ChatRole.Assistant, "", [call]),
+            new(ChatRole.Tool, "1  x", ToolCallId: "call_1"),
+        ];
+        var spec = new ToolSpec("read_file", "Read a file", new JsonObject { ["type"] = "object" });
+
+        await Streams.Collect(Connect(handler).ChatAsync(messages, [spec]));
+
+        JsonNode json = JsonNode.Parse(handler.Requests.Single().Body!)!;
+        JsonNode tool = json["tools"]![0]!;
+        Assert.Equal("function", tool["type"]!.GetValue<string>());
+        Assert.Equal("read_file", tool["function"]!["name"]!.GetValue<string>());
+        Assert.Equal("object", tool["function"]!["parameters"]!["type"]!.GetValue<string>());
+        JsonNode asked = json["messages"]![1]!["tool_calls"]![0]!;
+        Assert.Equal("call_1", asked["id"]!.GetValue<string>());
+        Assert.Equal("{\"path\":\"a.cs\"}", asked["function"]!["arguments"]!.GetValue<string>());
+        Assert.Equal("tool", json["messages"]![2]!["role"]!.GetValue<string>());
+        Assert.Equal("call_1", json["messages"]![2]!["tool_call_id"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task NoToolsMeansNoToolsField()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+
+        await Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")], []));
+
+        Assert.Null(JsonNode.Parse(handler.Requests.Single().Body!)!["tools"]);
+    }
+
+    [Fact]
+    public async Task StreamedToolCallsComeOutWholeAtTheEnd()
+    {
+        string stream =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Let me look.\"}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\",\"type\":\"function\",\"function\":{\"name\":\"glob\",\"arguments\":\"\"}}]}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"pattern\\\":\"}}]}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"*.cs\\\"}\"}}]}}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+            "data: [DONE]\n\n";
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(stream, type: "text/event-stream"));
+
+        var chunks = new List<ChatChunk>();
+        await foreach (ChatChunk chunk in Connect(handler).ChatAsync([new(ChatRole.User, "hi")]))
+            chunks.Add(chunk);
+
+        Assert.Equal([ChunkKind.Text, ChunkKind.ToolCall], chunks.Select(c => c.Kind));
+        Assert.Equal(new ToolCall("c9", "glob", "{\"pattern\":\"*.cs\"}"), chunks[1].Call);
     }
 
     [Fact]
