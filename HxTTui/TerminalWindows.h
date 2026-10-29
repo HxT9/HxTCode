@@ -30,6 +30,7 @@ public:
     void writeOutput(const std::string& text) override;
     // Win32 clipboard: works in any console host.
     void setClipboard(const std::string& utf8) override;
+    std::string getClipboard() override;
 
     // The key a virtual key code stands for, 0 when the char it typed says it instead.
     static int virtualKey(WORD vk);

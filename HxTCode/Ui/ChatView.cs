@@ -35,7 +35,7 @@ internal sealed class ChatView
 
         Spinner = tui.Spinner(parent);
         tui.SetSize(Spinner, 1);
-        tui.SetText(Spinner, "thinking... (Esc to stop)");
+        tui.SetText(Spinner, "Processing... (Esc to stop)");
         tui.SetVisible(Spinner, false);
 
         // Pops up right above the prompt.
@@ -117,7 +117,12 @@ internal sealed class ChatView
 
         public void BeginThought()
         {
+            // All gray: thinking is background, the answer stands out.
             thinking = tui.Expander(message, "Thinking...");
+            tui.SetColors(thinking, ThinkingColor, Colors.Default);
+            tui.ExpanderMarkColor(thinking, ThinkingColor);
+            // Blocks open with a click on the arrow; the focus stays in the prompt.
+            tui.SetFocusable(thinking, false);
             thoughts = tui.TextView(thinking);
             tui.SetFocusable(thoughts, false);
         }
@@ -144,6 +149,8 @@ internal sealed class ChatView
         public void BeginTool(ToolCall call, string title)
         {
             long card = tui.Expander(message, "… " + title);
+            tui.ExpanderMarkColor(card, UserColor);
+            tui.SetFocusable(card, false);
             tools[call.Id] = (card, title);
         }
 

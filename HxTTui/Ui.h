@@ -1,6 +1,7 @@
 #pragma once
 #include "Widgets.h"
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 
@@ -44,7 +45,17 @@ public:
     bool isDirty() const { return dirty; }
 
     // Routes the event to widgets. Whatever the app should see is appended to `out`.
+    // Ctrl+C with something selected raises Copy instead of reaching the app; a right click on a
+    // text input focuses it and pastes what readClipboard gives.
     void dispatch(const TerminalEvent& event, UiEvents& out);
+
+    std::function<std::string()> readClipboard;
+
+    // A left drag selects the screen itself, across panels, like a terminal does. It stays until
+    // the next press, a scroll or a resize. The text is what's shown, one line per row.
+    bool hasSelection() const { return selected; }
+    std::string selectedText() const;
+    void clearSelection();
 
     // True while a visible widget animates or a toast is up: the run loop should then call tick() on a timer.
     bool animating() const;
@@ -66,6 +77,9 @@ private:
     void drawTree(const Panel& panel, const Rect& clip);
     Panel* hitTest(Panel& panel, int x, int y);
     void collectFocusable(Panel& panel, std::vector<Panel*>& out);
+    // The selection's ends in reading order, as cell indices (y * width + x).
+    std::pair<int, int> selectionSpan() const;
+    void drawSelection();
     bool isShown(const Panel* panel) const;
     void unregister(Panel& panel);
     static bool anyAnimating(const Panel& panel);
@@ -95,4 +109,10 @@ private:
     int width = 0;
     int height = 0;
     bool dirty = true;
+
+    // The press that may start a selection, and where the drag is now.
+    bool selecting = false;
+    bool selected = false;
+    int selectFromX = 0, selectFromY = 0;
+    int selectToX = 0, selectToY = 0;
 };

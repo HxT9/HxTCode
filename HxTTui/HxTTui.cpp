@@ -164,6 +164,7 @@ HxTTuiApp* HxTTui_create(void) {
 
 	try {
 		app->terminal = createTerminal();
+		app->ui.readClipboard = [app] { return app->terminal->getClipboard(); };
 	}
 	catch (...) {
 		delete app;
@@ -541,6 +542,13 @@ void HxTTui_expander_set_expanded(HxTTuiApp* app, long expander, int expanded) {
 	}
 }
 
+void HxTTui_expander_set_mark_color(HxTTuiApp* app, long expander, int color) {
+	if (Expander* e = findAs<Expander>(app, expander)) {
+		e->markColor = color;
+		app->ui.markDirty();
+	}
+}
+
 int HxTTui_expander_get_expanded(HxTTuiApp* app, long expander) {
 	Expander* panel = findAs<Expander>(app, expander);
 	return panel && panel->expanded() ? 1 : 0;
@@ -583,6 +591,14 @@ int HxTTui_choice_get_checked(HxTTuiApp* app, long choice, int index) {
 void HxTTui_choice_set_checked(HxTTuiApp* app, long choice, int index, int checked) {
 	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
 		list->setChecked(index, checked != 0);
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_choice_set_dropdown(HxTTuiApp* app, long choice, int dropdown) {
+	if (ChoiceList* list = findAs<ChoiceList>(app, choice)) {
+		list->setOpen(false);
+		list->dropdown = dropdown != 0;
 		app->ui.markDirty();
 	}
 }

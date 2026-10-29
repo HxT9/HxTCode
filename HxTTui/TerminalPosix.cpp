@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <chrono>
 #include <csignal>
 #include <iterator>
@@ -251,6 +252,30 @@ void TerminalPosix::interrupt()
 void TerminalPosix::setClipboard(const std::string& utf8)
 {
     writeOutput(osc52(utf8));
+}
+
+std::string TerminalPosix::getClipboard()
+{
+    // Terminals rarely let apps read the clipboard (OSC 52 queries), so ask the desktop's tools.
+    static const char* const readers[] = {
+        "wl-paste --no-newline 2>/dev/null",
+        "xclip -selection clipboard -o 2>/dev/null",
+        "xsel --clipboard --output 2>/dev/null",
+        "pbpaste 2>/dev/null",
+    };
+    for (const char* command : readers) {
+        FILE* pipe = popen(command, "r");
+        if (!pipe)
+            continue;
+        std::string text;
+        char buffer[4096];
+        size_t read;
+        while ((read = fread(buffer, 1, sizeof buffer, pipe)) > 0)
+            text.append(buffer, read);
+        if (pclose(pipe) == 0 && !text.empty())
+            return text;
+    }
+    return {};
 }
 
 void TerminalPosix::writeOutput(const std::string& text)

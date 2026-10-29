@@ -62,7 +62,9 @@ internal sealed class SettingsView
         tui.SetBorder(url, true);
         tui.SetTitle(url, "URL (Enter reloads the models)");
 
+        // One row with the pick; Enter opens the list, so long lists don't push Save off the screen.
         model = tui.Choice(endpoint);
+        tui.ChoiceDropdown(model, true);
         tui.SetBorder(model, true);
         tui.SetSize(model, NativeMethods.SizeFit);
 

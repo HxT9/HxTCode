@@ -1,5 +1,6 @@
 #include "TestHelpers.h"
 #include "ScreenBuffer.h"
+#include "Ui.h"
 #include "Widgets.h"
 
 using namespace Microsoft::VisualStudio::CppUnitTestFramework;
@@ -78,16 +79,22 @@ public:
         Assert::AreEqual<size_t>(0, out.size());
     }
 
-    TEST_METHOD(DraggingOverALinkCopiesInstead)
+    TEST_METHOD(DraggingOverALinkSelectsInstead)
     {
-        auto v = markdownView("go [here](https://click.test) now");
+        Ui ui;
+        ui.resize(30, 3);
+        TextView* v = ui.create<TextView>(Ui::RootId);
+        v->setMarkdown(true);
+        v->setText("go [here](https://click.test) now");
+        ui.render();
         UiEvents out;
-        v->onMouse(mouseEvent(MouseButton::Left, 3, 0), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Drag), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Release), out);
-        Assert::AreEqual<size_t>(1, out.size());
-        Assert::IsTrue(out[0].kind == UiEvent::Kind::Copy);
-        Assert::AreEqual(std::string("here"), out[0].text);
+        ui.dispatch(mouseEvent(MouseButton::Left, 3, 0), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Drag), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Release), out);
+        ui.render();
+        for (const UiEvent& e : out)
+            Assert::IsFalse(e.kind == UiEvent::Kind::Link);
+        Assert::AreEqual(std::string("here"), ui.selectedText());
     }
 
     TEST_METHOD(LinksAreDrawnIntoTheBuffer)

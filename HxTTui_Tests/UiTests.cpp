@@ -452,3 +452,112 @@ public:
         Assert::AreEqual(static_cast<int>(Key::Up), out[0].terminal.key);
     }
 };
+
+TEST_CLASS(CopyPasteTests)
+{
+    static constexpr int CtrlC = 0x03;
+
+public:
+    TEST_METHOD(CtrlCCopiesTheInputsMarkedText)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        TextBox* box = ui.create<TextBox>(Ui::RootId);
+        box->setText("hello world");
+        ui.setFocus(box);
+        UiEvents out;
+        ui.dispatch(keyEvent(Key::Home, Modifier::Shift), out);
+        Assert::AreEqual(std::string("hello world"), box->selectedText());
+
+        out.clear();
+        ui.dispatch(keyEvent(CtrlC), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Copy);
+        Assert::AreEqual(std::string("hello world"), out[0].text);
+        Assert::AreEqual(std::string("hello world"), box->text());
+    }
+
+    TEST_METHOD(CtrlCCopiesAMouseSelectionInATextView)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        TextView* view = ui.create<TextView>(Ui::RootId);
+        view->setText("copy me please");
+        view->fixedSize = 1;
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        ui.render();
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::Left, 0, 0), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Drag), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 6, 0, MouseAction::Release), out);
+        ui.setFocus(prompt);
+
+        out.clear();
+        ui.dispatch(keyEvent(CtrlC), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Copy);
+        Assert::AreEqual(std::string("copy me"), out[0].text);
+    }
+
+    TEST_METHOD(CtrlCWithNothingSelectedGoesToTheApp)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        TextBox* box = ui.create<TextBox>(Ui::RootId);
+        box->setText("hello");
+        ui.setFocus(box);
+        UiEvents out;
+
+        ui.dispatch(keyEvent(CtrlC), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Terminal);
+        Assert::AreEqual(CtrlC, out[0].terminal.key);
+    }
+
+    TEST_METHOD(RightClickOnAnInputFocusesItAndPastes)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        TextBox* first = ui.create<TextBox>(Ui::RootId);
+        first->fixedSize = 1;
+        TextBox* second = ui.create<TextBox>(Ui::RootId);
+        second->fixedSize = 1;
+        second->setText("ab");
+        ui.readClipboard = [] { return std::string("XY"); };
+        ui.setFocus(first);
+        ui.render();
+        UiEvents out;
+
+        ui.dispatch(mouseEvent(MouseButton::Right, 0, 1), out);
+
+        Assert::IsTrue(ui.focus() == second);
+        Assert::AreEqual(std::string("abXY"), second->text());
+        Assert::AreEqual(std::string(""), first->text());
+    }
+
+    // Regression: a right click on the messages pasted nothing.
+    TEST_METHOD(RightClickElsewherePastesIntoTheFocusedInput)
+    {
+        Ui ui;
+        ui.resize(30, 5);
+        TextView* view = ui.create<TextView>(Ui::RootId);
+        view->fixedSize = 1;
+        view->canFocus = false;
+        TextBox* box = ui.create<TextBox>(Ui::RootId);
+        box->fixedSize = 1;
+        int reads = 0;
+        ui.readClipboard = [&reads] { ++reads; return std::string("XY"); };
+        ui.setFocus(box);
+        ui.render();
+        UiEvents out;
+
+        ui.dispatch(mouseEvent(MouseButton::Right, 0, 0), out);
+
+        Assert::AreEqual(1, reads);
+        Assert::IsTrue(ui.focus() == box);
+        Assert::AreEqual(std::string("XY"), box->text());
+    }
+};

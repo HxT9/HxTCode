@@ -12,6 +12,7 @@ internal sealed class App
     private readonly SettingsView settingsView;
     private readonly long status;
     private bool inSettings;
+    private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace)
     {
@@ -26,7 +27,7 @@ internal sealed class App
         status = tui.Status(root);
         tui.SetSize(status, 1);
         tui.SetColors(status, 0x808080, Colors.Default);
-        tui.StatusRight(status, "Ctrl+C: quit");
+        tui.StatusRight(status, "Ctrl+C twice: quit");
         ShowStatus();
 
         tui.Event += OnEvent;
@@ -57,8 +58,19 @@ internal sealed class App
 
     private void OnEvent(UiEvent e)
     {
+        // Ctrl+C with something selected copies it (the library does that); without, it stops
+        // an answer, or quits when pressed twice.
+        if (e.Type == EventType.Copy) {
+            tui.Toast("Copied", 1500);
+            return;
+        }
         if (e.Type == EventType.Key && e.Key == Keys.CtrlC) {
-            tui.Stop();
+            if (chat.Streaming)
+                chat.Stop();
+            else if (quit.Press())
+                tui.Stop();
+            else
+                tui.Toast("Press Ctrl+C again to quit", 2000);
             return;
         }
 

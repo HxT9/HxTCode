@@ -26,6 +26,7 @@ public:
     void writeOutput(const std::string& text) override;
     // Through the terminal (OSC 52), so it also works over SSH.
     void setClipboard(const std::string& utf8) override;
+    std::string getClipboard() override;
 
 private:
     static void signalHandler(int signal);

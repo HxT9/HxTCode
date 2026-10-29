@@ -105,6 +105,7 @@ internal sealed unsafe class Tui : IDisposable
     public long Message(long parent, string label, int color) => (long)NativeMethods.MessageCreate(app, H(parent), label, color).Value;
     // Starts closed; the title is its header line (SetTitle changes it).
     public long Expander(long parent, string title) => (long)NativeMethods.ExpanderCreate(app, H(parent), title).Value;
+    public void ExpanderMarkColor(long expander, int color) => NativeMethods.ExpanderSetMarkColor(app, H(expander), color);
     public void Expand(long expander, bool expanded) => NativeMethods.ExpanderSetExpanded(app, H(expander), expanded ? 1 : 0);
     public long Choice(long parent, bool multi = false) => (long)NativeMethods.ChoiceCreate(app, H(parent), multi ? 1 : 0).Value;
     public long Buttons(long parent) => (long)NativeMethods.ButtonsCreate(app, H(parent)).Value;
@@ -150,6 +151,7 @@ internal sealed unsafe class Tui : IDisposable
     public bool ChoiceChecked(long choice, int index) => NativeMethods.ChoiceGetChecked(app, H(choice), index) != 0;
     public void ChoiceCheck(long choice, int index, bool isChecked = true) =>
         NativeMethods.ChoiceSetChecked(app, H(choice), index, isChecked ? 1 : 0);
+    public void ChoiceDropdown(long choice, bool dropdown) => NativeMethods.ChoiceSetDropdown(app, H(choice), dropdown ? 1 : 0);
 
     public void CompleterAttach(long completer, long textArea) => NativeMethods.CompleterAttach(app, H(completer), H(textArea));
     public void CompleterAdd(long completer, string label, string? description = null) =>

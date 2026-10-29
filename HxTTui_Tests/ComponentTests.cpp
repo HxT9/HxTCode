@@ -275,16 +275,66 @@ public:
         Assert::AreEqual(std::u32string(U"contents"), trimRight(ui.screen().row(1)).substr(2));
     }
 
-    TEST_METHOD(ClickOnTheHeaderToggles)
+    TEST_METHOD(ClickOnTheArrowToggles)
     {
         Expander tool(2);
         tool.layout({ 0, 0, 20, 3 });
         UiEvents out;
 
-        Assert::IsTrue(tool.onMouse(mouseEvent(MouseButton::Left, 4, 0), out));
+        Assert::IsTrue(tool.onMouse(mouseEvent(MouseButton::Left, 0, 0), out));
         Assert::IsTrue(tool.expanded());
-        Assert::IsFalse(tool.onMouse(mouseEvent(MouseButton::Left, 4, 1), out));
+        Assert::IsFalse(tool.onMouse(mouseEvent(MouseButton::Left, 0, 1), out));
         Assert::IsTrue(tool.expanded());
+    }
+
+    // Clicking the title (to select or copy it) must not fold the block open or shut.
+    // A chat's blocks opt out of focus: clicking one opens it, and typing keeps going to the prompt.
+    TEST_METHOD(UnfocusableBlockOpensOnClickAndLeavesTheFocus)
+    {
+        Ui ui;
+        ui.resize(20, 6);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        scroll->canFocus = false;
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->canFocus = false;
+        tool->title = U"read_file";
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        prompt->fixedSize = 1;
+        ui.setFocus(prompt);
+        ui.render();
+        UiEvents out;
+
+        ui.dispatch(mouseEvent(MouseButton::Left, 0, 0), out);
+        ui.dispatch(keyEvent('\t'), out);
+
+        Assert::IsTrue(tool->expanded());
+        Assert::IsTrue(ui.focus() == prompt);
+    }
+
+    TEST_METHOD(ClickOnTheTitleDoesNotToggle)
+    {
+        Expander tool(2);
+        tool.title = U"Thought for 3s";
+        tool.layout({ 0, 0, 20, 3 });
+        UiEvents out;
+
+        Assert::IsFalse(tool.onMouse(mouseEvent(MouseButton::Left, 4, 0), out));
+        Assert::IsFalse(tool.expanded());
+        Assert::AreEqual<size_t>(0, out.size());
+    }
+
+    TEST_METHOD(ArrowTakesItsOwnColor)
+    {
+        Expander tool(2);
+        tool.title = U"Read a.cs";
+        tool.markColor = 0x87D787;
+        tool.style.fg = 0x808080;
+        tool.layout({ 0, 0, 20, 1 });
+
+        ScreenBuffer buffer = drawn(tool, 20, 1, false);
+
+        Assert::AreEqual<Color>(0x87D787, buffer.at(0, 0).style.fg);
+        Assert::AreEqual<Color>(0x808080, buffer.at(2, 0).style.fg);
     }
 
     TEST_METHOD(LeftClosesRightOpens)
@@ -501,6 +551,150 @@ public:
         Assert::AreEqual(3, choice.measure(20));
         choice.border = true;
         Assert::AreEqual(5, choice.measure(20));
+    }
+
+    // Regression: End landed on an empty custom row, and Home there only moved the caret.
+    TEST_METHOD(HomeAndEndOnAnEmptyCustomRowMoveTheRow)
+    {
+        ChoiceList choice(2);
+        choice.addOption("a");
+        choice.addOption("b");
+        choice.setCustom("Other", "");
+        UiEvents out;
+
+        choice.onKey(keyEvent(Key::End), out);
+        Assert::AreEqual(2, choice.cursorRow());
+        choice.onKey(keyEvent(Key::Home), out);
+        Assert::AreEqual(0, choice.cursorRow());
+    }
+
+    TEST_METHOD(HomeAndEndInCustomTextMoveTheCaret)
+    {
+        ChoiceList choice(2);
+        choice.layout({ 0, 0, 30, 2 });
+        choice.addOption("a");
+        choice.setCustom("Other", "");
+        UiEvents out;
+        choice.onKey(keyEvent(Key::Down), out);
+        send(choice, "zig", out);
+
+        choice.onKey(keyEvent(Key::Home), out);
+
+        Assert::AreEqual(1, choice.cursorRow());
+        int x = 0, y = 0;
+        choice.cursor(x, y);
+        Assert::AreEqual(11, x);
+    }
+
+    ChoiceList& dropdown(ChoiceList& choice)
+    {
+        choice.dropdown = true;
+        choice.addOption("llama3");
+        choice.addOption("qwen3");
+        choice.addOption("gemma");
+        choice.setCustom("Other", "type one");
+        choice.setChecked(1, true);
+        return choice;
+    }
+
+    TEST_METHOD(ClosedDropdownShowsOnlyThePick)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        choice.layout({ 0, 0, 30, choice.measure(30) });
+
+        Assert::AreEqual(1, choice.measure(30));
+        Assert::AreEqual(std::u32string(U"qwen3 \x25BE"), row(choice, 30, 1, 0));
+        // Arrows are left for moving between fields.
+        UiEvents out;
+        Assert::IsFalse(choice.onKey(keyEvent(Key::Down), out));
+        Assert::IsFalse(choice.onKey(keyEvent(Key::Up), out));
+    }
+
+    TEST_METHOD(EnterOpensOnThePickAndAPickCloses)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        UiEvents out;
+
+        Assert::IsTrue(choice.onKey(keyEvent('\r'), out));
+        Assert::IsTrue(choice.isOpen());
+        Assert::AreEqual(1, choice.cursorRow());
+        Assert::AreEqual(4, choice.measure(30));
+
+        choice.onKey(keyEvent(Key::Down), out);
+        choice.onKey(keyEvent('\r'), out);
+
+        Assert::IsFalse(choice.isOpen());
+        Assert::IsTrue(choice.checked(2));
+        Assert::AreEqual<size_t>(1, out.size());
+    }
+
+    TEST_METHOD(EscClosesWithoutChanging)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        choice.onKey(keyEvent(Key::Down), out);
+
+        Assert::IsTrue(choice.onKey(keyEvent('\x1b'), out));
+
+        Assert::IsFalse(choice.isOpen());
+        Assert::IsTrue(choice.checked(1));
+        // Closed, Esc is not ours: the app may use it to go back.
+        Assert::IsFalse(choice.onKey(keyEvent('\x1b'), out));
+    }
+
+    TEST_METHOD(OpenDropdownIsCappedAndScrolls)
+    {
+        ChoiceList choice(2);
+        choice.dropdown = true;
+        choice.maxOpenRows = 3;
+        for (int i = 0; i < 10; ++i)
+            choice.addOption(std::string(1, char('a' + i)));
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        Assert::AreEqual(3, choice.measure(20));
+
+        choice.layout({ 0, 0, 20, 3 });
+        for (int i = 0; i < 5; ++i)
+            choice.onKey(keyEvent(Key::Down), out);
+
+        Assert::AreEqual(std::u32string(U"( ) f"), row(choice, 20, 3, 2));
+    }
+
+    TEST_METHOD(CustomAnswerInADropdownClosesOnEnter)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        UiEvents out;
+        choice.onKey(keyEvent('\r'), out);
+        choice.onKey(keyEvent(Key::End), out);
+        send(choice, "phi4", out);
+        choice.onKey(keyEvent('\r'), out);
+
+        Assert::IsFalse(choice.isOpen());
+        Assert::IsTrue(choice.checked(3));
+        choice.layout({ 0, 0, 30, 1 });
+        Assert::AreEqual(std::u32string(U"phi4 \x25BE"), row(choice, 30, 1, 0));
+    }
+
+    TEST_METHOD(LeavingAnOpenDropdownClosesIt)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ChoiceList* choice = ui.create<ChoiceList>(Ui::RootId);
+        dropdown(*choice);
+        TextBox* next = ui.create<TextBox>(Ui::RootId);
+        ui.setFocus(choice);
+        UiEvents out;
+        ui.dispatch(keyEvent('\r'), out);
+        Assert::IsTrue(choice->isOpen());
+
+        ui.setFocus(next);
+
+        Assert::IsFalse(choice->isOpen());
     }
 };
 

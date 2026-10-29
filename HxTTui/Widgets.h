@@ -20,7 +20,7 @@ struct UiEvent {
         Select,
         // List: Enter or a click on the selected item.
         Activate,
-        // Text view: a mouse selection ended, `text` holds it (the app puts it on the clipboard).
+        // Ctrl+C with text selected (on screen, or marked in an input): `text` holds it, already on the clipboard.
         Copy,
         // Expander: opened or closed, `index` is 1 when open.
         Toggle,
@@ -95,6 +95,12 @@ public:
     virtual bool focusable() const { return false; }
     // An arrow the focused panel doesn't use moves the focus to the next panel that way, unless this says no.
     virtual bool arrowsMoveFocus() const { return true; }
+    // The focus just moved away from this panel.
+    virtual void onBlur() {}
+    // What Ctrl+C copies from this panel: its selected text, empty when nothing is selected.
+    virtual std::string copyText() const { return {}; }
+    // A right click pastes the clipboard into it.
+    virtual bool pastesOnRightClick() const { return false; }
     virtual void draw(Painter& painter, bool focused) const;
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
@@ -162,9 +168,7 @@ public:
     // All its wrapped lines.
     int measure(int width) const override;
 
-    // Dragging with the left button selects text; the release raises Copy with it.
-    // The mouse selection as UTF-8, empty when nothing is selected.
-    std::string selectedText() const;
+    // Mouse selection is the Ui's (it spans panels); a click without a drag on a link raises Link.
 
     // Wrapped lines at the current width.
     int lineCount() const { return static_cast<int>(rendered(contentRect().width).lines.size()); }
@@ -191,8 +195,6 @@ private:
     size_t indexAt(int x, int y) const;
     // Link id of the char in cell (x, y), 0 if none.
     uint32_t linkAt(int x, int y) const;
-    // Selected display text as [first, last), the cluster under each end included.
-    std::pair<size_t, size_t> selectionRange() const;
 
     std::u32string content;
     std::vector<Style> styles;
@@ -207,11 +209,8 @@ private:
     mutable MarkdownResume resume;
     mutable bool markdownUsesWidth = false;
 
-    // Display text indices of the press and of the mouse now.
-    size_t selectionAnchor = 0;
-    size_t selectionEnd = 0;
-    bool selecting = false;
-    bool hasSelection = false;
+    // A left press landed inside, so its release may open a link.
+    bool pressed = false;
 };
 
 // Single-line input. Enter submits the text and clears the box.
@@ -224,6 +223,8 @@ public:
     int cursorPos() const { return caret; }
     // What Shift+arrows marked, empty when nothing is.
     std::string selectedText() const;
+    std::string copyText() const override { return selectedText(); }
+    bool pastesOnRightClick() const override { return true; }
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -256,6 +257,8 @@ public:
     int cursorPos() const { return caret; }
     // What Shift+arrows marked, empty when nothing is.
     std::string selectedText() const;
+    std::string copyText() const override { return selectedText(); }
+    bool pastesOnRightClick() const override { return true; }
 
     bool focusable() const override { return canFocus; }
     // Up/Down past the first/last line belong to the app (prompt history).

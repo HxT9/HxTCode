@@ -98,4 +98,6 @@ public:
 
     // Puts UTF-8 text on the system clipboard.
     virtual void setClipboard(const std::string& utf8) = 0;
+    // The clipboard's text as UTF-8 with '\n' line breaks, empty when there is none or it can't be read.
+    virtual std::string getClipboard() { return {}; }
 };

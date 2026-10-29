@@ -1,164 +1,194 @@
 #include "TestHelpers.h"
 #include "Clipboard.h"
+#include "Components.h"
 #include "Ui.h"
 
 using namespace Microsoft::VisualStudio::CppUnitTestFramework;
 
 namespace {
-    std::string copiedText(const UiEvents& out)
+    constexpr int CtrlC = 0x03;
+
+    bool anyCopy(const UiEvents& out)
     {
         for (const UiEvent& e : out)
             if (e.kind == UiEvent::Kind::Copy)
-                return e.text;
-        return "<nothing copied>";
+                return true;
+        return false;
     }
 
-    struct Drag {
-        UiEvents out;
+    // A screen with one text view per line of `lines`, each one row tall.
+    struct Screen {
+        Ui ui;
+        std::vector<TextView*> views;
 
-        void run(Panel& panel, int fromX, int fromY, int toX, int toY)
+        explicit Screen(std::initializer_list<const char*> lines, int width = 20)
         {
-            panel.onMouse(mouseEvent(MouseButton::Left, fromX, fromY), out);
-            panel.onMouse(mouseEvent(MouseButton::Left, toX, toY, MouseAction::Drag), out);
-            panel.onMouse(mouseEvent(MouseButton::Left, toX, toY, MouseAction::Release), out);
+            ui.resize(width, static_cast<int>(lines.size()) + 1);
+            for (const char* line : lines) {
+                TextView* view = ui.create<TextView>(Ui::RootId);
+                view->fixedSize = 1;
+                view->setText(line);
+                views.push_back(view);
+            }
+            ui.render();
         }
 
-        std::string copied() const { return copiedText(out); }
+        UiEvents drag(int fromX, int fromY, int toX, int toY)
+        {
+            UiEvents out;
+            ui.dispatch(mouseEvent(MouseButton::Left, fromX, fromY), out);
+            ui.dispatch(mouseEvent(MouseButton::Left, toX, toY, MouseAction::Drag), out);
+            ui.dispatch(mouseEvent(MouseButton::Left, toX, toY, MouseAction::Release), out);
+            ui.render();
+            return out;
+        }
     };
-
-    std::unique_ptr<TextView> view(const char* text, int width = 20, int height = 3)
-    {
-        auto v = std::make_unique<TextView>(2);
-        v->layout({ 0, 0, width, height });
-        v->setText(text);
-        return v;
-    }
 }
 
 TEST_CLASS(SelectionTests)
 {
 public:
-    TEST_METHOD(DragSelectsAndReleaseCopies)
+    TEST_METHOD(DragSelectsWhatIsOnScreen)
     {
-        auto v = view("hello world");
-        Drag drag;
-        drag.run(*v, 0, 0, 4, 0);
+        Screen screen({ "hello world" });
 
-        Assert::AreEqual(std::string("hello"), drag.copied());
-        Assert::AreEqual(std::string("hello"), v->selectedText());
+        UiEvents out = screen.drag(0, 0, 4, 0);
+
+        Assert::AreEqual(std::string("hello"), screen.ui.selectedText());
+        // Selecting never copies by itself: Ctrl+C does.
+        Assert::IsFalse(anyCopy(out));
+    }
+
+    // Regression: a drag over several messages kept only the first one's text.
+    TEST_METHOD(SelectionSpansSeveralPanels)
+    {
+        Screen screen({ "first message", "second one", "third" });
+
+        screen.drag(6, 0, 2, 2);
+
+        Assert::AreEqual(std::string("message\nsecond one\nthi"), screen.ui.selectedText());
     }
 
     TEST_METHOD(DraggingBackwardsSelectsTheSameText)
     {
-        auto v = view("hello world");
-        Drag drag;
-        drag.run(*v, 10, 0, 6, 0);
-        Assert::AreEqual(std::string("world"), drag.copied());
+        Screen screen({ "hello world" });
+
+        screen.drag(10, 0, 6, 0);
+
+        Assert::AreEqual(std::string("world"), screen.ui.selectedText());
     }
 
-    TEST_METHOD(SelectionCrossesLines)
+    TEST_METHOD(RowEndsLoseTheirTrailingSpaces)
     {
-        auto v = view("ab\ncd");
-        Drag drag;
-        drag.run(*v, 1, 0, 0, 1);
-        Assert::AreEqual(std::string("b\nc"), drag.copied());
-    }
+        Screen screen({ "ab", "cd" });
 
-    TEST_METHOD(PastTheLineEndTakesTheLineBreak)
-    {
-        auto v = view("ab\ncd");
-        Drag drag;
-        drag.run(*v, 0, 0, 15, 0);
-        Assert::AreEqual(std::string("ab\n"), drag.copied());
-    }
+        screen.drag(0, 0, 15, 1);
 
-    TEST_METHOD(SoftWrapKeepsTheSpace)
-    {
-        auto v = view("foo bar", 4, 3);
-        Drag drag;
-        drag.run(*v, 0, 0, 2, 1);
-        Assert::AreEqual(std::string("foo bar"), drag.copied());
+        Assert::AreEqual(std::string("ab\ncd"), screen.ui.selectedText());
     }
 
     TEST_METHOD(MarkdownCopiesWhatIsShown)
     {
-        auto v = view("");
-        v->setMarkdown(true);
-        v->setText("**bold** text");
-        Drag drag;
-        drag.run(*v, 0, 0, 3, 0);
-        Assert::AreEqual(std::string("bold"), drag.copied());
+        Screen screen({ "" });
+        screen.views[0]->setMarkdown(true);
+        screen.views[0]->setText("**bold** text");
+        screen.ui.render();
+
+        screen.drag(0, 0, 3, 0);
+
+        Assert::AreEqual(std::string("bold"), screen.ui.selectedText());
     }
 
     TEST_METHOD(WideCharsAreSelectedWhole)
     {
-        auto v = view("a\xE4\xBD\xA0" "b");
-        Drag drag;
-        drag.run(*v, 1, 0, 2, 0);  // both halves of the wide char
-        Assert::AreEqual(std::string("\xE4\xBD\xA0"), drag.copied());
+        Screen screen({ "a\xE4\xBD\xA0" "b" });
+
+        // From the right half of the wide char.
+        screen.drag(2, 0, 3, 0);
+
+        Assert::AreEqual(std::string("\xE4\xBD\xA0" "b"), screen.ui.selectedText());
     }
 
-    TEST_METHOD(ClickWithoutDragCopiesNothingAndClears)
+    TEST_METHOD(ClickWithoutDragSelectsNothingAndClears)
     {
-        auto v = view("hello");
-        Drag drag;
-        drag.run(*v, 0, 0, 2, 0);
+        Screen screen({ "hello" });
+        screen.drag(0, 0, 2, 0);
 
         UiEvents out;
-        v->onMouse(mouseEvent(MouseButton::Left, 1, 0), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 1, 0, MouseAction::Release), out);
+        screen.ui.dispatch(mouseEvent(MouseButton::Left, 3, 0), out);
+        screen.ui.dispatch(mouseEvent(MouseButton::Left, 3, 0, MouseAction::Release), out);
 
-        Assert::AreEqual<size_t>(0, out.size());
-        Assert::AreEqual(std::string(), v->selectedText());
+        Assert::IsFalse(screen.ui.hasSelection());
+        Assert::AreEqual(std::string(), screen.ui.selectedText());
     }
 
     TEST_METHOD(SelectedCellsAreHighlighted)
     {
-        auto v = view("hello");
-        Drag drag;
-        drag.run(*v, 1, 0, 2, 0);
+        Screen screen({ "hello", "world" });
 
-        ScreenBuffer buffer;
-        buffer.resize(20, 3);
-        Painter painter(buffer, { 0, 0, 20, 3 });
-        v->draw(painter, true);
+        screen.drag(3, 0, 1, 1);
 
-        Assert::AreEqual(DefaultColor, buffer.at(0, 0).style.bg);
-        Assert::AreEqual(Theme::Selection, buffer.at(1, 0).style.bg);
-        Assert::AreEqual(Theme::Selection, buffer.at(2, 0).style.bg);
-        Assert::AreEqual(DefaultColor, buffer.at(3, 0).style.bg);
+        const ScreenBuffer& s = screen.ui.screen();
+        Assert::AreEqual(DefaultColor, s.at(2, 0).style.bg);
+        Assert::AreEqual(Theme::Selection, s.at(3, 0).style.bg);
+        Assert::AreEqual(Theme::Selection, s.at(19, 0).style.bg);
+        Assert::AreEqual(Theme::Selection, s.at(0, 1).style.bg);
+        Assert::AreEqual(Theme::Selection, s.at(1, 1).style.bg);
+        Assert::AreEqual(DefaultColor, s.at(2, 1).style.bg);
     }
 
-    TEST_METHOD(NewTextClearsTheSelection)
+    TEST_METHOD(ScrollingOrResizingDropsTheSelection)
     {
-        auto v = view("hello");
-        Drag drag;
-        drag.run(*v, 0, 0, 2, 0);
-        v->setText("other");
-        Assert::AreEqual(std::string(), v->selectedText());
+        Screen screen({ "hello" });
+        screen.drag(0, 0, 2, 0);
+        UiEvents out;
+        screen.ui.dispatch(mouseEvent(MouseButton::WheelDown, 0, 0), out);
+        Assert::IsFalse(screen.ui.hasSelection());
+
+        screen.drag(0, 0, 2, 0);
+        screen.ui.dispatch(resizeEvent(30, 4), out);
+        Assert::IsFalse(screen.ui.hasSelection());
     }
 
-    TEST_METHOD(DraggingAboveTheViewScrollsUp)
+    TEST_METHOD(CtrlCCopiesTheSelectionAndClearsIt)
     {
-        auto v = view("1\n2\n3\n4\n5", 10, 2);
-        Assert::AreEqual(3, v->scrollTop());
+        Screen screen({ "one", "two" });
+        TextArea* prompt = screen.ui.create<TextArea>(Ui::RootId);
+        screen.ui.setFocus(prompt);
+        screen.drag(0, 0, 2, 1);
 
         UiEvents out;
-        v->onMouse(mouseEvent(MouseButton::Left, 0, 1), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 0, -1, MouseAction::Drag), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 0, -1, MouseAction::Drag), out);
-        v->onMouse(mouseEvent(MouseButton::Left, 0, -1, MouseAction::Release), out);
+        screen.ui.dispatch(keyEvent(CtrlC), out);
 
-        Assert::AreEqual(1, v->scrollTop());
-        Assert::AreEqual(std::string("2\n3\n4\n5"), copiedText(out));
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Copy);
+        Assert::AreEqual(std::string("one\ntwo"), out[0].text);
+        Assert::IsFalse(screen.ui.hasSelection());
     }
-};
 
-TEST_CLASS(SelectionThroughUiTests)
-{
-public:
-    // The drag ends over another panel: the view that got the press still gets the drag and the release.
-    TEST_METHOD(MouseIsCapturedUntilRelease)
+    // Regression: a right click over a selection showed no "Copied".
+    TEST_METHOD(RightClickCopiesTheSelectionAndClearsIt)
+    {
+        Screen screen({ "one", "two" });
+        TextArea* prompt = screen.ui.create<TextArea>(Ui::RootId);
+        screen.ui.setFocus(prompt);
+        int reads = 0;
+        screen.ui.readClipboard = [&reads] { ++reads; return std::string("XY"); };
+        screen.drag(0, 0, 2, 1);
+
+        UiEvents out;
+        screen.ui.dispatch(mouseEvent(MouseButton::Right, 1, 0), out);
+
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Copy);
+        Assert::AreEqual(std::string("one\ntwo"), out[0].text);
+        Assert::IsFalse(screen.ui.hasSelection());
+        Assert::AreEqual(0, reads);
+        Assert::AreEqual(std::string(), prompt->text());
+    }
+
+    // The drag runs past the view it started in and ends over the prompt: the prompt gets nothing.
+    TEST_METHOD(TheDragBelongsToTheSelection)
     {
         Ui ui;
         ui.resize(20, 4);
@@ -173,26 +203,9 @@ public:
         ui.dispatch(mouseEvent(MouseButton::Left, 4, 3, MouseAction::Drag), out);
         ui.dispatch(mouseEvent(MouseButton::Left, 4, 3, MouseAction::Release), out);
 
-        bool copied = false;
-        for (const UiEvent& e : out)
-            copied |= e.kind == UiEvent::Kind::Copy && e.source == chat->id() && e.text == "hello world";
-        Assert::IsTrue(copied);
-    }
-
-    TEST_METHOD(SelectionIsDrawnOnScreen)
-    {
-        Ui ui;
-        ui.resize(20, 2);
-        TextView* chat = ui.create<TextView>(Ui::RootId);
-        chat->setText("hello");
-        ui.render();
-
-        UiEvents out;
-        ui.dispatch(mouseEvent(MouseButton::Left, 0, 0), out);
-        ui.dispatch(mouseEvent(MouseButton::Left, 1, 0, MouseAction::Drag), out);
-        ui.render();
-
-        Assert::AreEqual(Theme::Selection, ui.screen().at(1, 0).style.bg);
+        Assert::AreEqual(std::string("hello world"), ui.selectedText());
+        Assert::AreEqual(std::string(), prompt->text());
+        Assert::IsFalse(anyCopy(out));
     }
 };
 

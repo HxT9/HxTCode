@@ -423,8 +423,7 @@ void TextView::setText(std::string_view utf8)
     styles.assign(content.size(), Style{});
     scroll = 0;
     followTail = true;
-    selecting = false;
-    hasSelection = false;
+    pressed = false;
     changed(0);
 }
 
@@ -532,7 +531,6 @@ void TextView::draw(Painter& painter, bool focused) const
     const std::u32string& text = markdownEnabled ? view.text : content;
     const std::vector<Style>& textStyles = markdownEnabled ? view.styles : styles;
     int top = scrollTop();
-    auto [selectedFirst, selectedLast] = selectionRange();
 
     Painter p = painter.clipped(inner);
     for (int row = 0; row < inner.height && top + row < static_cast<int>(view.lines.size()); ++row) {
@@ -542,10 +540,7 @@ void TextView::draw(Painter& painter, bool focused) const
             // A cluster takes the style of its first code point.
             size_t next = std::min(Unicode::nextCluster(text, i), line.end);
             std::u32string_view cluster = std::u32string_view(text).substr(i, next - i);
-            Style cellStyle = layered(textStyles[i], style);
-            if (i >= selectedFirst && i < selectedLast)
-                cellStyle.bg = Theme::Selection;
-            p.put(x, inner.y + row, cluster, cellStyle);
+            p.put(x, inner.y + row, cluster, layered(textStyles[i], style));
             x += Unicode::clusterWidth(cluster);
             i = next;
         }
@@ -579,45 +574,26 @@ bool TextView::onMouse(const TerminalEvent& event, UiEvents& out)
         return true;
 
     case MouseAction::Press:
-        hasSelection = false;
-        selecting = event.key == MouseButton::Left && inner.contains(event.x, event.y);
-        if (selecting)
-            selectionAnchor = selectionEnd = indexAt(event.x, event.y);
+        pressed = event.key == MouseButton::Left && inner.contains(event.x, event.y);
         // Clicks still reach the app.
         return false;
 
-    case MouseAction::Drag:
-        if (!selecting)
-            return false;
-        // Dragging past the top or bottom edge scrolls, one line per move.
-        if (event.y < inner.y)
-            scrollBy(-1);
-        else if (event.y >= inner.y + inner.height)
-            scrollBy(1);
-        selectionEnd = indexAt(event.x, event.y);
-        hasSelection = true;
-        return true;
-
     case MouseAction::Release: {
-        if (!selecting)
+        // A click without a drag on a link opens it (the Ui keeps drags for itself).
+        if (!pressed)
             return false;
-        selecting = false;
-        if (!hasSelection) {
-            // A click without a drag on a link opens it.
-            uint32_t link = inner.contains(event.x, event.y) ? linkAt(event.x, event.y) : 0;
-            if (!link)
-                return false;
-            UiEvent open = widgetEvent(UiEvent::Kind::Link, id());
-            open.text = linkUrl(link);
-            out.push_back(std::move(open));
-            return true;
-        }
-        selectionEnd = indexAt(event.x, event.y);
-        UiEvent copy = widgetEvent(UiEvent::Kind::Copy, id());
-        copy.text = selectedText();
-        out.push_back(std::move(copy));
+        pressed = false;
+        uint32_t link = inner.contains(event.x, event.y) ? linkAt(event.x, event.y) : 0;
+        if (!link)
+            return false;
+        UiEvent open = widgetEvent(UiEvent::Kind::Link, id());
+        open.text = linkUrl(link);
+        out.push_back(std::move(open));
         return true;
     }
+
+    default:
+        return false;
     }
     return false;
 }
@@ -660,22 +636,6 @@ uint32_t TextView::linkAt(int x, int y) const
     size_t index = indexAt(x, y);
     const std::vector<Style>& textStyles = markdownEnabled ? rendered(contentRect().width).styles : styles;
     return index < textStyles.size() ? textStyles[index].link : 0;
-}
-
-std::pair<size_t, size_t> TextView::selectionRange() const
-{
-    if (!hasSelection)
-        return { 0, 0 };
-    std::u32string_view text = displayText();
-    size_t first = std::min({ selectionAnchor, selectionEnd, text.size() });
-    size_t last = std::min(std::max(selectionAnchor, selectionEnd), text.size());
-    return { first, Unicode::nextCluster(text, last) };
-}
-
-std::string TextView::selectedText() const
-{
-    auto [first, last] = selectionRange();
-    return Utf8::encode(displayText().substr(first, last - first));
 }
 
 // --- TextBox ---

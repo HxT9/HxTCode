@@ -28,7 +28,8 @@ extern "C" {
 		HXTTUI_EVENT_ACTIVATE,
 		// Text was pasted and no widget took it (text boxes and text areas do): `text` holds it, newlines as \n.
 		HXTTUI_EVENT_PASTE,
-		// Text was selected with the mouse in a text view and is already on the clipboard: `text` holds it.
+		// Ctrl+C copied the selected text (a text view's mouse selection, or an input's marked text):
+		// `text` holds it, already on the clipboard.
 		HXTTUI_EVENT_COPY,
 		// An expander was opened or closed: `index` is 1 when open.
 		HXTTUI_EVENT_TOGGLE,
@@ -239,6 +240,8 @@ extern "C" {
 	// Doesn't raise HXTTUI_EVENT_TOGGLE.
 	HXTTUI_API void HxTTui_expander_set_expanded(HxTTuiApp* app, long expander, int expanded);
 	HXTTUI_API int HxTTui_expander_get_expanded(HxTTuiApp* app, long expander);
+	// The fold arrow's color (0xRRGGBB). The title takes HxTTui_set_colors. Only the arrow toggles on a click.
+	HXTTUI_API void HxTTui_expander_set_mark_color(HxTTuiApp* app, long expander, int color);
 
 	// Choice list: options picked one (`multi` 0, radio buttons) or many (`multi` 1, checkboxes).
 	// Enter, Space or a number checks an option and raises HXTTUI_EVENT_SELECT. HxTTui_get_text /
@@ -252,6 +255,8 @@ extern "C" {
 	// `index` equal to the option count is the custom row.
 	HXTTUI_API int HxTTui_choice_get_checked(HxTTuiApp* app, long choice, int index);
 	HXTTUI_API void HxTTui_choice_set_checked(HxTTuiApp* app, long choice, int index, int checked);
+	// A dropdown shows only the pick; Enter, Space or a click opens the list, a pick or Esc closes it.
+	HXTTUI_API void HxTTui_choice_set_dropdown(HxTTuiApp* app, long choice, int dropdown);
 
 	// Buttons in a row ("[ Yes ]  [ No ]"): add labels with HxTTui_list_add. Enter, a click or a
 	// label's first letter raises HXTTUI_EVENT_ACTIVATE with the button's index.

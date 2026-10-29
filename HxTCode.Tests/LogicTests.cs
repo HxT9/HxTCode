@@ -290,3 +290,47 @@ public sealed class ChatSessionToolTests : IDisposable
         Assert.Equal([ChunkKind.Text], chunks.Select(c => c.Kind));
     }
 }
+
+public class DoubleTapTests
+{
+    private sealed class ManualTime : TimeProvider
+    {
+        public long Now { get; set; }
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Now;
+    }
+
+    private readonly ManualTime time = new();
+
+    [Fact]
+    public void SecondPressInTimeCounts()
+    {
+        var tap = new DoubleTap(TimeSpan.FromSeconds(2), time);
+
+        Assert.False(tap.Press());
+        time.Now = 1;
+        Assert.True(tap.Press());
+    }
+
+    [Fact]
+    public void LatePressStartsOver()
+    {
+        var tap = new DoubleTap(TimeSpan.FromSeconds(2), time);
+
+        tap.Press();
+        time.Now = 3;
+        Assert.False(tap.Press());
+        time.Now = 4;
+        Assert.True(tap.Press());
+    }
+
+    [Fact]
+    public void ThirdPressNeedsItsOwnPair()
+    {
+        var tap = new DoubleTap(TimeSpan.FromSeconds(2), time);
+
+        tap.Press();
+        Assert.True(tap.Press());
+        Assert.False(tap.Press());
+    }
+}

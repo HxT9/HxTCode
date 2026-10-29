@@ -70,4 +70,18 @@ public:
         Assert::IsTrue(copied.has_value());
         Assert::AreEqual(std::wstring(L"one\r\ntwo \x20AC"), *copied);
     }
+
+    TEST_METHOD(ClipboardTextIsReadBackAsUtf8WithLf)
+    {
+        std::optional<std::wstring> saved = readClipboard();
+
+        writeClipboard(L"one\r\ntwo \x20AC");
+        TerminalWindows terminal;
+        std::string read = terminal.getClipboard();
+
+        if (saved)
+            writeClipboard(*saved);
+
+        Assert::AreEqual(std::string("one\ntwo \xE2\x82\xAC"), read);
+    }
 };

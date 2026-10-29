@@ -278,7 +278,7 @@ void Expander::draw(Painter& painter, bool focused) const
         painter.fill({ head.x, head.y, head.width, 1 }, U' ', line);
     }
     Style mark = line;
-    mark.fg = Theme::Mark;
+    mark.fg = markColor;
     painter.put(head.x, head.y, open ? U'\x25BE' : U'\x25B8', mark);
 
     Style heading = line;
@@ -310,6 +310,10 @@ bool Expander::onKey(const TerminalEvent& event, UiEvents& out)
 bool Expander::onMouse(const TerminalEvent& event, UiEvents& out)
 {
     if (event.mouse != MouseAction::Press || event.key != MouseButton::Left || event.y != headerRow())
+        return false;
+    // Only the arrow (and the gap after it) folds: the title stays free to click and select.
+    int arrow = Panel::contentIn(rect()).x;
+    if (event.x < arrow || event.x > arrow + 1)
         return false;
     setExpanded(!open, &out);
     return true;
@@ -378,6 +382,34 @@ void ChoiceList::pick(int index, UiEvents& out)
     UiEvent e = widgetEvent(UiEvent::Kind::Select, id());
     e.index = index;
     out.push_back(std::move(e));
+    if (!multi)
+        setOpen(false);
+}
+
+void ChoiceList::setOpen(bool value)
+{
+    if (!dropdown || open == value)
+        return;
+    open = value;
+    if (!open)
+        return;
+    // Open on the pick, so Enter right away keeps it.
+    row = 0;
+    for (int i = 0; i < rows(); ++i)
+        if (checked(i)) {
+            row = i;
+            break;
+        }
+    if (onCustom())
+        caret = static_cast<int>(custom.size());
+}
+
+int ChoiceList::measure(int width) const
+{
+    int shown = rows();
+    if (dropdown)
+        shown = open ? std::clamp(shown, 1, std::max(1, maxOpenRows)) : 1;
+    return shown + frameHeight(width);
 }
 
 bool ChoiceList::answered() const
@@ -415,12 +447,45 @@ std::u32string ChoiceList::prefix(int index) const
     return checked(index) ? U"(\x2022) " : U"( ) ";
 }
 
+void ChoiceList::drawClosed(Painter& p, const Rect& inner, bool focused) const
+{
+    Style line = style;
+    if (focused) {
+        line.bg = Theme::Selection;
+        p.fill({ inner.x, inner.y, inner.width, 1 }, U' ', line);
+    }
+    std::u32string shown;
+    for (int i = 0; i < count(); ++i)
+        if (checked(i))
+            shown += (shown.empty() ? U"" : U", ") + options[i];
+    if (checked(count()))
+        shown += (shown.empty() ? U"" : U", ") + custom;
+
+    int x = inner.x;
+    if (shown.empty()) {
+        Style hint = line;
+        hint.fg = Theme::Placeholder;
+        hint.attrs |= Attr::Italic;
+        x += p.text(x, inner.y, U"(none)", hint);
+    }
+    else {
+        x += p.text(x, inner.y, shown, line);
+    }
+    Style mark = line;
+    mark.fg = Theme::Mark;
+    p.text(x, inner.y, U" \x25BE", mark);
+}
+
 void ChoiceList::draw(Painter& painter, bool focused) const
 {
     Panel::draw(painter, focused);
 
     Rect inner = contentRect();
     Painter p = painter.clipped(inner);
+    if (!listShown()) {
+        drawClosed(p, inner, focused);
+        return;
+    }
     int top = viewTop();
 
     for (int r = 0; r < inner.height && top + r < rows(); ++r) {
@@ -454,6 +519,18 @@ void ChoiceList::draw(Painter& painter, bool focused) const
 
 bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
 {
+    if (!listShown()) {
+        // Closed: only opening is ours, arrows move between fields.
+        if (event.key != ' ' && event.key != '\r')
+            return false;
+        setOpen(true);
+        return true;
+    }
+    if (isOpen() && event.key == 0x1B) {
+        setOpen(false);
+        return true;
+    }
+
     if (onCustom()) {
         switch (event.key) {
         case '\b':
@@ -467,10 +544,11 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
             return true;
         }
         case Key::Home:
-            caret = 0;
-            return true;
         case Key::End:
-            caret = static_cast<int>(custom.size());
+            // With nothing typed there is no text to move in: they move the row instead.
+            if (custom.empty())
+                break;
+            caret = event.key == Key::Home ? 0 : static_cast<int>(custom.size());
             return true;
         }
         if (isPrintable(event)) {
@@ -504,7 +582,10 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
     case ' ':
     case '\r':
         // On the custom row the text already decides; options get checked.
-        pick(row, out);
+        if (onCustom())
+            setOpen(false);
+        else
+            pick(row, out);
         return true;
     }
 
@@ -533,6 +614,10 @@ bool ChoiceList::onMouse(const TerminalEvent& event, UiEvents& out)
     if (event.mouse != MouseAction::Press || event.key != MouseButton::Left || !inner.contains(event.x, event.y))
         return false;
 
+    if (!listShown()) {
+        setOpen(true);
+        return true;
+    }
     int index = viewTop() + (event.y - inner.y);
     if (index >= rows())
         return false;
@@ -546,7 +631,7 @@ bool ChoiceList::onMouse(const TerminalEvent& event, UiEvents& out)
 
 bool ChoiceList::onPaste(const std::string& utf8, UiEvents&)
 {
-    if (!hasCustom())
+    if (!hasCustom() || !listShown())
         return false;
     if (!onCustom()) {
         row = count();
@@ -561,7 +646,7 @@ bool ChoiceList::onPaste(const std::string& utf8, UiEvents&)
 
 bool ChoiceList::cursor(int& x, int& y) const
 {
-    if (!onCustom())
+    if (!onCustom() || !listShown())
         return false;
     Rect inner = contentRect();
     x = inner.x + Unicode::width(prefix(count())) + Unicode::width(customLabel + U": ")

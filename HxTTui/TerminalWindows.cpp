@@ -268,6 +268,33 @@ void TerminalWindows::setClipboard(const std::string& utf8)
     CloseClipboard();
 }
 
+std::string TerminalWindows::getClipboard()
+{
+    if (!clipboardOwner)
+        clipboardOwner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+    if (!OpenClipboard(clipboardOwner))
+        return {};
+    std::string text;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+        if (const auto* wide = static_cast<const wchar_t*>(GlobalLock(data))) {
+            int wideLength = static_cast<int>(wcslen(wide));
+            int length = WideCharToMultiByte(CP_UTF8, 0, wide, wideLength, nullptr, 0, nullptr, nullptr);
+            text.resize(length);
+            WideCharToMultiByte(CP_UTF8, 0, wide, wideLength, text.data(), length, nullptr, nullptr);
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+
+    // Windows apps write CRLF.
+    std::string lines;
+    lines.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i)
+        if (!(text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n'))
+            lines += text[i];
+    return lines;
+}
+
 BOOL WINAPI TerminalWindows::ctrlHandler(DWORD ctrlType)
 {
     switch (ctrlType) {

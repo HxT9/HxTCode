@@ -145,6 +145,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_expanded")]
     public static partial void ExpanderSetExpanded(nint app, CLong expander, int expanded);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_mark_color")]
+    public static partial void ExpanderSetMarkColor(nint app, CLong expander, int color);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_choice_create")]
     public static partial CLong ChoiceCreate(nint app, CLong parent, int multi);
 
@@ -162,6 +165,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_choice_set_checked")]
     public static partial void ChoiceSetChecked(nint app, CLong choice, int index, int isChecked);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_choice_set_dropdown")]
+    public static partial void ChoiceSetDropdown(nint app, CLong choice, int dropdown);
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_buttons_create")]
     public static partial CLong ButtonsCreate(nint app, CLong parent);

@@ -71,6 +71,9 @@ class Expander : public Panel {
 public:
     using Panel::Panel;
 
+    // The fold arrow's color; the title uses the panel's style.
+    Color markColor = Theme::Mark;
+
     bool expanded() const { return open; }
     // Emits Toggle into `out` when the state changes and `out` is given.
     void setExpanded(bool value, UiEvents* out = nullptr);
@@ -93,11 +96,19 @@ private:
 // An optional last "Other" row takes typed text; typing into it picks it.
 // Up/Down move; Enter, Space or an option's number checks it (flips it in multi mode).
 // Each change raises Select with the row. QuestionForm puts several of these behind one Submit.
+// As a dropdown it shows only the pick on one row; Enter, Space or a click opens the list, a pick,
+// Enter on the custom row, Esc or leaving it closes it again.
 class ChoiceList : public Panel {
 public:
     using Panel::Panel;
 
     bool multi = false;
+    bool dropdown = false;
+    // Rows an open dropdown shows at most; more scroll.
+    int maxOpenRows = 8;
+
+    bool isOpen() const { return dropdown && open; }
+    void setOpen(bool value);
 
     int addOption(std::string_view utf8);
     void clearOptions();
@@ -124,10 +135,14 @@ public:
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
     bool onPaste(const std::string& utf8, UiEvents& out) override;
     bool cursor(int& x, int& y) const override;
-    int measure(int width) const override { return rows() + frameHeight(width); }
+    int measure(int width) const override;
+    void onBlur() override { setOpen(false); }
 
 private:
     int rows() const { return count() + (hasCustom() ? 1 : 0); }
+    // Closed dropdowns show one summary row instead of the list.
+    bool listShown() const { return !dropdown || open; }
+    void drawClosed(Painter& painter, const Rect& inner, bool focused) const;
     bool onCustom() const { return hasCustom() && row == count(); }
     // Checks the row (single) or flips it (multi), raising Select.
     void pick(int index, UiEvents& out);
@@ -145,6 +160,7 @@ private:
     int caret = 0;
     int row = 0;
     mutable int scroll = 0;
+    bool open = false;
 };
 
 // A row of buttons ("[ Yes ]  [ No ]") on top of a list: the list API adds the labels.

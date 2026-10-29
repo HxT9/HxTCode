@@ -130,9 +130,71 @@ void Ui::setFocus(Panel* panel)
 {
     if (panel && !panel->focusable())
         return;
-    if (focused != panel)
-        markDirty();
+    if (focused == panel)
+        return;
+    markDirty();
+    Panel* left = focused;
     focused = panel;
+    if (left)
+        left->onBlur();
+}
+
+void Ui::clearSelection()
+{
+    if (selected)
+        markDirty();
+    selecting = false;
+    selected = false;
+}
+
+std::pair<int, int> Ui::selectionSpan() const
+{
+    int from = selectFromY * width + selectFromX;
+    int to = selectToY * width + selectToX;
+    return { std::min(from, to), std::max(from, to) };
+}
+
+void Ui::drawSelection()
+{
+    if (!selected)
+        return;
+    auto [first, last] = selectionSpan();
+    last = std::min(last, width * height - 1);
+    for (int i = first; i <= last; ++i) {
+        int x = i % width, y = i / width;
+        Cell cell = back.at(x, y);
+        if (cell.ch == Cell::WideTail)
+            continue;
+        cell.style.bg = Theme::Selection;
+        back.set(x, y, back.text(x, y), cell.style);
+    }
+}
+
+std::string Ui::selectedText() const
+{
+    if (!selected || front.width() != width || front.height() != height)
+        return {};
+    auto [first, last] = selectionSpan();
+    std::u32string text;
+    for (int y = first / width; y <= last / width && y < height; ++y) {
+        int from = y == first / width ? first % width : 0;
+        int to = y == last / width ? last % width : width - 1;
+        // Starting on the right half of a wide char takes the whole char.
+        if (from > 0 && front.at(from, y).ch == Cell::WideTail)
+            --from;
+        std::u32string line;
+        for (int x = from; x <= to; ++x)
+            if (front.at(x, y).ch != Cell::WideTail)
+                line += front.text(x, y);
+        while (!line.empty() && line.back() == U' ')
+            line.pop_back();
+        if (y != first / width)
+            text += U'\n';
+        text += line;
+    }
+    while (!text.empty() && text.back() == U'\n')
+        text.pop_back();
+    return Utf8::encode(text);
 }
 
 void Ui::collectFocusable(Panel& panel, std::vector<Panel*>& out)
@@ -244,6 +306,7 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
 
     switch (event.type) {
     case TerminalEventType::Resize:
+        clearSelection();
         resize(event.width, event.height);
         break;
 
@@ -251,6 +314,21 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
         // A hidden panel can't keep focus.
         if (focused && !isShown(focused))
             focused = nullptr;
+
+        // Ctrl+C: the focused input's marked text first, else the screen selection.
+        if (event.key == 0x03) {
+            bool marked = focused && !focused->copyText().empty();
+            if (marked || selected) {
+                UiEvent copy;
+                copy.kind = UiEvent::Kind::Copy;
+                copy.source = marked ? focused->id() : 0;
+                copy.text = marked ? focused->copyText() : selectedText();
+                out.push_back(std::move(copy));
+                if (!marked)
+                    clearSelection();
+                return;
+            }
+        }
 
         for (Panel* p = focused; p; p = p->parent())
             if (p->onKey(event, out)) {
@@ -283,6 +361,38 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
         break;
 
     case TerminalEventType::Mouse: {
+        // The screen selection owns a left drag from its press to its release.
+        if (event.mouse == MouseAction::Drag && selecting) {
+            selectToX = std::clamp(event.x, 0, std::max(0, width - 1));
+            selectToY = std::clamp(event.y, 0, std::max(0, height - 1));
+            selected = true;
+            markDirty();
+            return;
+        }
+        if (event.mouse == MouseAction::Release && selecting) {
+            selecting = false;
+            if (selected) {
+                captured = nullptr;
+                return;
+            }
+        }
+        // A right click over a selection copies it, like Ctrl+C.
+        if (event.mouse == MouseAction::Press && event.key == MouseButton::Right && selected) {
+            UiEvent copy;
+            copy.kind = UiEvent::Kind::Copy;
+            copy.text = selectedText();
+            out.push_back(std::move(copy));
+            clearSelection();
+            return;
+        }
+        if (event.mouse == MouseAction::Press || event.mouse == MouseAction::Wheel)
+            clearSelection();
+        if (event.mouse == MouseAction::Press && event.key == MouseButton::Left) {
+            selecting = true;
+            selectFromX = selectToX = event.x;
+            selectFromY = selectToY = event.y;
+        }
+
         Panel* target = hitTest(*rootPanel, event.x, event.y);
         bool continuesPress = event.mouse == MouseAction::Drag || event.mouse == MouseAction::Release;
         if (continuesPress && captured)
@@ -299,6 +409,13 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
                 focusTarget = focusTarget->parent();
             if (focusTarget)
                 setFocus(focusTarget);
+            // Anywhere else it pastes into the focused input, so a click on the messages fills the prompt.
+            if (event.key == MouseButton::Right && focused && isShown(focused) && focused->pastesOnRightClick() && readClipboard) {
+                std::string text = readClipboard();
+                if (!text.empty())
+                    focused->onPaste(text, out);
+                return;
+            }
         }
 
         for (Panel* p = target; p; p = p->parent())
@@ -359,6 +476,7 @@ std::string Ui::render()
                     rootPanel->layout({ 0, 0, width, height });
     }
     drawTree(*rootPanel, { 0, 0, width, height });
+    drawSelection();
     drawToasts();
 
     std::string out = renderDiff(front, back);
