@@ -12,7 +12,9 @@ if (tui == null) {
     return 1;
 }
 
-// The tools look into the folder HxTCode was started in.
-_ = new App(tui, settings, path, new Workspace(Environment.CurrentDirectory));
+// The tools look into the folder HxTCode was started in, and its sessions are kept per folder.
+string folder = Environment.CurrentDirectory;
+bool continueLast = args.Any(a => a is "--continue" or "-c");
+_ = new App(tui, settings, path, new Workspace(folder), new SessionStore(SessionStore.DefaultRoot, folder), continueLast);
 tui.Run();
 return 0;

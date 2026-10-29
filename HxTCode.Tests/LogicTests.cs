@@ -9,6 +9,7 @@ public class CommandTests
     [InlineData("/settings", Command.Settings)]
     [InlineData("  /Settings  ", Command.Settings)]
     [InlineData("/clear", Command.Clear)]
+    [InlineData("/resume", Command.Resume)]
     [InlineData("/quit", Command.Quit)]
     [InlineData("/nope", Command.Unknown)]
     [InlineData("/", Command.Unknown)]

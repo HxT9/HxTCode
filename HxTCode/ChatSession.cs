@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using HxTCode.Connections;
@@ -17,7 +18,18 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     public IReadOnlyList<ChatMessage> Messages => messages;
 
+    // Each message as it joins the history, with what only the screen shows (for saving the session).
+    // Called on the thread that runs SendAsync.
+    public event Action<SessionEntry>? Added;
+
     public void Clear() => messages.Clear();
+
+    // Starts over from a saved conversation.
+    public void Load(IEnumerable<ChatMessage> saved)
+    {
+        messages.Clear();
+        messages.AddRange(saved);
+    }
 
     // Streams the answer to `prompt`, tool calls and their results included. The prompt and whatever
     // came of it (even a partial answer, when stopped) join the history; a failed request leaves the
@@ -28,12 +40,29 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         var turn = new List<ChatMessage> { new(ChatRole.User, prompt) };
         var answer = new StringBuilder();
         var calls = new List<ToolCall>();
+        // What the screen showed with each message of the turn, by its index in it.
+        var shown = new Dictionary<int, (string? Thinking, int Seconds, ToolResult? Result)>();
+        var thinking = new StringBuilder();
+        long thinkingSince = 0;
+        TimeSpan thought = TimeSpan.Zero;
+        void Answered() => shown[turn.Count - 1] = (thinking.ToString(), (int)Math.Max(1, Math.Round(thought.TotalSeconds)), null);
         bool keep = false;
         try {
             for (int step = 0; ; ++step) {
                 answer.Clear();
                 calls.Clear();
+                thinking.Clear();
+                thought = TimeSpan.Zero;
                 await foreach (ChatChunk chunk in connection.ChatAsync(Request(turn), tools?.Specs, cancel)) {
+                    if (chunk.Kind == ChunkKind.Reasoning) {
+                        if (thinkingSince == 0)
+                            thinkingSince = Stopwatch.GetTimestamp();
+                        thinking.Append(chunk.Text);
+                    }
+                    else if (thinkingSince != 0) {
+                        thought += Stopwatch.GetElapsedTime(thinkingSince);
+                        thinkingSince = 0;
+                    }
                     if (chunk.Kind == ChunkKind.Text)
                         answer.Append(chunk.Text);
                     if (chunk.Kind == ChunkKind.ToolCall && tools != null && chunk.Call is { } call) {
@@ -43,7 +72,12 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     else if (chunk.Kind != ChunkKind.ToolCall)
                         yield return chunk;
                 }
+                if (thinkingSince != 0) {
+                    thought += Stopwatch.GetElapsedTime(thinkingSince);
+                    thinkingSince = 0;
+                }
                 turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString(), calls.Count > 0 ? calls.ToList() : null));
+                Answered();
                 answer.Clear();
                 if (calls.Count == 0 || tools == null)
                     break;
@@ -57,6 +91,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 foreach (ToolCall call in calls) {
                     ToolResult result = await tools.RunAsync(call, cancel);
                     turn.Add(new ChatMessage(ChatRole.Tool, result.Text, ToolCallId: call.Id));
+                    shown[turn.Count - 1] = (null, 0, result);
                     yield return ChatChunk.ToolDone(call, result);
                 }
             }
@@ -65,13 +100,21 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         finally {
             if (!keep && cancel.IsCancellationRequested) {
                 // Keep what was said before the stop, so the next prompt can go on from there.
-                if (answer.Length > 0)
+                if (answer.Length > 0) {
                     turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString()));
+                    Answered();
+                }
                 AnswerUnrun(turn, "Not run: stopped by the user.");
                 keep = turn.Count > 1;
             }
-            if (keep)
+            if (keep) {
                 messages.AddRange(turn);
+                for (int i = 0; i < turn.Count; ++i) {
+                    var extra = shown.GetValueOrDefault(i);
+                    Added?.Invoke(new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
+                        string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result));
+                }
+            }
         }
     }
 

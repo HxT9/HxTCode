@@ -15,13 +15,13 @@ internal sealed class App
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
 
-    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace)
+    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, bool continueLast)
     {
         this.tui = tui;
         this.settings = settings;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root, workspace);
+        chat = new ChatView(tui, root, workspace, sessions);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += ShowStatus;
 
@@ -33,6 +33,8 @@ internal sealed class App
 
         tui.Event += OnEvent;
         ShowChat();
+        if (continueLast && !chat.ContinueLast(settings.Connection))
+            tui.Toast("No saved session in this folder yet");
     }
 
     private void ShowChat()
@@ -87,18 +89,18 @@ internal sealed class App
             return;
         }
 
-        if (chat.HistoryOpen) {
-            if (e.Type == EventType.Activate && e.Handle == chat.HistoryList) {
-                chat.PickHistory(e.Index);
+        if (chat.PickerOpen) {
+            if (e.Type == EventType.Activate && e.Handle == chat.Picker) {
+                chat.Pick(e.Index);
                 return;
             }
             if (e.Type == EventType.Key && e.Key == Keys.Esc) {
-                chat.PickHistory(-1);
+                chat.Pick(-1);
                 return;
             }
             // Anything else (a click on the prompt...) closes it and goes on as usual.
-            if (e.Handle != chat.HistoryList)
-                chat.PickHistory(-1);
+            if (e.Handle != chat.Picker)
+                chat.Pick(-1);
             else
                 return;
         }
@@ -135,6 +137,9 @@ internal sealed class App
             break;
         case Command.Clear:
             chat.Clear();
+            break;
+        case Command.Resume:
+            chat.OpenSessions(settings.Connection);
             break;
         case Command.Quit:
             tui.Stop();

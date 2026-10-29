@@ -12,25 +12,37 @@ internal sealed class ChatView
     private const int ErrorColor = 0xFF5F5F;
 
     private readonly Tui tui;
-    private readonly ChatSession session;
+    private readonly ToolBox tools;
+    private readonly string systemPrompt;
+    private readonly SessionStore store;
+    // The conversation on screen and the file it's saved in.
+    private ChatSession session;
+    private string sessionId = SessionStore.NewId();
     private readonly List<long> items = [];
     private readonly InputHistory history = new();
     private CancellationTokenSource? streaming;
+    // What a pick in the open picker does.
+    private Action<int>? onPick;
 
     public long Log { get; }
     public long Spinner { get; }
     public long PromptRow { get; }
     public long Prompt { get; }
-    // What was sent, newest at the bottom: Esc on an empty prompt opens it.
-    public long HistoryList { get; }
-    public bool HistoryOpen { get; private set; }
+    // A list above the prompt to pick from: the history, the saved sessions.
+    public long Picker { get; }
+    public bool PickerOpen => onPick != null;
 
     public bool Streaming => streaming != null;
 
-    public ChatView(Tui tui, long parent, Workspace workspace)
+    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store)
     {
         this.tui = tui;
-        session = new ChatSession(ToolBox.ReadOnly(workspace), SystemPrompt(workspace));
+        this.store = store;
+        tools = ToolBox.ReadOnly(workspace);
+        systemPrompt = SystemPrompt(workspace);
+        session = NewSession(sessionId);
+        foreach (string input in store.Inputs())
+            history.Add(input);
 
         Log = tui.ScrollView(parent);
         tui.SetSize(Log, 0, 1);
@@ -48,10 +60,9 @@ internal sealed class ChatView
         foreach (var command in Commands.All)
             tui.CompleterAdd(commands, command.Name, command.Description);
 
-        HistoryList = tui.List(parent);
-        tui.SetBorder(HistoryList, true);
-        tui.SetTitle(HistoryList, "History · Enter: pick · Esc: close");
-        tui.SetVisible(HistoryList, false);
+        Picker = tui.List(parent);
+        tui.SetBorder(Picker, true);
+        tui.SetVisible(Picker, false);
 
         PromptRow = tui.Panel(parent, row: true);
         tui.SetSize(PromptRow, NativeMethods.SizeFit);
@@ -68,7 +79,7 @@ internal sealed class ChatView
 
     public void Show(bool visible)
     {
-        CloseHistory();
+        ClosePicker();
         tui.SetVisible(Log, visible);
         tui.SetVisible(PromptRow, visible);
         tui.SetVisible(Spinner, visible && Streaming);
@@ -90,10 +101,11 @@ internal sealed class ChatView
 
         var cancel = new CancellationTokenSource();
         streaming = cancel;
+        ChatSession talking = session;
         _ = Task.Run(async () => {
             string? error = null;
             try {
-                await foreach (ChatChunk chunk in session.SendAsync(connection, prompt, cancel.Token))
+                await foreach (ChatChunk chunk in talking.SendAsync(connection, prompt, cancel.Token))
                     tui.Post(() => reply.Add(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
@@ -193,12 +205,105 @@ internal sealed class ChatView
 
     public void Stop() => streaming?.Cancel();
 
+    // Each session saves into its own file, even when a stopped answer lands after a switch.
+    private ChatSession NewSession(string id)
+    {
+        var created = new ChatSession(tools, systemPrompt);
+        created.Added += entry => Save(() => store.Append(id, entry));
+        return created;
+    }
+
+    private void Save(Action write)
+    {
+        try {
+            write();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            tui.Post(() => tui.Toast($"Couldn't save the session: {e.Message}", 4000, ErrorColor));
+        }
+    }
+
+    // A saved session, newest first, back on screen and in the model's context.
+    public void Resume(IConnection connection, string id)
+    {
+        Stop();
+        IReadOnlyList<SessionEntry> entries = store.Load(id);
+        ClearScreen();
+        sessionId = id;
+        session = NewSession(id);
+        session.Load(entries.Select(e => e.Message));
+        Replay(connection, entries);
+        tui.Toast("Resumed", 1500);
+    }
+
+    // The newest saved session of this folder; false when there's none.
+    public bool ContinueLast(IConnection connection)
+    {
+        if (store.List() is not [var last, ..])
+            return false;
+        Resume(connection, last.Id);
+        return true;
+    }
+
+    public void OpenSessions(IConnection connection)
+    {
+        var sessions = store.List().Where(s => s.Id != sessionId).ToList();
+        if (sessions.Count == 0) {
+            tui.Toast("No other saved sessions in this folder");
+            return;
+        }
+        OpenPicker("Sessions · Enter: resume · Esc: close",
+            sessions.Select(s => $"{s.Updated:dd MMM HH:mm}  {Shorten(s.Title, 50)}  · {s.Messages} messages"),
+            0, index => Resume(connection, sessions[index].Id));
+    }
+
+    private static string Shorten(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+
+    // Draws saved messages the way they looked when they streamed.
+    private void Replay(IConnection connection, IReadOnlyList<SessionEntry> entries)
+    {
+        TuiReplyView? reply = null;
+        foreach (SessionEntry entry in entries) {
+            ChatMessage m = entry.Message;
+            switch (m.Role) {
+            case ChatRole.User:
+                Add(tui.Message(Log, "you", UserColor), m.Content);
+                reply = null;
+                break;
+            case ChatRole.Assistant:
+                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), AgentColor), ""));
+                if (entry.Thinking?.Trim('\r', '\n') is { Length: > 0 } thinking) {
+                    reply.BeginThought();
+                    reply.AppendThought(thinking);
+                    reply.EndThought(TimeSpan.FromSeconds(entry.ThoughtSeconds));
+                }
+                if (m.Content.Trim('\r', '\n') is { Length: > 0 } text) {
+                    reply.BeginText();
+                    reply.AppendText(text);
+                }
+                foreach (ToolCall call in m.ToolCalls ?? [])
+                    reply.BeginTool(call, tools.Title(call));
+                break;
+            case ChatRole.Tool when m.ToolCallId != null:
+                reply?.EndTool(new ToolCall(m.ToolCallId, "", ""), entry.Result ?? new ToolResult(m.Content, "", true));
+                break;
+            }
+        }
+    }
+
     public string PromptText => tui.GetText(Prompt);
 
     public void SetPrompt(string text) => tui.SetText(Prompt, text);
 
-    // Everything sent from the prompt, commands too.
-    public void Remember(string text) => history.Add(text);
+    // Everything sent from the prompt, commands too. Saved with the session, so it's there next time.
+    public void Remember(string text)
+    {
+        if (text.Trim().Length == 0)
+            return;
+        history.Add(text);
+        string id = sessionId;
+        Save(() => store.AppendInput(id, text));
+    }
 
     // Up/Down at the prompt's first/last line.
     public void HistoryOlder()
@@ -221,41 +326,64 @@ internal sealed class ChatView
             tui.Toast("No history yet");
             return;
         }
-        tui.ListClear(HistoryList);
-        foreach (string entry in history.Entries)
-            tui.ListAdd(HistoryList, entry.ReplaceLineEndings(" ⏎ "));
-        tui.ListSelect(HistoryList, history.Entries.Count - 1);
-        tui.SetSize(HistoryList, Math.Min(history.Entries.Count, HistoryRows) + 2);
-        tui.SetVisible(HistoryList, true);
-        tui.Focus(HistoryList);
-        HistoryOpen = true;
+        var entries = history.Entries.ToList();
+        OpenPicker("History · Enter: pick · Esc: close", entries.Select(e => e.ReplaceLineEndings(" ⏎ ")),
+            entries.Count - 1, index => {
+                SetPrompt(entries[index]);
+                history.Reset();
+            });
     }
 
-    // Puts the entry in the prompt; -1 just closes.
-    public void PickHistory(int index)
+    private void OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick)
     {
-        if (index >= 0 && index < history.Entries.Count)
-            SetPrompt(history.Entries[index]);
-        history.Reset();
-        CloseHistory();
+        tui.ListClear(Picker);
+        int count = 0;
+        foreach (string row in rows) {
+            tui.ListAdd(Picker, row);
+            ++count;
+        }
+        tui.SetTitle(Picker, title);
+        tui.ListSelect(Picker, selected);
+        tui.SetSize(Picker, Math.Min(count, HistoryRows) + 2);
+        tui.SetVisible(Picker, true);
+        tui.Focus(Picker);
+        onPick = index => {
+            if (index >= 0 && index < count)
+                pick(index);
+        };
     }
 
-    private void CloseHistory()
+    // Does what the picker is for with the row; -1 just closes.
+    public void Pick(int index)
     {
-        if (!HistoryOpen)
+        Action<int>? pick = onPick;
+        ClosePicker();
+        pick?.Invoke(index);
+    }
+
+    private void ClosePicker()
+    {
+        if (!PickerOpen)
             return;
-        HistoryOpen = false;
-        tui.SetVisible(HistoryList, false);
+        onPick = null;
+        tui.SetVisible(Picker, false);
         tui.Focus(Prompt);
     }
 
+    // A new session; the old one stays saved.
     public void Clear()
     {
         Stop();
+        ClearScreen();
+        sessionId = SessionStore.NewId();
+        session = NewSession(sessionId);
+    }
+
+    private void ClearScreen()
+    {
         foreach (long item in items)
             tui.Destroy(item);
         items.Clear();
-        session.Clear();
         Welcome();
     }
 
@@ -282,7 +410,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", 0x808080, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands.");
+        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session.");
     }
 
     private long Add(long message, string text)
