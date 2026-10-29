@@ -307,6 +307,8 @@ private:
     int anchor = -1;
     mutable int scrollY = 0;
     std::vector<Completer*> completers;
+    // Text set from outside (a prompt from the history) doesn't pop the completers up until it's edited.
+    bool completersQuiet = false;
 };
 
 // Selectable list of single-line items.

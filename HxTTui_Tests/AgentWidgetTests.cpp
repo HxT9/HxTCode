@@ -247,6 +247,24 @@ public:
         Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Query, ""));
     }
 
+    // Regression: a command put back in the prompt by Up (history) opened the list, so the next Up stayed in it.
+    TEST_METHOD(TextSetFromOutsideKeepsItClosedUntilEdited)
+    {
+        Prompt p;
+        p.area->setText("/clear");
+        p.ui.render();
+        Assert::IsFalse(p.commands->visible);
+
+        p.key(Key::Up);
+        Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Terminal, ""));
+        Assert::IsFalse(p.commands->visible);
+        p.key(Key::Left);
+        Assert::IsFalse(p.commands->visible);
+
+        p.key('\b');
+        Assert::IsTrue(p.commands->visible);
+    }
+
     TEST_METHOD(FiltersByPrefixThenSubstringThenLetters)
     {
         Prompt p;

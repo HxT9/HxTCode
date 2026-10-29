@@ -866,6 +866,7 @@ void TextArea::setText(std::string_view utf8)
     content = sanitize(utf8);
     caret = static_cast<int>(content.size());
     anchor = -1;
+    completersQuiet = true;
     updateCompleters(nullptr);
 }
 
@@ -905,6 +906,11 @@ size_t TextArea::tokenStart(const Completer& completer) const
 void TextArea::updateCompleters(UiEvents* out)
 {
     for (Completer* completer : completers) {
+        if (completersQuiet) {
+            completer->active = false;
+            completer->visible = false;
+            continue;
+        }
         size_t start = tokenStart(*completer);
         if (start == std::u32string::npos || start == completer->dismissedAt) {
             if (start == std::u32string::npos)
@@ -1101,7 +1107,10 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
 {
     if (completerKey(event, out))
         return true;
+    std::u32string before = completersQuiet ? content : std::u32string();
     bool used = editKey(event, out);
+    if (completersQuiet && content != before)
+        completersQuiet = false;
     updateCompleters(&out);
     return used;
 }
@@ -1162,6 +1171,7 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
 bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
 {
     insertText(content, caret, anchor, sanitize(utf8));
+    completersQuiet = false;
     updateCompleters(&out);
     return true;
 }
