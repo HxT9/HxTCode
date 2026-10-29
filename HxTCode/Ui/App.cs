@@ -13,6 +13,7 @@ internal sealed class App
     private readonly long status;
     private bool inSettings;
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
+    private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace)
     {
@@ -86,14 +87,48 @@ internal sealed class App
             return;
         }
 
+        if (chat.HistoryOpen) {
+            if (e.Type == EventType.Activate && e.Handle == chat.HistoryList) {
+                chat.PickHistory(e.Index);
+                return;
+            }
+            if (e.Type == EventType.Key && e.Key == Keys.Esc) {
+                chat.PickHistory(-1);
+                return;
+            }
+            // Anything else (a click on the prompt...) closes it and goes on as usual.
+            if (e.Handle != chat.HistoryList)
+                chat.PickHistory(-1);
+            else
+                return;
+        }
+
         if (e.Type == EventType.Submit && e.Handle == chat.Prompt)
             Submit(e.Text ?? "");
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up)
+            chat.HistoryOlder();
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down)
+            chat.HistoryNewer();
         else if (e.Type == EventType.Key && e.Key == Keys.Esc)
+            Escape();
+    }
+
+    // Esc stops an answer; else twice clears the prompt; on an empty prompt it opens the history.
+    private void Escape()
+    {
+        if (chat.Streaming)
             chat.Stop();
+        else if (chat.PromptText.Length == 0)
+            chat.OpenHistory();
+        else if (clearPrompt.Press())
+            chat.SetPrompt("");
+        else
+            tui.Toast("Press Esc again to clear", 2000);
     }
 
     private void Submit(string text)
     {
+        chat.Remember(text);
         switch (Commands.Parse(text)) {
         case Command.Settings:
             ShowSettings();

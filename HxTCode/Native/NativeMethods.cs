@@ -127,6 +127,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_list_add", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int ListAdd(nint app, CLong list, string item);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_list_clear")]
+    public static partial void ListClear(nint app, CLong list);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_list_set_selected")]
     public static partial void ListSetSelected(nint app, CLong list, int index);
 

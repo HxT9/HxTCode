@@ -14,12 +14,16 @@ internal sealed class ChatView
     private readonly Tui tui;
     private readonly ChatSession session;
     private readonly List<long> items = [];
+    private readonly InputHistory history = new();
     private CancellationTokenSource? streaming;
 
     public long Log { get; }
     public long Spinner { get; }
     public long PromptRow { get; }
     public long Prompt { get; }
+    // What was sent, newest at the bottom: Esc on an empty prompt opens it.
+    public long HistoryList { get; }
+    public bool HistoryOpen { get; private set; }
 
     public bool Streaming => streaming != null;
 
@@ -44,6 +48,11 @@ internal sealed class ChatView
         foreach (var command in Commands.All)
             tui.CompleterAdd(commands, command.Name, command.Description);
 
+        HistoryList = tui.List(parent);
+        tui.SetBorder(HistoryList, true);
+        tui.SetTitle(HistoryList, "History · Enter: pick · Esc: close");
+        tui.SetVisible(HistoryList, false);
+
         PromptRow = tui.Panel(parent, row: true);
         tui.SetSize(PromptRow, NativeMethods.SizeFit);
         long mark = tui.TextView(PromptRow);
@@ -59,6 +68,7 @@ internal sealed class ChatView
 
     public void Show(bool visible)
     {
+        CloseHistory();
         tui.SetVisible(Log, visible);
         tui.SetVisible(PromptRow, visible);
         tui.SetVisible(Spinner, visible && Streaming);
@@ -182,6 +192,62 @@ internal sealed class ChatView
         "You can only read: you cannot change files or run commands.";
 
     public void Stop() => streaming?.Cancel();
+
+    public string PromptText => tui.GetText(Prompt);
+
+    public void SetPrompt(string text) => tui.SetText(Prompt, text);
+
+    // Everything sent from the prompt, commands too.
+    public void Remember(string text) => history.Add(text);
+
+    // Up/Down at the prompt's first/last line.
+    public void HistoryOlder()
+    {
+        if (history.Older(PromptText) is { } text)
+            SetPrompt(text);
+    }
+
+    public void HistoryNewer()
+    {
+        if (history.Newer() is { } text)
+            SetPrompt(text);
+    }
+
+    private const int HistoryRows = 10;
+
+    public void OpenHistory()
+    {
+        if (history.Entries.Count == 0) {
+            tui.Toast("No history yet");
+            return;
+        }
+        tui.ListClear(HistoryList);
+        foreach (string entry in history.Entries)
+            tui.ListAdd(HistoryList, entry.ReplaceLineEndings(" ⏎ "));
+        tui.ListSelect(HistoryList, history.Entries.Count - 1);
+        tui.SetSize(HistoryList, Math.Min(history.Entries.Count, HistoryRows) + 2);
+        tui.SetVisible(HistoryList, true);
+        tui.Focus(HistoryList);
+        HistoryOpen = true;
+    }
+
+    // Puts the entry in the prompt; -1 just closes.
+    public void PickHistory(int index)
+    {
+        if (index >= 0 && index < history.Entries.Count)
+            SetPrompt(history.Entries[index]);
+        history.Reset();
+        CloseHistory();
+    }
+
+    private void CloseHistory()
+    {
+        if (!HistoryOpen)
+            return;
+        HistoryOpen = false;
+        tui.SetVisible(HistoryList, false);
+        tui.Focus(Prompt);
+    }
 
     public void Clear()
     {

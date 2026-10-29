@@ -141,6 +141,7 @@ internal sealed unsafe class Tui : IDisposable
     }
 
     public int ListAdd(long list, string item) => NativeMethods.ListAdd(app, H(list), item);
+    public void ListClear(long list) => NativeMethods.ListClear(app, H(list));
     public void ListSelect(long list, int index) => NativeMethods.ListSetSelected(app, H(list), index);
     public void SetGap(long scrollView, int rows) => NativeMethods.ScrollViewSetGap(app, H(scrollView), rows);
 

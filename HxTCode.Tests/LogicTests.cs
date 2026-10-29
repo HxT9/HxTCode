@@ -334,3 +334,64 @@ public class DoubleTapTests
         Assert.False(tap.Press());
     }
 }
+
+public class InputHistoryTests
+{
+    private static InputHistory With(params string[] sent)
+    {
+        var history = new InputHistory();
+        foreach (string text in sent)
+            history.Add(text);
+        return history;
+    }
+
+    [Fact]
+    public void UpWalksBackToTheOldest()
+    {
+        var history = With("one", "/clear", "three");
+
+        Assert.Equal("three", history.Older(""));
+        Assert.Equal("/clear", history.Older("three"));
+        Assert.Equal("one", history.Older("/clear"));
+        Assert.Null(history.Older("one"));
+    }
+
+    [Fact]
+    public void DownPastTheNewestGivesBackWhatWasTyped()
+    {
+        var history = With("one", "two");
+
+        history.Older("draft");
+        history.Older("two");
+        Assert.Equal("two", history.Newer());
+        Assert.Equal("draft", history.Newer());
+        Assert.Null(history.Newer());
+    }
+
+    [Fact]
+    public void DownWithoutWalkingDoesNothing()
+    {
+        Assert.Null(With("one").Newer());
+        Assert.Null(new InputHistory().Older("x"));
+    }
+
+    [Fact]
+    public void RepeatsAndEmptyTextAreNotKept()
+    {
+        var history = With("one", "one", "", "two");
+
+        Assert.Equal(["one", "two"], history.Entries);
+    }
+
+    [Fact]
+    public void AddingStartsTheWalkOver()
+    {
+        var history = With("one", "two");
+        history.Older("");
+        history.Older("two");
+
+        history.Add("three");
+
+        Assert.Equal("three", history.Older(""));
+    }
+}
