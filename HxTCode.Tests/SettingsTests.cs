@@ -57,7 +57,7 @@ public sealed class SettingsTests : IDisposable
     [Fact]
     public void EveryStyleHasAName()
     {
-        Assert.Equal(Enum.GetValues<UiStyle>().Length, UiStyles.Names.Length);
+        Assert.Equal(Enum.GetValues<UiStyle>().Length, UiStyles.Labels.Length);
         Assert.Equal("Starry night", UiStyles.Name(UiStyle.StarryNight));
     }
 

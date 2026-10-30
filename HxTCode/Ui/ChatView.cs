@@ -7,11 +7,10 @@ namespace HxTCode.Ui;
 // The default view: messages on top, a borderless "> " prompt at the bottom.
 internal sealed class ChatView
 {
-    private const int UserColor = 0x87D787;
-    private const int AgentColor = 0x5FAFFF;
-    private const int ErrorColor = 0xFF5F5F;
-    private const int ShellColor = 0xD7AF5F;
-    private const int PromptBackground = 0x303030;
+    // The colors things are drawn in (see SetStyle).
+    private Palette palette = UiStyles.Classic;
+    // A style came during an answer: the messages are drawn again in it once the answer is done.
+    private IConnection? restyleWith;
 
     private readonly Tui tui;
     private readonly ToolBox tools;
@@ -112,7 +111,7 @@ internal sealed class ChatView
         tui.SetSize(promptBox, NativeMethods.SizeFit);
         long Shade(long panel)
         {
-            tui.SetColors(panel, Colors.Default, PromptBackground);
+            tui.SetColors(panel, Colors.Default, palette.PromptBox);
             shaded.Add(panel);
             return panel;
         }
@@ -130,7 +129,7 @@ internal sealed class ChatView
         mark = Shade(tui.TextView(PromptRow));
         tui.SetSize(mark, 3);
         tui.SetFocusable(mark, false);
-        tui.AppendStyled(mark, " >", AgentColor, attrs: 1);
+        tui.AppendStyled(mark, " >", palette.Agent, attrs: 1);
         Prompt = Shade(tui.TextArea(PromptRow));
         tui.SetSize(Prompt, 0, 1);
         tui.CompleterAttach(commands, Prompt);
@@ -138,10 +137,36 @@ internal sealed class ChatView
         Welcome();
     }
 
-    public void SetStyle(UiStyle style)
+    // A new style: the prompt box takes its colors and effect, and the messages are drawn again in
+    // its colors (once the running answer is done, if there's one).
+    public void SetStyle(Palette style, IConnection connection)
     {
         foreach (long panel in shaded)
-            tui.SetStars(panel, style == UiStyle.StarryNight);
+            tui.SetEffect(panel, style.Effect);
+        if (style == palette)
+            return;
+        palette = style;
+        foreach (long panel in shaded)
+            tui.SetColors(panel, Colors.Default, palette.PromptBox);
+        ShowMark();
+        if (Streaming)
+            restyleWith = connection;
+        else
+            Redraw(connection);
+    }
+
+    private void Redraw(IConnection connection)
+    {
+        ClearScreen();
+        Replay(connection, entries);
+    }
+
+    private void RedrawIfRestyled()
+    {
+        if (restyleWith is not { } connection)
+            return;
+        restyleWith = null;
+        Redraw(connection);
     }
 
     public void Show(bool visible)
@@ -162,9 +187,9 @@ internal sealed class ChatView
             return;
         }
 
-        Add(tui.Message(Log, "you", UserColor), prompt);
-        long message = Add(tui.Message(Log, ModelName(connection), AgentColor), "");
-        var reply = new ReplyStream(new TuiReplyView(tui, message));
+        Add(tui.Message(Log, "you", palette.User), prompt);
+        long message = Add(tui.Message(Log, ModelName(connection), palette.Agent), "");
+        var reply = new ReplyStream(new TuiReplyView(tui, message, palette));
         tui.SetText(Spinner, Processing(null));
         lastSpeed = null;
         tui.SetVisible(Spinner, true);
@@ -179,20 +204,21 @@ internal sealed class ChatView
                     tui.Post(() => reply.Add(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
-                tui.Post(() => reply.Note("\n(stopped)", ErrorColor, Dim));
+                tui.Post(() => reply.Note("\n(stopped)", palette.Error, Dim));
             }
             catch (Exception e) {
                 error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
             }
             tui.Post(() => {
                 if (error != null)
-                    reply.Note("\n" + error, ErrorColor, 0);
+                    reply.Note("\n" + error, palette.Error, 0);
                 if (ShowSpeed && lastSpeed != null)
-                    reply.Note("\n" + UsageText.Speed(lastSpeed), ThinkingColor, Dim);
+                    reply.Note("\n" + UsageText.Speed(lastSpeed), palette.Dim, Dim);
                 reply.Finish();
                 tui.SetVisible(Spinner, false);
                 streaming = null;
                 cancel.Dispose();
+                RedrawIfRestyled();
             });
         });
     }
@@ -237,11 +263,12 @@ internal sealed class ChatView
                     MoveShell(Shell.NextFolder(folder, run.EndedIn, workspace), output);
                 }
                 else
-                    tui.AppendStyled(output, "\n" + error, ErrorColor);
+                    tui.AppendStyled(output, "\n" + error, palette.Error);
                 tui.SetVisible(Spinner, false);
                 tui.SetText(Spinner, Processing(null));
                 streaming = null;
                 cancel.Dispose();
+                RedrawIfRestyled();
             });
         });
     }
@@ -250,7 +277,7 @@ internal sealed class ChatView
     private void MoveShell((string Folder, bool Reset) next, long? note)
     {
         if (next.Reset && note is { } text)
-            tui.AppendStyled(text, $"\nBack in the project folder: {workspace.Root}", ThinkingColor, Dim);
+            tui.AppendStyled(text, $"\nBack in the project folder: {workspace.Root}", palette.Dim, Dim);
         if (next.Folder == shellFolder)
             return;
         shellFolder = next.Folder;
@@ -260,32 +287,31 @@ internal sealed class ChatView
     // "$ command" and, below it, the output (the returned text view).
     private long ShellMessage(string command)
     {
-        long message = Add(tui.Message(Log, "shell", ShellColor), "");
+        long message = Add(tui.Message(Log, "shell", palette.Shell), "");
         long text = tui.TextView(message);
         tui.SetFocusable(text, false);
-        tui.AppendStyled(text, "$ " + command, ShellColor, attrs: 1);
+        tui.AppendStyled(text, "$ " + command, palette.Shell, attrs: 1);
         return text;
     }
 
     private void AppendOutput(long text, string piece)
     {
         if (piece.TrimEnd('\n') is { Length: > 0 } lines)
-            tui.AppendStyled(text, "\n" + lines, ThinkingColor);
+            tui.AppendStyled(text, "\n" + lines, palette.Dim);
     }
 
     private void ShowExitCode(long text, int exitCode)
     {
         if (exitCode != 0)
-            tui.AppendStyled(text, $"\nexit code {exitCode}", ErrorColor);
+            tui.AppendStyled(text, $"\nexit code {exitCode}", palette.Error);
     }
 
     private const int Italic = 1 << 3;
     private const int Dim = 1 << 4;
-    private const int ThinkingColor = 0x808080;
 
     // The pieces of one answer, inside its message: folded thinking boxes and markdown text.
     // Lives on the UI thread: every call comes through a post.
-    private sealed class TuiReplyView(Tui tui, long message) : IReplyView
+    private sealed class TuiReplyView(Tui tui, long message, Palette palette) : IReplyView
     {
         private long thinking;
         private long thoughts;
@@ -295,15 +321,15 @@ internal sealed class ChatView
         {
             // All gray: thinking is background, the answer stands out.
             thinking = tui.Expander(message, "Thinking...");
-            tui.SetColors(thinking, ThinkingColor, Colors.Default);
-            tui.ExpanderMarkColor(thinking, ThinkingColor);
+            tui.SetColors(thinking, palette.Dim, Colors.Default);
+            tui.ExpanderMarkColor(thinking, palette.Dim);
             // Blocks open with a click on the arrow; the focus stays in the prompt.
             tui.SetFocusable(thinking, false);
             thoughts = tui.TextView(thinking);
             tui.SetFocusable(thoughts, false);
         }
 
-        public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, ThinkingColor, Italic);
+        public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, palette.Dim, Italic);
 
         public void EndThought(TimeSpan took) =>
             tui.SetTitle(thinking, $"Thought for {Math.Max(1, (int)Math.Round(took.TotalSeconds))}s");
@@ -325,7 +351,7 @@ internal sealed class ChatView
         public void BeginTool(ToolCall call, string title)
         {
             long card = tui.Expander(message, "… " + title);
-            tui.ExpanderMarkColor(card, UserColor);
+            tui.ExpanderMarkColor(card, palette.User);
             tui.SetFocusable(card, false);
             tools[call.Id] = (card, title);
         }
@@ -337,7 +363,7 @@ internal sealed class ChatView
             tui.SetTitle(tool.Card, $"{(result.Ok ? "✓" : "✗")} {tool.Title} · {result.Summary}");
             long output = tui.TextView(tool.Card);
             tui.SetFocusable(output, false);
-            tui.AppendStyled(output, Preview(result.Text), result.Ok ? ThinkingColor : ErrorColor);
+            tui.AppendStyled(output, Preview(result.Text), result.Ok ? palette.Dim : palette.Error);
         }
 
         private static string Preview(string text)
@@ -408,7 +434,7 @@ internal sealed class ChatView
             write();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            tui.Post(() => tui.Toast($"Couldn't save the session: {e.Message}", 4000, ErrorColor));
+            tui.Post(() => tui.Toast($"Couldn't save the session: {e.Message}", 4000, palette.Error));
         }
     }
 
@@ -465,11 +491,11 @@ internal sealed class ChatView
                 reply = null;
                 break;
             case ChatRole.User:
-                Add(tui.Message(Log, "you", UserColor), m.Content);
+                Add(tui.Message(Log, "you", palette.User), m.Content);
                 reply = null;
                 break;
             case ChatRole.Assistant:
-                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), AgentColor), ""));
+                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), palette.Agent), ""), palette);
                 if (entry.Thinking?.Trim('\r', '\n') is { Length: > 0 } thinking) {
                     reply.BeginThought();
                     reply.AppendThought(thinking);
@@ -503,9 +529,14 @@ internal sealed class ChatView
         if (shell == shellMode)
             return;
         shellMode = shell;
+        ShowMark();
+    }
+
+    private void ShowMark()
+    {
         tui.SetText(mark, "");
-        tui.AppendStyled(mark, shell ? " #" : " >", shell ? UserColor : AgentColor, attrs: 1);
-        tui.SetColors(Prompt, shell ? UserColor : Colors.Default, PromptBackground);
+        tui.AppendStyled(mark, shellMode ? " #" : " >", shellMode ? palette.User : palette.Agent, attrs: 1);
+        tui.SetColors(Prompt, shellMode ? palette.User : Colors.Default, palette.PromptBox);
     }
 
     // Everything sent from the prompt, commands too. Saved with the session, so it's there next time.
@@ -588,7 +619,7 @@ internal sealed class ChatView
     {
         string full = Path.GetFullPath(Path.Combine(workspace.Root, change.Path));
         (string Line, int Color)[] diff = change.Diff.TrimEnd('\n').Split('\n')
-            .Select(line => (line, line.StartsWith('+') ? UserColor : line.StartsWith('-') ? ErrorColor : ThinkingColor))
+            .Select(line => (line, line.StartsWith('+') ? palette.User : line.StartsWith('-') ? palette.Error : palette.Dim))
             .ToArray();
         string title = change.Deletes ? "Delete · " + change.Summary : change.Summary;
         string question = (change.Deletes, change.Outside != null) switch {
@@ -746,14 +777,14 @@ internal sealed class ChatView
         long logo = tui.TextView(Log);
         tui.SetFocusable(logo, false);
         foreach (string[] row in Logo) {
-            tui.AppendStyled(logo, " " + row[0], AgentColor);
-            tui.AppendStyled(logo, row[1], UserColor);
-            tui.AppendStyled(logo, row[2] + "\n", AgentColor);
+            tui.AppendStyled(logo, " " + row[0], palette.Agent);
+            tui.AppendStyled(logo, row[1], palette.User);
+            tui.AppendStyled(logo, row[2] + "\n", palette.Agent);
         }
-        tui.AppendStyled(logo, " Code", 0x808080, attrs: 1);
+        tui.AppendStyled(logo, " Code", palette.Dim, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
+        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
     }
 
     private long Add(long message, string text)

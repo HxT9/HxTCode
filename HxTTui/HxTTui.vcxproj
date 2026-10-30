@@ -172,6 +172,8 @@
     <ClInclude Include="Unicode.h" />
     <ClInclude Include="Markdown.h" />
     <ClInclude Include="Widgets.h" />
+    <ClInclude Include="Effects.h" />
+    <ClInclude Include="Theme.h" />
     <ClInclude Include="Utf8.h" />
     <ClInclude Include="Ui.h" />
     <ClInclude Include="ScreenBuffer.h" />
@@ -191,6 +193,7 @@
     <ClCompile Include="Unicode.cpp" />
     <ClCompile Include="Markdown.cpp" />
     <ClCompile Include="Widgets.cpp" />
+    <ClCompile Include="Effects.cpp" />
     <ClCompile Include="Ui.cpp" />
     <ClCompile Include="ScreenBuffer.cpp" />
     <ClCompile Include="HxTTui.cpp" />

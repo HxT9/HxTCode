@@ -430,82 +430,21 @@ int Panel::measure(int width) const
     return total + frameHeight(width);
 }
 
-namespace {
-    uint32_t mixBits(uint32_t h)
-    {
-        h ^= h >> 16;
-        h *= 0x7FEB352Du;
-        h ^= h >> 15;
-        h *= 0x846CA68Bu;
-        h ^= h >> 16;
-        return h;
-    }
-
-    uint32_t cellHash(int x, int y, uint32_t salt)
-    {
-        return mixBits(static_cast<uint32_t>(x) * 0x9E3779B1u ^ mixBits(static_cast<uint32_t>(y) + salt * 0x85EBCA77u));
-    }
-
-    Color blend(Color from, Color to, int amount256)
-    {
-        auto channel = [&](int shift) {
-            int a = (from >> shift) & 0xFF, b = (to >> shift) & 0xFF;
-            return (a + (b - a) * amount256 / 256) << shift;
-        };
-        return channel(16) | channel(8) | channel(0);
-    }
-
-    // Braille cells with one dot: ⠁ ⠂ ⠄ ⡀ ⠈ ⠐ ⠠ ⢀
-    constexpr char32_t StarGlyphs[] = { 0x2801, 0x2802, 0x2804, 0x2840, 0x2808, 0x2810, 0x2820, 0x2880 };
-    constexpr Color StarLight = 0xB0B0B0;
-    constexpr Color NightSky = 0x000000;
-}
-
 bool Panel::animate(int64_t nowMs)
 {
-    if (!stars)
+    if (effect == Effect::None)
         return false;
-    int64_t frame = nowMs / StarFrameMs;
-    if (frame == starFrame)
+    int64_t frame = nowMs / Effects::frameMs(effect);
+    if (frame == effectFrame)
         return false;
-    starFrame = frame;
+    effectFrame = frame;
     return true;
-}
-
-void Panel::drawStars(Painter& painter, const Rect& r) const
-{
-    // Each cell has its own slow cycle: in one part of it a star (picked anew every cycle) fades
-    // in and out, the rest of the time the cell is dark.
-    int64_t nowMs = starFrame * StarFrameMs;
-    Color sky = style.bg == DefaultColor ? NightSky : style.bg;
-    for (int y = r.y; y < r.y + r.height; ++y)
-        for (int x = r.x; x < r.x + r.width; ++x) {
-            uint32_t h = cellHash(x, y, 0);
-            int64_t period = 2500 + h % 3500;
-            int64_t t = nowMs + (h >> 12) % period;
-            uint32_t cycle = static_cast<uint32_t>(t / period);
-            uint32_t pick = cellHash(x, y, cycle + 1);
-            if (pick % 100 >= 12)
-                continue;
-            int64_t phase = t % period;
-            int64_t shown = period / 2;
-            if (phase >= shown)
-                continue;
-            // Up, then down: 0..256..0 over the shown part.
-            int light = static_cast<int>(512 * std::min(phase, shown - phase) / shown);
-            if (light < 48)
-                continue;
-            Style star = style;
-            star.fg = blend(sky, StarLight, light);
-            painter.put(x, y, StarGlyphs[(pick >> 8) % 8], star);
-        }
 }
 
 void Panel::draw(Painter& painter, bool focused) const
 {
     painter.fill(area, U' ', style);
-    if (stars)
-        drawStars(painter, area);
+    Effects::draw(effect, painter, area, style, effectFrame * Effects::frameMs(effect));
     if (!border)
         return;
 
@@ -1424,7 +1363,7 @@ void ListView::draw(Painter& painter, bool focused) const
         int y = first + row;
         Style itemStyle = style;
         if (index == selection) {
-            itemStyle.bg = focused ? Theme::Selection : 0x3A3A3A;
+            itemStyle.bg = focused ? Theme::Selection : Theme::Inactive;
             p.fill({ inner.x, y, inner.width, 1 }, U' ', itemStyle);
         }
         p.text(inner.x, y, Unicode::fit(items[index], inner.width), itemStyle);

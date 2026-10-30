@@ -2,12 +2,6 @@
 #include "Highlight.h"
 #include "Widgets.h"
 
-namespace Theme {
-    constexpr Color Track = 0x585858;
-    constexpr Color Thumb = 0x5FAFFF;
-    constexpr Color Inactive = 0x3A3A3A;
-    constexpr Color DiffGutter = 0x6C6C6C;
-}
 
 // Stacks its children top to bottom, each as tall as it wants (Panel::measure), and scrolls them.
 // Sticks to the bottom while it's there, like a chat. A scrollbar shows up when it overflows.

@@ -26,6 +26,9 @@ static_assert(int{ HXTTUI_ATTR_BOLD } == int{ Attr::Bold } && int{ HXTTUI_ATTR_U
 	&& int{ HXTTUI_ATTR_REVERSE } == int{ Attr::Reverse } && int{ HXTTUI_ATTR_ITALIC } == int{ Attr::Italic }
 	&& int{ HXTTUI_ATTR_DIM } == int{ Attr::Dim } && int{ HXTTUI_ATTR_STRIKE } == int{ Attr::Strike },
 	"HxTTuiAttr out of sync with Attr");
+static_assert(HXTTUI_THEME_COUNT == Theme::Count, "HxTTuiThemeColor out of sync with Theme::Slots");
+static_assert(HXTTUI_EFFECT_AURORA == static_cast<int>(Effect::Aurora) && HXTTUI_EFFECT_AURORA + 1 == Effects::Count,
+	"HxTTuiEffect out of sync with Effect");
 static_assert(HXTTUI_TODO_DONE == static_cast<int>(TodoList::State::Done), "HxTTuiTodoState out of sync with TodoList::State");
 static_assert(HXTTUI_TOOL_FAILED == static_cast<int>(ToolCard::Status::Failed), "HxTTuiToolStatus out of sync with ToolCard::Status");
 static_assert(HXTTUI_MOUSE_PRESS == static_cast<int>(MouseAction::Press) && HXTTUI_MOUSE_WHEEL == static_cast<int>(MouseAction::Wheel),
@@ -369,8 +372,24 @@ void HxTTui_set_shrink(HxTTuiApp* app, long panel, int enabled) {
 }
 
 void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled) {
+	HxTTui_set_effect(app, panel, enabled ? HXTTUI_EFFECT_STARS : HXTTUI_EFFECT_NONE);
+}
+
+void HxTTui_set_effect(HxTTuiApp* app, long panel, int effect) {
 	if (Panel* p = findAs<Panel>(app, panel)) {
-		p->stars = enabled != 0;
+		p->effect = effect > 0 && effect < Effects::Count ? static_cast<Effect>(effect) : Effect::None;
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_set_theme_color(HxTTuiApp* app, int role, int color) {
+	if (app && Theme::set(role, color))
+		app->ui.markDirty();
+}
+
+void HxTTui_reset_theme(HxTTuiApp* app) {
+	if (app) {
+		Theme::reset();
 		app->ui.markDirty();
 	}
 }

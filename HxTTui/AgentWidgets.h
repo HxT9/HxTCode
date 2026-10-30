@@ -3,9 +3,6 @@
 
 #include <cstdint>
 
-namespace Theme {
-    constexpr Color Warning = 0xD7AF5F;
-}
 
 // A plan as a checklist: "[ ] to do", a half-filled circle for the step in progress (bold), and a
 // ticked box for done ones (dimmed, struck through). Long items wrap under their text. Not focusable.

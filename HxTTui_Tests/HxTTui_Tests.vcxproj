@@ -79,6 +79,7 @@
     <ClCompile Include="..\HxTTui\ScreenBuffer.cpp" />
     <ClCompile Include="..\HxTTui\Unicode.cpp" />
     <ClCompile Include="..\HxTTui\Widgets.cpp" />
+    <ClCompile Include="..\HxTTui\Effects.cpp" />
     <ClCompile Include="..\HxTTui\Ui.cpp" />
     <ClCompile Include="..\HxTTui\Clipboard.cpp" />
     <ClCompile Include="..\HxTTui\Components.cpp" />
@@ -95,6 +96,7 @@
     <ClCompile Include="UnicodeTests.cpp" />
     <ClCompile Include="Utf8Tests.cpp" />
     <ClCompile Include="WidgetTests.cpp" />
+    <ClCompile Include="StyleTests.cpp" />
     <ClCompile Include="NewWidgetTests.cpp" />
     <ClCompile Include="UiTests.cpp" />
     <ClCompile Include="ClusterTests.cpp" />

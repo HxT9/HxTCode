@@ -485,6 +485,9 @@ std::string Ui::render()
     drawTree(*rootPanel, { 0, 0, width, height });
     drawSelection();
     drawToasts();
+    // A theme with its own text and background colors paints every cell, whatever the terminal's are.
+    if (Theme::Text != DefaultColor || Theme::Background != DefaultColor)
+        back.fillDefaults(Theme::Text, Theme::Background);
 
     std::string out = renderDiff(front, back);
 

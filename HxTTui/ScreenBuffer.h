@@ -67,6 +67,8 @@ class ScreenBuffer {
 public:
     void resize(int width, int height);
     void clear();
+    // Cells whose colors are still DefaultColor get these (a theme that paints its own background).
+    void fillDefaults(Color fg, Color bg);
 
     int width() const { return w; }
     int height() const { return h; }
@@ -108,6 +110,8 @@ public:
     // A wide char cut by the clip edge is drawn as a space.
     void put(int x, int y, char32_t ch, const Style& style);
     void put(int x, int y, std::u32string_view cluster, const Style& style);
+    // True when (x, y) is inside the clip and holds a space.
+    bool blank(int x, int y) const;
     // Returns the number of columns the text takes (clipped ones included).
     int text(int x, int y, std::u32string_view s, const Style& style);
     void fill(const Rect& r, char32_t ch, const Style& style);

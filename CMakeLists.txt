@@ -9,6 +9,7 @@ add_library(HxTTui SHARED
     HxTTui/Clipboard.cpp
     HxTTui/AgentWidgets.cpp
     HxTTui/Components.cpp
+    HxTTui/Effects.cpp
     HxTTui/Highlight.cpp
     HxTTui/HxTTui.cpp
     HxTTui/InputParser.cpp

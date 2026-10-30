@@ -1,6 +1,8 @@
 #pragma once
+#include "Effects.h"
 #include "Markdown.h"
 #include "ScreenBuffer.h"
+#include "Theme.h"
 #include "Terminal.h"
 
 #include <algorithm>
@@ -46,14 +48,6 @@ using UiEvents = std::vector<UiEvent>;
 
 enum class Direction { Column, Row };
 
-namespace Theme {
-    constexpr Color BorderFocused = 0x5FAFFF;
-    constexpr Color Border = 0x585858;
-    constexpr Color Selection = 0x264F78;
-    constexpr Color Spinner = 0x5FAFFF;
-    constexpr Color Mark = 0x5FAFFF;
-    constexpr Color Placeholder = 0x808080;
-}
 
 class Panel {
 public:
@@ -76,9 +70,8 @@ public:
     int flex = 1;
     // With FitContent: gives up rows when the column is too short, so the panels after it still fit.
     bool shrinks = false;
-    // A night sky behind the panel: single-dot stars that fade in and out (it animates while on).
-    bool stars = false;
-    static constexpr int StarFrameMs = 100;
+    // Moves on the background, under the content (it animates while on). See Effects.h.
+    Effect effect = Effect::None;
     bool border = false;
     bool visible = true;
     // Lets the app opt a widget out of focus (e.g. a status bar).
@@ -125,13 +118,11 @@ public:
 
     // Animated widgets: while animating() is true the UI calls animate() on a timer.
     // animate returns true when the widget needs a redraw.
-    virtual bool animating() const { return stars; }
+    virtual bool animating() const { return effect != Effect::None; }
     virtual bool animate(int64_t nowMs);
 
 protected:
     void setRect(const Rect& r) { area = r; }
-    // The sky at the last frame, on `r` (cells drawn later cover it).
-    void drawStars(Painter& painter, const Rect& r) const;
     // Size along the main axis of each child when there are `total` cells (0 for hidden ones).
     // `cross` is the other axis, which FitContent children are measured at.
     std::vector<int> childSizes(int total, int cross) const;
@@ -146,8 +137,8 @@ private:
     Panel* parentPanel = nullptr;
     std::vector<std::unique_ptr<Panel>> childPanels;
     Rect area;
-    // The star frame last animated to (time / StarFrameMs).
-    int64_t starFrame = 0;
+    // The effect's frame last animated to (time / Effects::frameMs).
+    int64_t effectFrame = 0;
 };
 
 // A wrapped row: [start, end) indices into the source text.

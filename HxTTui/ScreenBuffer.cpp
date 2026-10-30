@@ -67,6 +67,16 @@ void ScreenBuffer::clear()
     clusters.clear();
 }
 
+void ScreenBuffer::fillDefaults(Color fg, Color bg)
+{
+    for (Cell& cell : cells) {
+        if (cell.style.fg == DefaultColor)
+            cell.style.fg = fg;
+        if (cell.style.bg == DefaultColor)
+            cell.style.bg = bg;
+    }
+}
+
 void ScreenBuffer::splitWide(int x, int y)
 {
     Cell& cell = cellAt(x, y);
@@ -161,6 +171,11 @@ void Painter::put(int x, int y, std::u32string_view cluster, const Style& style)
     if (Unicode::clusterWidth(cluster) == 2 && !area.contains(x + 1, y))
         cluster = U" ";
     buffer.set(x, y, cluster, style);
+}
+
+bool Painter::blank(int x, int y) const
+{
+    return area.contains(x, y) && buffer.at(x, y).ch == U' ';
 }
 
 int Painter::text(int x, int y, std::u32string_view s, const Style& style)

@@ -1,19 +1,12 @@
 #pragma once
 #include "ScreenBuffer.h"
+#include "Theme.h"
 
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace Theme {
-    constexpr Color Heading = 0x5FAFFF;
-    constexpr Color Code = 0xD7AF87;
-    constexpr Color Quote = 0x8A8A8A;
-    constexpr Color Rule = 0x6C6C6C;
-    constexpr Color Link = 0x6CB6FF;
-    constexpr Color Done = 0x87D787;
-}
 
 // Renders a markdown subset into display text plus a style per char, with markers removed:
 // # headings, ``` fenced blocks (colored when the language is known, see Highlight.h), `code`,

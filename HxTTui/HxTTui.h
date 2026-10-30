@@ -52,6 +52,51 @@ extern "C" {
 	// 0xRRGGBB, or HXTTUI_COLOR_DEFAULT for the terminal's own color.
 #define HXTTUI_COLOR_DEFAULT (-1)
 
+	// The colors widgets draw with (HxTTui_set_theme_color). TEXT and BACKGROUND go to every cell
+	// still at HXTTUI_COLOR_DEFAULT when a frame is drawn: set them to paint the whole screen.
+	typedef enum {
+		HXTTUI_THEME_TEXT,
+		HXTTUI_THEME_BACKGROUND,
+		HXTTUI_THEME_BORDER_FOCUSED,
+		HXTTUI_THEME_BORDER,
+		HXTTUI_THEME_SELECTION,
+		HXTTUI_THEME_SPINNER,
+		HXTTUI_THEME_MARK,
+		HXTTUI_THEME_PLACEHOLDER,
+		HXTTUI_THEME_TRACK,
+		HXTTUI_THEME_THUMB,
+		HXTTUI_THEME_INACTIVE,
+		HXTTUI_THEME_DIFF_GUTTER,
+		HXTTUI_THEME_WARNING,
+		HXTTUI_THEME_CODE_TEXT,
+		HXTTUI_THEME_KEYWORD,
+		HXTTUI_THEME_STRING,
+		HXTTUI_THEME_COMMENT,
+		HXTTUI_THEME_NUMBER,
+		HXTTUI_THEME_FUNCTION,
+		HXTTUI_THEME_VARIABLE,
+		HXTTUI_THEME_DIFF_ADDED,
+		HXTTUI_THEME_DIFF_REMOVED,
+		HXTTUI_THEME_DIFF_HUNK,
+		HXTTUI_THEME_HEADING,
+		HXTTUI_THEME_CODE,
+		HXTTUI_THEME_QUOTE,
+		HXTTUI_THEME_RULE,
+		HXTTUI_THEME_LINK,
+		HXTTUI_THEME_DONE,
+		HXTTUI_THEME_COUNT
+	} HxTTuiThemeColor;
+
+	// Moves on a panel's background, under its content (HxTTui_set_effect).
+	typedef enum {
+		HXTTUI_EFFECT_NONE,
+		HXTTUI_EFFECT_STARS,
+		HXTTUI_EFFECT_SNOW,
+		HXTTUI_EFFECT_RAIN,
+		HXTTUI_EFFECT_FIREFLIES,
+		HXTTUI_EFFECT_AURORA
+	} HxTTuiEffect;
+
 	typedef enum {
 		HXTTUI_ATTR_NONE = 0,
 		HXTTUI_ATTR_BOLD = 1 << 0,
@@ -190,7 +235,16 @@ extern "C" {
 	// scroll view) instead of pushing the panels after it off screen.
 	HXTTUI_API void HxTTui_set_shrink(HxTTuiApp* app, long panel, int enabled);
 	// A night sky behind the panel: dim stars that fade in and out, drawn under its content.
+	// Same as HxTTui_set_effect with HXTTUI_EFFECT_STARS (or NONE).
 	HXTTUI_API void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled);
+	// An HxTTuiEffect on the panel's background: it animates on the blank cells, under the content.
+	// Unknown values turn it off.
+	HXTTUI_API void HxTTui_set_effect(HxTTuiApp* app, long panel, int effect);
+	// Changes one HxTTuiThemeColor (0xRRGGBB or HXTTUI_COLOR_DEFAULT) for every widget. Text already
+	// rendered as markdown keeps the colors it had. The theme is one for the whole process.
+	HXTTUI_API void HxTTui_set_theme_color(HxTTuiApp* app, int role, int color);
+	// Back to the built-in colors.
+	HXTTUI_API void HxTTui_reset_theme(HxTTuiApp* app);
 	HXTTUI_API void HxTTui_set_border(HxTTuiApp* app, long panel, int enabled);
 	HXTTUI_API void HxTTui_set_title(HxTTuiApp* app, long panel, const char* title);
 	HXTTUI_API void HxTTui_set_visible(HxTTuiApp* app, long panel, int visible);

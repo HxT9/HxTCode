@@ -1,21 +1,10 @@
 #pragma once
 #include "ScreenBuffer.h"
+#include "Theme.h"
 
 #include <string_view>
 #include <vector>
 
-namespace Theme {
-    constexpr Color CodeText = 0xD4D4D4;
-    constexpr Color Keyword = 0xC586C0;
-    constexpr Color String = 0xCE9178;
-    constexpr Color Comment = 0x6A9955;
-    constexpr Color Number = 0xB5CEA8;
-    constexpr Color Function = 0xDCDCAA;
-    constexpr Color Variable = 0x9CDCFE;
-    constexpr Color DiffAdded = 0x87D787;
-    constexpr Color DiffRemoved = 0xFF8787;
-    constexpr Color DiffHunk = 0x5FD7D7;
-}
 
 // What a line leaves open for the next one: a block comment or a multi-line string.
 struct HighlightState {

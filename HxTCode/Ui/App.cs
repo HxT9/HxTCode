@@ -34,6 +34,7 @@ internal sealed class App
             askedContext = false;
             ApplySettings();
         };
+        settingsView.StyleShown += ApplyStyle;
         chat.UsageChanged += () => {
             AskContext();
             ShowStatus();
@@ -47,12 +48,9 @@ internal sealed class App
         // The model in blue on the left, the context on the right; under it the folder and the tokens.
         status = tui.Status(root);
         tui.SetSize(status, 1);
-        tui.SetColors(status, Gray, Colors.Default);
-        tui.StatusLeftColor(status, Colors.Blue);
 
         folder = tui.Status(root);
         tui.SetSize(folder, 1);
-        tui.SetColors(folder, Gray, Colors.Default);
         ShowFolder();
         chat.ShellFolderChanged += ShowFolder;
         ApplySettings();
@@ -85,15 +83,26 @@ internal sealed class App
             ? " " + FolderLabel.For(chat.ShellFolder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
             : "");
 
-    private const int Gray = 0x808080;
-
     private void ApplySettings()
     {
-        chat.SetStyle(settings.Style);
+        ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
         tui.SetVisible(folder, settings.Ui.ShowFolder || settings.Ui.ShowTokens);
         ShowFolder();
         ShowStatus();
+    }
+
+    // Every color on screen, and what moves behind the prompt. Picking a row in /settings > Style
+    // shows it right away; leaving without saving comes back to the saved one.
+    private void ApplyStyle(UiStyle style)
+    {
+        Palette palette = UiStyles.PaletteOf(style);
+        tui.SetTheme(palette);
+        tui.SetColors(status, palette.Dim, Colors.Default);
+        tui.StatusLeftColor(status, palette.Agent);
+        tui.SetColors(folder, palette.Dim, Colors.Default);
+        settingsView.SetStyle(palette);
+        chat.SetStyle(palette, settings.Connection);
     }
 
     private void ShowStatus()

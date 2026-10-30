@@ -366,7 +366,7 @@ public:
     TEST_METHOD(DimDotsOnTheBackground)
     {
         Panel panel(1);
-        panel.stars = true;
+        panel.effect = Effect::Stars;
         panel.style.bg = 0x303030;
         panel.layout({ 0, 0, 80, 3 });
         Assert::IsTrue(panel.animating());
@@ -391,11 +391,11 @@ public:
     TEST_METHOD(TheyTwinkle)
     {
         Panel panel(1);
-        panel.stars = true;
+        panel.effect = Effect::Stars;
         panel.layout({ 0, 0, 80, 3 });
         panel.animate(Night);
         Assert::IsFalse(panel.animate(Night + 1));
-        Assert::IsTrue(panel.animate(Night + Panel::StarFrameMs));
+        Assert::IsTrue(panel.animate(Night + Effects::frameMs(Effect::Stars)));
         ScreenBuffer before = drawn(panel, 80, 3);
         panel.animate(Night + 1500);
         ScreenBuffer after = drawn(panel, 80, 3);
@@ -412,7 +412,7 @@ public:
         // A cell's star depends on where it is on screen, not on which panel draws it.
         Panel wide(1), right(2);
         for (Panel* p : { &wide, &right }) {
-            p->stars = true;
+            p->effect = Effect::Stars;
             p->animate(Night);
         }
         wide.layout({ 0, 0, 80, 3 });
@@ -428,7 +428,7 @@ public:
     TEST_METHOD(TextCoversThem)
     {
         TextArea area(1);
-        area.stars = true;
+        area.effect = Effect::Stars;
         area.setText("hello");
         area.layout({ 0, 0, 80, 1 });
         area.animate(Night);

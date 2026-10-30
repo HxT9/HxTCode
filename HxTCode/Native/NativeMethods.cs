@@ -20,7 +20,6 @@ internal static class Keys
 internal static class Colors
 {
     public const int Default = -1;
-    public const int Blue = 0x5FAFFF;
 }
 
 // Mirrors HxTTuiEvent. `long` in C is 32 bits on Windows and 64 on Linux, hence CLong.
@@ -109,8 +108,11 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_modal")]
     public static partial void SetModal(nint app, CLong panel);
 
-    [LibraryImport(Lib, EntryPoint = "HxTTui_set_stars")]
-    public static partial void SetStars(nint app, CLong panel, int enabled);
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_effect")]
+    public static partial void SetEffect(nint app, CLong panel, int effect);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_theme_color")]
+    public static partial void SetThemeColor(nint app, int role, int color);
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_shrink")]
     public static partial void SetShrink(nint app, CLong panel, int enabled);

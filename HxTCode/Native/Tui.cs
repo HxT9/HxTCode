@@ -123,7 +123,15 @@ internal sealed unsafe class Tui : IDisposable
     public void SetColors(long panel, int fg, int bg) => NativeMethods.SetColors(app, H(panel), fg, bg);
     // 0 clears it.
     public void SetModal(long panel) => NativeMethods.SetModal(app, H(panel));
-    public void SetStars(long panel, bool stars) => NativeMethods.SetStars(app, H(panel), stars ? 1 : 0);
+    public void SetEffect(long panel, BackgroundEffect effect) => NativeMethods.SetEffect(app, H(panel), (int)effect);
+
+    // The colors every widget draws with, the screen's text and background included.
+    public void SetTheme(Palette palette)
+    {
+        int[] colors = palette.ThemeColors();
+        for (int role = 0; role < colors.Length; ++role)
+            NativeMethods.SetThemeColor(app, role, colors[role]);
+    }
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);
     public void Focus(long panel) => NativeMethods.SetFocus(app, H(panel));

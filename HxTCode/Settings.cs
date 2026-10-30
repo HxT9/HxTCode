@@ -4,17 +4,9 @@ using HxTCode.Connections;
 
 namespace HxTCode;
 
-// How the app looks. StarryNight puts twinkling stars behind the prompt.
+// How the app looks: its colors, and for some something moving behind the prompt (see UiStyles).
 [JsonConverter(typeof(JsonStringEnumConverter<UiStyle>))]
-public enum UiStyle { Classic, StarryNight }
-
-public static class UiStyles
-{
-    // In the order of the enum, as /settings lists them.
-    public static readonly string[] Names = ["Classic", "Starry night"];
-
-    public static string Name(UiStyle style) => Names[(int)style];
-}
+public enum UiStyle { Classic, StarryNight, Ocean, Forest, Mono, Daylight, Paper, Snowfall, DigitalRain, Fireflies, Aurora }
 
 // What the screen shows besides the chat.
 public sealed class UiOptions

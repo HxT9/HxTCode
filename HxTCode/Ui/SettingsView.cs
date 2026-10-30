@@ -38,6 +38,11 @@ internal sealed class SettingsView
     public bool SectionOpen => EndpointOpen || openSection != 0;
 
     public event Action? Saved;
+    // A style to show: the one picked in the Style section, or the saved one again when it closes.
+    public event Action<UiStyle>? StyleShown;
+    // A picked style is on screen but not saved.
+    private bool previewing;
+    private Palette palette = UiStyles.Classic;
 
     public SettingsView(Tui tui, long parent, Settings settings, string path)
     {
@@ -85,15 +90,24 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Save");
         tui.ListAdd(buttons, "Cancel");
 
-        (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Names, multi: false);
+        (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Labels, multi: false);
         (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
         tui.SetFocusable(hint, false);
-        tui.AppendStyled(hint, " Enter: open | Tab: next field | Esc: back", 0x808080);
+        SetStyle(palette);
 
         Show(false);
+    }
+
+    private const string Hint = " Enter: open | Tab: next field | Esc: back";
+
+    public void SetStyle(Palette style)
+    {
+        palette = style;
+        tui.SetText(hint, "");
+        tui.AppendStyled(hint, Hint, palette.Dim);
     }
 
     // A framed section: one choice, then Save and Cancel.
@@ -128,6 +142,10 @@ internal sealed class SettingsView
         tui.SetVisible(endpoint, false);
         if (visible)
             tui.Focus(list);
+        if (previewing) {
+            previewing = false;
+            StyleShown?.Invoke(settings.Style);
+        }
     }
 
     // True when the event was one of this view's.
@@ -138,7 +156,7 @@ internal sealed class SettingsView
                 OpenEndpoint();
             else if (e.Index == 1) {
                 Open(style, styles);
-                tui.ChoiceCheck(styles, (int)settings.Style);
+                tui.ChoiceCheck(styles, UiStyles.Row(settings.Style));
             }
             else if (e.Index == 2) {
                 Open(ui, uiOptions);
@@ -161,6 +179,13 @@ internal sealed class SettingsView
                 SaveUi();
             else
                 Show(true);
+            return true;
+        }
+        if (e.Type == EventType.Select && e.Handle == styles) {
+            if (e.Index >= 0 && e.Index < UiStyles.Listed.Length) {
+                previewing = true;
+                StyleShown?.Invoke(UiStyles.Listed[e.Index].Style);
+            }
             return true;
         }
         if (e.Type == EventType.Submit && e.Handle == url) {
@@ -204,9 +229,9 @@ internal sealed class SettingsView
 
     private void SaveStyle()
     {
-        for (int i = 0; i < UiStyles.Names.Length; ++i)
+        for (int i = 0; i < UiStyles.Listed.Length; ++i)
             if (tui.ChoiceChecked(styles, i))
-                settings.Style = (UiStyle)i;
+                settings.Style = UiStyles.Listed[i].Style;
         Write();
     }
 
@@ -235,7 +260,7 @@ internal sealed class SettingsView
                 models = found;
                 FillModels(keep);
                 if (error != null)
-                    tui.Toast($"Models: {error}", 5000, 0xFF5F5F);
+                    tui.Toast($"Models: {error}", 5000, palette.Error);
             });
         });
     }
@@ -276,10 +301,10 @@ internal sealed class SettingsView
     {
         try {
             settings.Save(path);
-            tui.Toast("Settings saved", 2000, 0x87D787);
+            tui.Toast("Settings saved", 2000, palette.User);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            tui.Toast($"Couldn't save: {e.Message}", 5000, 0xFF5F5F);
+            tui.Toast($"Couldn't save: {e.Message}", 5000, palette.Error);
         }
         Saved?.Invoke();
         Show(true);
