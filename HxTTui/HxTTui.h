@@ -266,6 +266,8 @@ extern "C" {
 	HXTTUI_API void HxTTui_set_colors(HxTTuiApp* app, long panel, int fg, int bg);
 	// Widgets are focusable by default (spinners and plain panels never are).
 	HXTTUI_API void HxTTui_set_focusable(HxTTuiApp* app, long panel, int focusable);
+	// While `panel` has the focus, Shift+Tab reaches the app as a key instead of moving the focus back.
+	HXTTUI_API void HxTTui_set_shift_tab_to_app(HxTTuiApp* app, long panel, int enabled);
 	HXTTUI_API void HxTTui_set_focus(HxTTuiApp* app, long panel);
 	HXTTUI_API long HxTTui_get_focus(HxTTuiApp* app);
 	// While `panel` is shown, the focus stays in it (a question waiting for its answer); 0 clears it.

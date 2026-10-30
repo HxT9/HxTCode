@@ -188,6 +188,17 @@ public sealed class MonitorToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task AllowAllStartsTheCommandWithoutAsking()
+    {
+        tools.Policy.Mode = PermissionMode.AllowAll;
+
+        ToolResult result = await Run("monitor", new() { ["command"] = "echo first" });
+
+        Assert.True(result.Ok, result.Text);
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
     public async Task ACommandIsAskedAboutStartedAndWatchedFromItsFirstLine()
     {
         ToolResult result = await Run("monitor", new() { ["command"] = "echo first", ["filter"] = "first" });

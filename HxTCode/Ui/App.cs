@@ -11,6 +11,10 @@ internal sealed class App
     private readonly ChatView chat;
     private readonly SettingsView settingsView;
     private readonly long status;
+    // The permission mode, left of the model, when it isn't Normal.
+    private readonly long modeLabel;
+    // The default mode in the settings, to see when a save changed it.
+    private PermissionMode savedMode;
     private readonly long folder;
     // The model's context size, once the server said (asked after the first answer, when it's loaded).
     private int? contextSize;
@@ -24,7 +28,8 @@ internal sealed class App
 
     private readonly Jobs jobs;
 
-    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast)
+    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast,
+        PermissionMode? mode = null)
     {
         this.tui = tui;
         this.settings = settings;
@@ -36,11 +41,18 @@ internal sealed class App
         chat.Monitors.Changed += () => tui.Post(ShowStatus);
         // Monitor events start turns on their own, with the connection of the moment.
         chat.Connection = () => settings.Connection;
+        chat.Permissions.Mode = mode ?? settings.Permissions.Mode;
+        savedMode = settings.Permissions.Mode;
+        chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), chat.Recent);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
             chat.ContextSize = null;
             askedContext = false;
+            if (settings.Permissions.Mode != savedMode) {
+                savedMode = settings.Permissions.Mode;
+                chat.Permissions.Mode = savedMode;
+            }
             ApplySettings();
         };
         settingsView.StyleShown += ApplyStyle;
@@ -59,9 +71,15 @@ internal sealed class App
         // What runs in the background, right above the model.
         chat.AddJobBar(root);
 
-        // The model in blue on the left, the context on the right; under it the folder and the tokens.
-        status = tui.Status(root);
-        tui.SetSize(status, 1);
+        // The mode (when not Normal) and the model in blue on the left, the context on the right;
+        // under it the folder and the tokens.
+        long statusRow = tui.Panel(root, row: true);
+        tui.SetSize(statusRow, 1);
+        tui.SetFocusable(statusRow, false);
+        modeLabel = tui.TextView(statusRow);
+        tui.SetFocusable(modeLabel, false);
+        status = tui.Status(statusRow);
+        tui.SetSize(status, 0, 1);
 
         folder = tui.Status(root);
         tui.SetSize(folder, 1);
@@ -129,6 +147,40 @@ internal sealed class App
         // What runs in the background shows in the bar above the model.
         tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
         tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
+        ShowMode();
+    }
+
+    private void ShowMode()
+    {
+        PermissionMode mode = chat.Permissions.Mode;
+        string label = ModeLabel(mode);
+        tui.SetText(modeLabel, "");
+        tui.AppendStyled(modeLabel, label, ModeColor(mode), attrs: 1);
+        tui.SetSize(modeLabel, label.Length);
+        tui.SetVisible(modeLabel, label.Length > 0);
+    }
+
+    // " » allow read/write" before the model; nothing in Normal.
+    private static string ModeLabel(PermissionMode mode) =>
+        mode == PermissionMode.Normal ? "" : " » " + PermissionModes.Name(mode).ToLowerInvariant();
+
+    // The more it lets through, the hotter the color.
+    private static int ModeColor(PermissionMode mode) => mode switch {
+        PermissionMode.AllowReads => 0x5FD7D7,
+        PermissionMode.AllowReadWrite => 0xFFD75F,
+        PermissionMode.AllowAll => 0xFF5F5F,
+        PermissionMode.Auto => 0xD787FF,
+        _ => Colors.Default,
+    };
+
+    // Shift+Tab in the prompt: the next mode, for this run only (the default is in /settings).
+    private void CycleMode()
+    {
+        PermissionMode next = PermissionModes.Next(chat.Permissions.Mode);
+        chat.Permissions.Mode = next;
+        ShowMode();
+        string more = next == PermissionMode.Auto ? ": a model judges each request, the rest is asked" : "";
+        tui.Toast($"Mode: {PermissionModes.Name(next)}{more} (Shift+Tab: next)", 2500, ModeColor(next));
     }
 
     private void AskContext()
@@ -229,6 +281,8 @@ internal sealed class App
             Submit(e.Text ?? "");
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up && (e.Modifiers & Keys.Shift) != 0)
             chat.OpenHistory();
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Tab && (e.Modifiers & Keys.Shift) != 0)
+            CycleMode();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up)
             chat.HistoryOlder();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down) {

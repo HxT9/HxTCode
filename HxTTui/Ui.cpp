@@ -344,7 +344,8 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
             }
 
         bool plainTab = event.key == '\t' && !(event.modifiers & (Modifier::Ctrl | Modifier::Alt));
-        if (plainTab) {
+        bool appShiftTab = plainTab && (event.modifiers & Modifier::Shift) && focused && focused->shiftTabToApp;
+        if (plainTab && !appShiftTab) {
             focusNext(event.modifiers & Modifier::Shift);
             return;
         }

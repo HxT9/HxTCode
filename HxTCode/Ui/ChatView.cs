@@ -51,6 +51,12 @@ internal sealed class ChatView
 
     public bool Streaming => streaming != null;
 
+    // The mode that lets tools go on without asking (Shift+Tab), and Auto mode's judge.
+    public PermissionPolicy Permissions => tools.Policy;
+
+    // The conversation on screen, with the running turn (what the judge reads).
+    public IReadOnlyList<ChatMessage> Recent() => session.Recent();
+
     public string ShellFolder => shellFolder;
 
     // Tokens of the session on screen, as its requests go.
@@ -156,6 +162,8 @@ internal sealed class ChatView
         tui.AppendStyled(mark, " >", palette.Agent, attrs: 1);
         Prompt = Shade(tui.TextArea(PromptRow));
         tui.SetSize(Prompt, 0, 1);
+        // Shift+Tab changes the permission mode.
+        tui.SetShiftTabToApp(Prompt, true);
         tui.CompleterAttach(commands, Prompt);
         tui.CompleterAttach(MentionPicker, Prompt);
 
@@ -1264,7 +1272,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", palette.Dim, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
+        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before, **Shift+Tab** changes what the tools may do without asking.");
     }
 
     private long Add(long message, string text)

@@ -1,12 +1,13 @@
 using HxTCode.Connections;
 using HxTCode.Native;
+using HxTCode.Tools;
 
 namespace HxTCode.Ui;
 
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact"];
+    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact", "Permissions"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -33,6 +34,12 @@ internal sealed class SettingsView
     private readonly long compact;
     private readonly long compactChoice;
     private readonly long compactButtons;
+    // The mode at startup, and Auto mode's judge.
+    private readonly long permissions;
+    private readonly long modes;
+    private readonly long judgeUrl;
+    private readonly long judgeModel;
+    private readonly long permissionButtons;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -108,6 +115,17 @@ internal sealed class SettingsView
             });
         notifyAfter = notifySeconds;
         (compact, compactChoice, compactButtons) = ChoiceSection("Auto-compact", Compaction.ChoiceNames(), multi: false);
+        long judgeUrlBox = 0, judgeModelBox = 0;
+        (permissions, modes, permissionButtons) = ChoiceSection("Permissions: mode at startup (Shift+Tab changes it while chatting)",
+            PermissionModes.Names, multi: false, panel => {
+                long note = tui.TextView(panel);
+                tui.SetSize(note, NativeMethods.SizeFit);
+                tui.SetFocusable(note, false);
+                tui.AppendStyled(note, " Auto is experimental: a model judges each request; when it says no, isn't sure or fails, you are asked.", 0xD787FF);
+                judgeUrlBox = Field(panel, "Auto judge URL (empty: the chat's endpoint)");
+                judgeModelBox = Field(panel, "Auto judge model (empty: the chat's model)");
+            });
+        (judgeUrl, judgeModel) = (judgeUrlBox, judgeModelBox);
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -126,7 +144,7 @@ internal sealed class SettingsView
         tui.AppendStyled(hint, Hint, palette.Dim);
     }
 
-    // A framed section: one choice, what `more` adds, then Save and Cancel.
+    // A framed section: one choice, whatever `more` adds, then Save and Cancel.
     private (long Panel, long Choice, long Buttons) ChoiceSection(string title, string[] names, bool multi, Action<long>? more = null)
     {
         long panel = tui.Panel(root);
@@ -146,6 +164,16 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Cancel");
         tui.SetVisible(panel, false);
         return (panel, choice, buttons);
+    }
+
+    // A framed one-line text box.
+    private long Field(long parent, string title)
+    {
+        long box = tui.TextBox(parent);
+        tui.SetBorder(box, true);
+        tui.SetTitle(box, title);
+        tui.SetSize(box, 3);
+        return box;
     }
 
     public void Show(bool visible)
@@ -189,6 +217,12 @@ internal sealed class SettingsView
                 Open(compact, compactChoice);
                 tui.ChoiceCheck(compactChoice, Compaction.Choice(settings.Compact));
             }
+            else if (e.Index == 5) {
+                Open(permissions, modes);
+                tui.ChoiceCheck(modes, (int)settings.Permissions.Mode);
+                tui.SetText(judgeUrl, settings.Permissions.JudgeUrl);
+                tui.SetText(judgeModel, settings.Permissions.JudgeModel);
+            }
             return true;
         }
         if (e.Type == EventType.Submit && e.Handle == notifyAfter) {
@@ -201,6 +235,18 @@ internal sealed class SettingsView
                 SaveCompact();
             else
                 Show(true);
+            return true;
+        }
+        if (e.Type == EventType.Activate && e.Handle == permissionButtons) {
+            if (e.Index == 0)
+                SavePermissions();
+            else
+                Show(true);
+            return true;
+        }
+        // Enter in a judge field empties it: put the text back.
+        if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel)) {
+            tui.SetText(e.Handle, e.Text ?? "");
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
@@ -289,6 +335,16 @@ internal sealed class SettingsView
         for (int i = 0; i < UiStyles.Listed.Length; ++i)
             if (tui.ChoiceChecked(styles, i))
                 settings.Style = UiStyles.Listed[i].Style;
+        Write();
+    }
+
+    private void SavePermissions()
+    {
+        for (int i = 0; i < PermissionModes.Names.Length; ++i)
+            if (tui.ChoiceChecked(modes, i))
+                settings.Permissions.Mode = (PermissionMode)i;
+        settings.Permissions.JudgeUrl = tui.GetText(judgeUrl).Trim();
+        settings.Permissions.JudgeModel = tui.GetText(judgeModel).Trim();
         Write();
     }
 

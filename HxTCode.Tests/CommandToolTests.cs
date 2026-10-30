@@ -186,6 +186,60 @@ public sealed class CommandToolTests : IDisposable
         Assert.Equal("exit 0 · 1 line", result.Summary);
     }
 
+    // The permission modes: only Allow all lets a command run without asking; Auto asks the judge.
+    [Fact]
+    public async Task AllowAllRunsItWithoutAsking()
+    {
+        tools.Policy.Mode = PermissionMode.AllowAll;
+
+        ToolResult result = await Run("echo hello");
+
+        Assert.Empty(asked);
+        Assert.True(result.Ok);
+        Assert.Equal("auto-allowed · exit 0 · 1 line", result.Summary);
+    }
+
+    [Theory]
+    [InlineData(PermissionMode.AllowReads)]
+    [InlineData(PermissionMode.AllowReadWrite)]
+    public async Task TheOtherAllowModesStillAsk(PermissionMode mode)
+    {
+        tools.Policy.Mode = mode;
+
+        await Run("echo hello");
+
+        Assert.Single(asked);
+    }
+
+    [Fact]
+    public async Task AutoAsksTheJudgeAboutTheCommand()
+    {
+        var judge = new FakeJudge(new JudgeVerdict(true, "just an echo"));
+        tools.Policy.Mode = PermissionMode.Auto;
+        tools.Policy.Judge = judge;
+
+        ToolResult result = await Run("echo hello");
+
+        Assert.Empty(asked);
+        PermissionRequest request = Assert.Single(judge.Asked);
+        Assert.Equal(PermissionKind.Command, request.Kind);
+        Assert.Equal("run_command", request.Tool);
+        Assert.Contains("echo hello", request.Details);
+        Assert.Contains(temp.Root, request.Details);
+        Assert.StartsWith("auto-allowed by the judge: just an echo · ", result.Summary);
+    }
+
+    [Fact]
+    public async Task AJudgeThatSaysNoLeavesItToTheUser()
+    {
+        tools.Policy.Mode = PermissionMode.Auto;
+        tools.Policy.Judge = new FakeJudge(new JudgeVerdict(false, "risky"));
+
+        await Run("echo hello");
+
+        Assert.Single(asked);
+    }
+
     [Fact]
     public async Task NoMeansItDoesNotRun()
     {

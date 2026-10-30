@@ -134,6 +134,8 @@ internal sealed unsafe class Tui : IDisposable
     }
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);
+    // While it has the focus, Shift+Tab comes as a key event instead of moving the focus back.
+    public void SetShiftTabToApp(long panel, bool enabled) => NativeMethods.SetShiftTabToApp(app, H(panel), enabled ? 1 : 0);
     public void Focus(long panel) => NativeMethods.SetFocus(app, H(panel));
     public void SetText(long panel, string text) => NativeMethods.SetText(app, H(panel), text);
     public void AppendText(long panel, string text) => NativeMethods.AppendText(app, H(panel), text);

@@ -29,6 +29,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     public IReadOnlyList<ToolSpec> Specs => byName.Values.Select(t => t.Spec).ToList();
 
+    // The mode (Shift+Tab) that may allow requests without asking the user.
+    public PermissionPolicy Policy { get; } = new();
+
     // Asks the user whether a tool may look into a folder outside the workspace. Without it, it may not.
     public Func<string, CancellationToken, Task<Approval>>? Ask { get; set; }
 
@@ -85,17 +88,22 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return await CommandAsync(command, call.Id, arguments, cancel);
         if (tool is MonitorTool monitor)
             return await MonitorAsync(monitor, arguments, cancel);
-        // Folders allowed for this call only.
+        // Folders allowed for this call only, and what the mode allowed on its own (for the card).
         var once = new List<string>();
+        string? note = null;
         try {
             for (int asks = 0; ; ++asks) {
                 try {
-                    return await Task.Run(() => tool.Run(arguments, cancel), cancel);
+                    return Noted(await Task.Run(() => tool.Run(arguments, cancel), cancel), note);
                 }
-                catch (OutsideException e) when (Ask != null && workspace != null && asks < MaxAsks) {
-                    Approval answer = await Ask(e.Folder, cancel);
+                catch (OutsideException e) when (workspace != null && asks < MaxAsks) {
+                    var request = new PermissionRequest(PermissionKind.Read, tool.Spec.Name, $"{tool.Title(arguments)}\nFolder: {e.Folder}");
+                    var (answer, allowedBy) = await PermitAsync(request, Ask is { } ask ? c => ask(e.Folder, c) : null, cancel);
+                    if (answer == null)
+                        return Failed(e.Message);
                     if (answer == Approval.Deny)
                         return Failed($"The user did not allow reading {e.Folder}.");
+                    note ??= allowedBy;
                     workspace.Allow(e.Folder);
                     if (answer == Approval.Once)
                         once.Add(e.Folder);
@@ -116,10 +124,13 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     {
         try {
             Change change = await Task.Run(() => tool.Plan(arguments, cancel), cancel);
+            string? note = null;
             if (!Allowed(change)) {
-                if (Confirm == null)
+                var request = new PermissionRequest(PermissionKind.Write, tool.Spec.Name, Details(change));
+                var (answer, allowedBy) = await PermitAsync(request, Confirm is { } confirm ? c => confirm(change, c) : null, cancel);
+                note = allowedBy;
+                if (answer == null)
                     return Failed("Changing files needs the user's OK, and there is nobody to ask.");
-                Approval answer = await Confirm(change, cancel);
                 if (answer == Approval.Deny)
                     return Failed($"The user did not allow this change to {change.Path}.");
                 if (answer == Approval.Always && change.Outside is { } folder)
@@ -129,8 +140,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                     changesAllowed = true;
             }
             change.Apply();
-            return change.Deletes ? new ToolResult($"Deleted {change.Path}.", "deleted", true)
-                : new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true);
+            return Noted(change.Deletes ? new ToolResult($"Deleted {change.Path}.", "deleted", true)
+                : new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true), note);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
             return Failed(e.Message);
@@ -147,32 +158,37 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         catch (ToolException e) {
             return Failed(e.Message);
         }
-        if (await ApproveAsync(plan, cancel) is { } refused)
+        var (refused, note) = await ApproveAsync(plan, tool.Spec.Name, cancel);
+        if (refused != null)
             return refused;
         try {
             if (plan.Background)
-                return tool.Start(plan);
-            return await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel);
+                return Noted(tool.Start(plan), note);
+            return Noted(await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel), note);
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
             return Failed(e.Message);
         }
     }
 
-    // Null when the command may run (allowed before, or the user said yes); else why not.
-    private async Task<ToolResult?> ApproveAsync(CommandPlan plan, CancellationToken cancel)
+    // Refused is null when the command may run (allowed before, by the mode, or the user said yes);
+    // else why not. Note says when the mode allowed it, for the card.
+    private async Task<(ToolResult? Refused, string? Note)> ApproveAsync(CommandPlan plan, string tool, CancellationToken cancel)
     {
         if (Commands.Allows(plan.Command))
-            return null;
-        if (ConfirmCommand == null)
-            return Failed("Running commands needs the user's OK, and there is nobody to ask.");
+            return (null, null);
         IReadOnlyList<string> prefixes = Commands.Missing(plan.Command) ?? [];
-        Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes, plan.Background), cancel);
+        var request = new PermissionRequest(PermissionKind.Command, tool,
+            $"{(plan.Background ? "Run in the background" : "Run")}: {plan.Command}\nFolder: {plan.Folder}");
+        var ask = new CommandAsk(plan.Command, plan.Folder, prefixes, plan.Background);
+        var (answer, note) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel);
+        if (answer == null)
+            return (Failed("Running commands needs the user's OK, and there is nobody to ask."), null);
         if (answer == Approval.Deny)
-            return Failed("The user did not allow running this command.");
+            return (Failed("The user did not allow running this command."), null);
         if (answer == Approval.Always)
             Commands.Allow(prefixes);
-        return null;
+        return (null, note);
     }
 
     // Watches a job, or a command it starts first (asked about like any command).
@@ -180,14 +196,37 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     {
         try {
             MonitorPlan plan = tool.Plan(arguments);
-            if (plan.Command is { } command && await ApproveAsync(command, cancel) is { } refused)
-                return refused;
-            return tool.Start(plan);
+            string? note = null;
+            if (plan.Command is { } command) {
+                (ToolResult? refused, note) = await ApproveAsync(command, tool.Spec.Name, cancel);
+                if (refused != null)
+                    return refused;
+            }
+            return Noted(tool.Start(plan), note);
         }
         catch (ToolException e) {
             return Failed(e.Message);
         }
     }
+
+    // The one gate for anything that needs the user's OK (reads outside, changes; commands and MCP
+    // tools go through here too): the mode may allow it on its own (the note says how, for the tool
+    // card), else `ask` asks the user. A null answer: there is nobody to ask.
+    public async Task<(Approval? Answer, string? Note)> PermitAsync(PermissionRequest request,
+        Func<CancellationToken, Task<Approval>>? ask, CancellationToken cancel)
+    {
+        if (await Policy.AutoAllowAsync(request, cancel) is { } note)
+            return (Approval.Once, note);
+        return ask == null ? (null, null) : (await ask(cancel), null);
+    }
+
+    // The card's summary says when the mode allowed the call without asking.
+    private static ToolResult Noted(ToolResult result, string? note) =>
+        note == null ? result : result with { Summary = $"{note} · {result.Summary}" };
+
+    private static string Details(Change change) =>
+        $"{(change.Deletes ? "Delete" : "Change")} {change.Path}" +
+        (change.Outside is { } folder ? $" (outside the project, in {folder})" : "") + $"\n{change.Diff}";
 
     private bool Allowed(Change change)
     {

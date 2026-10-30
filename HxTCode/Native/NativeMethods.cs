@@ -19,6 +19,7 @@ internal static class Keys
     public const int Esc = 0x1B;
     public const int Up = 0x110000;
     public const int Down = 0x110001;
+    public const int Tab = '\t';
     // In UiEvent.Modifiers.
     public const int Shift = 1;
 }
@@ -125,6 +126,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_focusable")]
     public static partial void SetFocusable(nint app, CLong panel, int focusable);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_shift_tab_to_app")]
+    public static partial void SetShiftTabToApp(nint app, CLong panel, int enabled);
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_focus")]
     public static partial void SetFocus(nint app, CLong panel);

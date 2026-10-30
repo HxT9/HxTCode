@@ -456,6 +456,11 @@ void HxTTui_set_focusable(HxTTuiApp* app, long panel, int focusable) {
 	}
 }
 
+void HxTTui_set_shift_tab_to_app(HxTTuiApp* app, long panel, int enabled) {
+	if (Panel* p = findAs<Panel>(app, panel))
+		p->shiftTabToApp = enabled != 0;
+}
+
 void HxTTui_set_focus(HxTTuiApp* app, long panel) {
 	if (!app)
 		return;

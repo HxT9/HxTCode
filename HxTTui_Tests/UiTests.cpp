@@ -79,6 +79,23 @@ public:
         Assert::IsTrue(t.ui.focus() == t.chat);
     }
 
+    // A panel that wants Shift+Tab (the prompt cycling modes) gets it as a key; Tab still moves on.
+    TEST_METHOD(ShiftTabReachesTheAppWhenThePanelAsks)
+    {
+        ChatLayout t;
+        t.prompt->shiftTabToApp = true;
+
+        auto out = t.send(keyEvent('\t', Modifier::Shift));
+        Assert::IsTrue(t.ui.focus() == t.prompt);
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::AreEqual(static_cast<int>('\t'), out[0].terminal.key);
+        Assert::AreEqual(static_cast<int>(Modifier::Shift), out[0].terminal.modifiers);
+        Assert::AreEqual(t.prompt->id(), out[0].source);
+
+        t.send(keyEvent('\t'));
+        Assert::IsTrue(t.ui.focus() == t.chat);
+    }
+
     TEST_METHOD(ClickFocusesWidgetUnderMouse)
     {
         ChatLayout t;

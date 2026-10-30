@@ -18,6 +18,12 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     public IReadOnlyList<ChatMessage> Messages => messages;
 
+    // The turn running now, not in Messages until it ends.
+    private List<ChatMessage>? running;
+
+    // The conversation so far with the running turn (for Auto mode's judge, while a tool waits).
+    public IReadOnlyList<ChatMessage> Recent() => [.. messages, .. running ?? []];
+
     // Each message as it joins the history, with what only the screen shows (for saving the session).
     // Called on the thread that runs SendAsync.
     public event Action<SessionEntry>? Added;
@@ -97,6 +103,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             turn.Add(new ChatMessage(ChatRole.User, prompt));
         else if (inbox.IsEmpty)
             yield break;
+        running = turn;
         var answer = new StringBuilder();
         var calls = new List<ToolCall>();
         // What the screen showed with each message of the turn, by its index in it.
@@ -195,6 +202,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             keep = true;
         }
         finally {
+            running = null;
             Count();
             if (!keep && cancel.IsCancellationRequested) {
                 // Keep what was said before the stop, so the next prompt can go on from there.

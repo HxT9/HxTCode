@@ -76,6 +76,8 @@ public:
     bool visible = true;
     // Lets the app opt a widget out of focus (e.g. a status bar).
     bool canFocus = true;
+    // While focused, Shift+Tab goes to the app instead of moving the focus back.
+    bool shiftTabToApp = false;
     std::u32string title;
     Style style;
 

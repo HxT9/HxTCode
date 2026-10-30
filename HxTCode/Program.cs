@@ -6,6 +6,17 @@ using HxTCode.Ui;
 string path = Settings.DefaultPath;
 Settings settings = Settings.Load(path);
 
+// "--mode readwrite": start in that permission mode instead of the one in the settings.
+PermissionMode? mode = null;
+int modeAt = Array.IndexOf(args, "--mode");
+if (modeAt >= 0) {
+    mode = modeAt + 1 < args.Length ? PermissionModes.Parse(args[modeAt + 1]) : null;
+    if (mode == null) {
+        Console.Error.WriteLine($"--mode needs one of: {PermissionModes.Help}.");
+        return 1;
+    }
+}
+
 using Tui? tui = Tui.Create();
 if (tui == null) {
     Console.Error.WriteLine("HxTCode needs an interactive terminal.");
@@ -21,7 +32,7 @@ string logs = Path.Combine(sessions.Folder, "jobs");
 Jobs.CleanLogs(logs, DateTime.Now);
 var jobs = new Jobs(logs);
 AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSeconds(3));
-_ = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast);
+_ = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mode);
 tui.Run();
 jobs.StopAll(TimeSpan.FromSeconds(3));
 return 0;

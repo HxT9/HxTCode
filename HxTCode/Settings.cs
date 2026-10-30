@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HxTCode.Connections;
+using HxTCode.Tools;
 
 namespace HxTCode;
 
@@ -58,12 +59,33 @@ public sealed class UiOptions
     }
 }
 
+// The mode HxTCode starts in, and Auto mode's judge (empty: the chat's own endpoint and model).
+public sealed class PermissionOptions
+{
+    public PermissionMode Mode { get; set; } = PermissionMode.Normal;
+    public string JudgeUrl { get; set; } = "";
+    public string JudgeModel { get; set; } = "";
+
+    // Where the judge lives: the chat's connection, or the same kind with the judge's URL and model.
+    public IConnection JudgeConnection(IConnection chat)
+    {
+        if (JudgeUrl.Trim().Length == 0 && JudgeModel.Trim().Length == 0)
+            return chat;
+        var current = chat as IOpenAiConnection;
+        return new LocalOpenAiConnection {
+            Url = JudgeUrl.Trim() is { Length: > 0 } url ? url : current?.Url ?? LocalOpenAiConnection.DefaultUrl,
+            Model = JudgeModel.Trim() is { Length: > 0 } model ? model : current?.Model ?? "",
+        };
+    }
+}
+
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
     public UiStyle Style { get; set; } = UiStyle.Classic;
     public UiOptions Ui { get; set; } = new();
     public CompactOptions Compact { get; set; } = new();
+    public PermissionOptions Permissions { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
