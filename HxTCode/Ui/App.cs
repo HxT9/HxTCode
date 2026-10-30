@@ -381,6 +381,12 @@ internal sealed class App
             chat.PlanMode = !chat.PlanMode;
             tui.Toast(chat.PlanMode ? "Plan mode: the model looks around and plans, nothing changes (/plan again to leave)" : "Plan mode off", 2000);
             break;
+        case Command.Init:
+            chat.Init(settings.Connection);
+            break;
+        case Command.Memory:
+            chat.OpenMemory();
+            break;
         case Command.Quit:
             tui.Stop();
             break;

@@ -18,8 +18,10 @@ internal sealed class ChatView
 
     private readonly Tui tui;
     private readonly ToolBox tools;
-    private readonly string systemPrompt;
+    // Built again for each new session, so changed instructions and memories count.
+    private string systemPrompt = "";
     private readonly SessionStore store;
+    private readonly MemoryStore memories;
     private readonly Workspace workspace;
     private readonly McpManager mcp;
     private readonly string userMcpPath;
@@ -114,7 +116,8 @@ internal sealed class ChatView
         shellFolder = workspace.Root;
         monitors = new Monitors(OnMonitorEvent);
         jobs.Ended += OnJobEnded;
-        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search);
+        memories = MemoryStore.For(store);
+        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search, memories);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
@@ -125,7 +128,6 @@ internal sealed class ChatView
         todos.Changed += list => tui.Post(() => ShowTodos(list, turnOver: false));
         tools.ApprovePlan = ApprovePlan;
         tools.PlanModeChanged += () => tui.Post(() => PlanModeChanged?.Invoke());
-        systemPrompt = SystemPrompt(workspace, mcp.Servers.Count > 0);
         mcp.Changed += McpChanged;
         foreach (McpServer server in mcp.Servers)
             if (server.Status == McpStatus.Connected)
@@ -914,34 +916,6 @@ internal sealed class ChatView
 
     private const int PreviewLines = 20;
 
-    private static string SystemPrompt(Workspace workspace, bool mcp) =>
-        "You are HxTCode, a coding assistant in a terminal. The user's project is in " + workspace.Root + ". " +
-        "You can look at it with the tools read_file, glob and grep; paths are relative to that folder. " +
-        "To look outside it, just call the tool with an absolute path: HxTCode asks the user for you, " +
-        "so don't ask in your answer; if they say no, the tool tells you. " +
-        "Look before you answer questions about the code, and say which files you looked at. " +
-        "You can change files with edit_file (small changes), write_file (new or whole files) and delete_file, in the project " +
-        "or, with an absolute path, outside it; " +
-        "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
-        "When the user mentions a file or folder as @path, its content (or listing) comes attached below their message. " +
-        $"You can run shell commands ({(OperatingSystem.IsWindows() ? "cmd.exe on Windows" : "sh")}) with run_command, " +
-        "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
-        "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +
-        "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +
-        "Run servers, apps and watchers with background: then read their output with command_output and stop them with " +
-        "stop_command when you're done. " +
-        "To react to a background job's output (errors of a dev server, a test watcher), watch it with monitor: the lines " +
-        "you asked for come to you as messages starting with [monitor ...], even while you are idle; they are not from the user. " +
-        "For a task with several steps, write a todo list with todo_write first, then keep it up to date as you go: " +
-        "mark the step you start in_progress and each finished one completed right away. Skip it for simple questions. " +
-        "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
-        "domain and searching, so just call them. " +
-        CustomCommands.ForModel(Home.CommandsFolder(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))) + " " +
-        "When the user turns on plan mode, you only look around and then show a plan with exit_plan_mode. " +
-        "The user can run shell commands themselves; you see those with their output." +
-        (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +
-            "The user approves each call, so just make it." : "");
-
     // Monitor events then wait for the user's next message, so they don't start the model again at once.
     public void Stop()
     {
@@ -957,6 +931,9 @@ internal sealed class ChatView
 
     private ChatSession NewSession(string id)
     {
+        // Built again for each session, so changed instructions, memories and MCP servers count.
+        systemPrompt = SystemPrompt.Build(workspace.Root, Instructions.Find(workspace.Root, Instructions.UserFolder), memories,
+            mcp.Servers.Count > 0);
         var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id)));
         created.HistoryIndex = () => entries.Count;
         created.CheckpointFailed += error => tui.Post(() => tui.Toast($"Couldn't save a checkpoint: {error}", 4000, palette.Error));
@@ -1279,6 +1256,59 @@ internal sealed class ChatView
                 SetPrompt(entries[index]);
                 history.Reset();
             });
+    }
+
+    // /init: the model looks at the project and writes HXTCODE.md (the user approves it like any change).
+    public void Init(IConnection connection) => Send(connection, SystemPrompt.Init);
+
+    // /memory: the instructions files first, then the memories; a pick shows one.
+    public void OpenMemory()
+    {
+        IReadOnlyList<Memory> saved = memories.List();
+        string project = Path.Combine(workspace.Root, Instructions.FileName);
+        var rows = new List<string> { $"{Instructions.FileName}  · {(File.Exists(project) ? project : "none yet: /init writes one")}" };
+        rows.AddRange(saved.Select(m => $"[{m.Type}] {m.Name}: {Shorten(m.Description, 60)}"));
+        OpenPicker($"Memory · {ReadFileTool.Plural(saved.Count, "memory", "memories")} · Enter: show · Esc: close", rows, 0, index => {
+            if (index == 0)
+                ShowInstructions(project);
+            else
+                ShowMemory(saved[index - 1]);
+        });
+    }
+
+    // The instructions the model gets (the project's HXTCODE.md path, even when there's none yet).
+    private void ShowInstructions(string project)
+    {
+        IReadOnlyList<InstructionFile> files = Instructions.Find(workspace.Root, Instructions.UserFolder);
+        var lines = new List<(string, int)>();
+        if (!File.Exists(project))
+            lines.Add(("Not there yet: /init writes one, or make it yourself.", palette.Dim));
+        lines.Add((files.Count == 0 ? "No instructions files are loaded." : "Loaded, in this order:", palette.Dim));
+        lines.AddRange(files.Select(f => ("  " + f.Path, Colors.Default)));
+        ShowDetails(Instructions.FileName, project, lines.ToArray());
+        OpenPicker("Instructions · Enter or Esc: close", ["Close"], 0, _ => HideDetails(), HideDetails);
+    }
+
+    private void ShowMemory(Memory memory)
+    {
+        (string, int)[] lines = memory.Content.Split('\n').Select(line => (line, Colors.Default)).ToArray();
+        ShowDetails($"{memory.Type} · {memory.Description}", memory.Path, lines);
+        OpenPicker($"Memory \"{memory.Name}\"", ["Keep", "Delete"], 0, answer => {
+            HideDetails();
+            if (answer == 1)
+                Forget(memory);
+        }, HideDetails);
+    }
+
+    private void Forget(Memory memory)
+    {
+        try {
+            memories.Forget(memory.Name);
+            tui.Toast($"Forgot \"{memory.Name}\"", 2000);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ToolException) {
+            tui.Toast($"Couldn't delete it: {e.Message}", 4000, palette.Error);
+        }
     }
 
     // A tool wants to look outside the project: the folder shows above the question.

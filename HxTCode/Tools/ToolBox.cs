@@ -112,9 +112,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK;
     // with `jobs`, in the background too, and with `monitors` watching their output. With `search` (the
-    // provider to use, asked each time so a change in /settings counts), the web tools too.
+    // provider to use, asked each time so a change in /settings counts), the web tools too. With memories,
+    // also remember and forget; their folder (and only it) can then be read without asking.
     public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null, Monitors? monitors = null,
-        Func<ISearchProvider>? search = null)
+        Func<ISearchProvider>? search = null, MemoryStore? memories = null)
     {
         folder ??= () => workspace.Root;
         var tools = new List<ITool> {
@@ -126,6 +127,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             tools.AddRange([new CommandOutputTool(jobs), new StopCommandTool(jobs)]);
         if (jobs != null && monitors != null)
             tools.AddRange([new MonitorTool(folder, jobs, monitors), new StopMonitorTool(monitors)]);
+        if (memories != null) {
+            tools.AddRange([new RememberTool(memories), new ForgetTool(memories)]);
+            workspace.Allow(memories.Folder);
+        }
         if (search == null)
             return new ToolBox(tools, workspace);
         var web = new WebAccess();

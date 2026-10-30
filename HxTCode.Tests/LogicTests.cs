@@ -11,6 +11,8 @@ public class CommandTests
     [InlineData("/clear", Command.Clear)]
     [InlineData("/resume", Command.Resume)]
     [InlineData("/quit", Command.Quit)]
+    [InlineData("/init", Command.Init)]
+    [InlineData("/memory", Command.Memory)]
     [InlineData("/nope", Command.Unknown)]
     [InlineData("/", Command.Unknown)]
     [InlineData("hello /settings", Command.None)]
