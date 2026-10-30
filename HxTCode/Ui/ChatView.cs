@@ -891,7 +891,9 @@ internal sealed class ChatView
 
     private ChatSession NewSession(string id)
     {
-        var created = new ChatSession(tools, systemPrompt);
+        var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id)));
+        created.HistoryIndex = () => entries.Count;
+        created.CheckpointFailed += error => tui.Post(() => tui.Toast($"Couldn't save a checkpoint: {error}", 4000, palette.Error));
         created.Added += entry => {
             Save(() => store.Append(id, entry));
             tui.Post(() => {
@@ -1137,20 +1139,40 @@ internal sealed class ChatView
             tui.Toast("Nothing to go back to yet");
             return;
         }
-        OpenPicker("Go back to · type: filter · Enter: pick · Esc: close", points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")),
-            points.Count - 1, index => OpenPicker("Go back to before this message? What came after it is dropped.",
-                ["Yes, go back", "No"], 0, answer => {
-                    if (answer == 0)
-                        Rewind(connection, points[index]);
-                }));
+        OpenPicker("Go back to · Enter: pick · Esc: close · code: only the model's changes, not !commands",
+            points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")), points.Count - 1, index => AskRewind(connection, points[index]));
     }
 
-    // The conversation as it was before the message, which goes back in the prompt to be sent again.
-    // Before a compaction, that's the conversation as it was then, not the summary.
-    private void Rewind(IConnection connection, RewindPoint point)
+    // How far back: the files the model changed since the message show above the question.
+    private void AskRewind(IConnection connection, RewindPoint point)
+    {
+        IReadOnlyList<FileRestore> files = Checked(() => session.Checkpoints?.Plan(point.Index)) ?? [];
+        var choices = RewindChoices.For(files.Count);
+        if (files.Count > 0) {
+            (string, int)[] lines = files.Select(f => (RewindChoices.Describe(f, workspace.Relative(f.Full)), f.ChangedSince ? palette.Shell : Colors.Default))
+                .ToArray();
+            ShowDetails($"Files · {files.Count}", "The model changed these since (its changes only, not !commands); going back with the code puts them back:", lines);
+        }
+        OpenPicker(files.Count > 0 ? "Go back to before this message?" : "Go back to before this message? What came after it is dropped.",
+            choices.Select(c => c.Row), 0, answer => {
+                HideDetails();
+                if (choices[answer].Mode is { } mode)
+                    Rewind(connection, point, mode);
+            }, HideDetails);
+    }
+
+    // The conversation as it was before the message (which goes back in the prompt to be sent again),
+    // the files as they were, or both. Before a compaction, that's the conversation as it was then, not the summary.
+    private void Rewind(IConnection connection, RewindPoint point, RewindMode mode)
     {
         if (Streaming)
             return;
+        if (mode != RewindMode.Conversation && Checked(() => session.Checkpoints?.Restore(point.Index)) is { Count: > 0 } done)
+            tui.Toast(RewindChoices.Summary(done), 4000, done.Any(d => d.Error != null || d.File.ChangedSince) ? palette.Shell : Colors.Default);
+        if (mode == RewindMode.Code)
+            return;
+        // Files changed since stay as they are, before the message sent next.
+        Checked(() => session.Checkpoints?.Detach(point.Index));
         entries.RemoveRange(point.Index, entries.Count - point.Index);
         session.Load(Compaction.ForModel(entries));
         string id = sessionId;
@@ -1159,6 +1181,24 @@ internal sealed class ChatView
         Replay(connection, entries);
         RestoreTodos(entries);
         SetPrompt(point.Text);
+    }
+
+    // Reading or writing checkpoints; an error is shown and gives null.
+    private T? Checked<T>(Func<T?> run) where T : class
+    {
+        T? result = null;
+        Checked(() => { result = run(); });
+        return result;
+    }
+
+    private void Checked(Action run)
+    {
+        try {
+            run();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            tui.Toast($"Checkpoints: {e.Message}", 4000, palette.Error);
+        }
     }
 
     public void OpenHistory()

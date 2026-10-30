@@ -87,6 +87,9 @@ public sealed class SessionStore
 
     private string PathOf(string id) => Path.Combine(Folder, id + ".jsonl");
 
+    // Where the session's file checkpoints are kept (the model's changes, to go back on).
+    public string CheckpointsFolder(string id) => Path.Combine(Folder, id + ".checkpoints");
+
     public void AppendInput(string id, string text) => Append(id, new JsonObject { ["input"] = text });
 
     public void Append(string id, SessionEntry entry) =>

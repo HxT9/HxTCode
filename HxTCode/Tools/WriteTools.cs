@@ -7,7 +7,8 @@ namespace HxTCode.Tools;
 // A change to one file, worked out but not made yet: the user sees the diff, then Apply makes it.
 // Apply refuses when the file changed in the meantime. Outside is the file's real folder when it's
 // outside the project (then it's always asked about, by folder). Deletes: the change removes the file.
-public sealed record Change(string Path, string Diff, Action Apply, string? Outside = null, bool Deletes = false)
+// Full: the file's full path (for its checkpoint).
+public sealed record Change(string Path, string Diff, Action Apply, string? Outside = null, bool Deletes = false, string? Full = null)
 {
     public string Summary => LineDiff.Summary(Diff);
 }
@@ -111,7 +112,7 @@ public sealed class EditFileTool(Workspace workspace) : IChangeTool
         return new Change(workspace.Relative(full), LineDiff.Of(before, after), () => {
             TextFile.Unchanged(full, path, before);
             TextFile.Write(full, after, bom);
-        }, outside);
+        }, outside, Full: full);
     }
 
     private static int Count(string text, string piece)
@@ -161,7 +162,7 @@ public sealed class WriteFileTool(Workspace workspace) : IChangeTool
         return new Change(workspace.Relative(full), LineDiff.Of(before ?? "", after), () => {
             TextFile.Unchanged(full, path, before);
             TextFile.Write(full, after, bom);
-        }, outside);
+        }, outside, Full: full);
     }
 }
 
@@ -192,6 +193,6 @@ public sealed class DeleteFileTool(Workspace workspace) : IChangeTool
         return new Change(workspace.Relative(full), diff, () => {
             TextFile.Unchanged(full, path, before);
             File.Delete(full);
-        }, outside, Deletes: true);
+        }, outside, Deletes: true, Full: full);
     }
 }

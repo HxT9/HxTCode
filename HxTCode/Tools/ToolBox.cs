@@ -142,7 +142,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         return Arguments(call) is { } arguments ? tool.Title(arguments) : tool.Spec.Name;
     }
 
-    public async Task<ToolResult> RunAsync(ToolCall call, CancellationToken cancel = default)
+    // `changed` hears of each file a change was made to, with the file's bytes from before (null: there
+    // was none), so it can be put back later.
+    public async Task<ToolResult> RunAsync(ToolCall call, CancellationToken cancel = default, Action<string, byte[]?>? changed = null)
     {
         if (Find(call.Name) is not { } tool)
             return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", Specs.Select(s => s.Name))}.");
@@ -155,7 +157,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         if (tool is ExitPlanModeTool)
             return await ExitPlanAsync(arguments, cancel);
         if (tool is IChangeTool changer)
-            return await ChangeAsync(changer, arguments, cancel);
+            return await ChangeAsync(changer, arguments, cancel, changed);
         if (tool is CommandTool command)
             return await CommandAsync(command, call.Id, arguments, cancel);
         if (tool is MonitorTool monitor)
@@ -212,7 +214,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     }
 
     // Works the change out, shows it to the user, makes it if they say yes.
-    private async Task<ToolResult> ChangeAsync(IChangeTool tool, JsonObject arguments, CancellationToken cancel)
+    private async Task<ToolResult> ChangeAsync(IChangeTool tool, JsonObject arguments, CancellationToken cancel, Action<string, byte[]?>? changed)
     {
         try {
             Change change = await Task.Run(() => tool.Plan(arguments, cancel), cancel);
@@ -231,7 +233,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 else if (answer == Approval.Always)
                     changesAllowed = true;
             }
+            byte[]? before = changed != null && change.Full != null ? Checkpoints.Snapshot(change.Full) : null;
             change.Apply();
+            if (change.Full != null)
+                changed?.Invoke(change.Full, before);
             return Noted(change.Deletes ? new ToolResult($"Deleted {change.Path}.", "deleted", true)
                 : new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true), note);
         }

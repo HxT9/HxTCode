@@ -8,8 +8,9 @@ namespace HxTCode;
 
 // The conversation so far, sent whole with every new prompt. With a toolbox, the model may use
 // tools: each answer that asks for some gets them run, and the results go back for another answer,
-// until one answer asks for none.
-public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = null)
+// until one answer asks for none. With checkpoints, each file the model changes is saved first,
+// with the index of the user's message that started the turn.
+public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = null, Checkpoints? checkpoints = null)
 {
     // One prompt can't keep the model busy forever.
     public const int MaxSteps = 25;
@@ -23,6 +24,15 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     // The conversation so far with the running turn (for Auto mode's judge, while a tool waits).
     public IReadOnlyList<ChatMessage> Recent() => [.. messages, .. running ?? []];
+
+    public Checkpoints? Checkpoints => checkpoints;
+
+    // Where a turn's first message lands in the saved history (the screen's entries, which a
+    // compaction doesn't shorten): checkpoints are kept by it. Without it, its index in Messages.
+    public Func<int>? HistoryIndex { get; set; }
+
+    // A file was changed but its checkpoint couldn't be saved (the error).
+    public event Action<string>? CheckpointFailed;
 
     // Each message as it joins the history, with what only the screen shows (for saving the session).
     // Called on the thread that runs SendAsync.
@@ -104,6 +114,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         else if (inbox.IsEmpty)
             yield break;
         running = turn;
+        // The first message's index in the saved history, once it joins it.
+        int start = HistoryIndex?.Invoke() ?? messages.Count;
+        void Changed(string full, byte[]? before) => Checkpoint(() => checkpoints?.Record(start, full, before));
         var answer = new StringBuilder();
         var calls = new List<ToolCall>();
         // What the screen showed with each message of the turn, by its index in it.
@@ -192,7 +205,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     break;
                 }
                 foreach (ToolCall call in calls) {
-                    ToolResult result = await tools.RunAsync(call, cancel);
+                    ToolResult result = await tools.RunAsync(call, cancel, checkpoints != null ? Changed : null);
                     turn.Add(new ChatMessage(ChatRole.Tool, result.Text, ToolCallId: call.Id));
                     shown[turn.Count - 1] = (null, 0, result);
                     Draft?.Invoke(Entry(turn.Count - 1));
@@ -219,8 +232,21 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 for (int i = 0; i < turn.Count; ++i)
                     Added?.Invoke(Entry(i));
             }
-            else
+            else {
+                // Its changes stay, before whatever is sent next.
+                Checkpoint(() => checkpoints?.Detach(start));
                 Dropped?.Invoke();
+            }
+        }
+    }
+
+    private void Checkpoint(Action write)
+    {
+        try {
+            write();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            CheckpointFailed?.Invoke(e.Message);
         }
     }
 
