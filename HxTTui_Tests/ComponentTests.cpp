@@ -81,6 +81,85 @@ public:
         Assert::AreEqual<uint32_t>(0x2503, ui.screen().at(19, 4).ch);  // thumb at the bottom
     }
 
+    // The scrollbar takes the mouse: a click jumps there, a drag moves the thumb, and neither selects text.
+    TEST_METHOD(ClickingTheScrollbarJumpsThere)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 0), out);
+        ui.render();
+        Assert::AreEqual(0, scroll->scrollTop());
+
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 0, MouseAction::Release), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 4), out);
+        ui.render();
+        Assert::AreEqual(15, scroll->scrollTop());
+    }
+
+    TEST_METHOD(DraggingTheThumbScrolls)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 10; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 4), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 2, MouseAction::Drag), out);
+        ui.render();
+        Assert::AreEqual(8, scroll->scrollTop());
+        Assert::AreEqual<uint32_t>(0x2503, ui.screen().at(19, 2).ch);
+        // Off the bar, the drag still moves it, up to the top.
+        ui.dispatch(mouseEvent(MouseButton::Left, 3, -2, MouseAction::Drag), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 3, -2, MouseAction::Release), out);
+        ui.render();
+        Assert::AreEqual(0, scroll->scrollTop());
+        Assert::IsFalse(ui.hasSelection());
+
+        // Once let go, a drag over the messages selects text again.
+        ui.dispatch(mouseEvent(MouseButton::Left, 2, 1), out);
+        ui.dispatch(mouseEvent(MouseButton::Left, 8, 1, MouseAction::Drag), out);
+        Assert::IsTrue(ui.hasSelection());
+        Assert::AreEqual(0, scroll->scrollTop());
+    }
+
+    // The thumb stays where it was grabbed: a press on it moves nothing, a drag keeps that spot under the mouse.
+    TEST_METHOD(TheThumbMovesWithTheMouseFromWhereItWasGrabbed)
+    {
+        Ui ui;
+        ui.resize(20, 5);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 4; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+        // 8 rows in 5: a 3 row thumb on rows 2 to 4.
+        Assert::AreEqual(3, scroll->scrollTop());
+
+        UiEvents out;
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 2), out);
+        ui.render();
+        Assert::AreEqual(3, scroll->scrollTop());
+
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 1, MouseAction::Drag), out);
+        ui.render();
+        Assert::AreEqual(2, scroll->scrollTop());
+        // The row grabbed is under the mouse.
+        Assert::AreEqual<uint32_t>(0x2502, ui.screen().at(19, 0).ch);
+        Assert::AreEqual<uint32_t>(0x2503, ui.screen().at(19, 1).ch);
+
+        ui.dispatch(mouseEvent(MouseButton::Left, 19, 0, MouseAction::Drag), out);
+        ui.render();
+        Assert::AreEqual(0, scroll->scrollTop());
+    }
+
     TEST_METHOD(ScrollingUpStopsFollowing)
     {
         Ui ui;
@@ -116,6 +195,38 @@ public:
         Assert::AreEqual<size_t>(0, out.size());
         ui.render();
         Assert::AreEqual(12, scroll->scrollTop());
+    }
+
+    // An answer the way the app builds it: a label, a folded thinking box, then the text as a child.
+    TEST_METHOD(WheelOverAnAnswerScrollsTheView)
+    {
+        Ui ui;
+        ui.resize(40, 8);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        scroll->gap = 1;
+        addMessage(ui, scroll->id(), "you", "hi");
+        MessageView* answer = ui.create<MessageView>(scroll->id());
+        answer->label = U"model";
+        Expander* thinking = ui.create<Expander>(answer->id());
+        thinking->title = U"Thought for 2s";
+        ui.create<TextView>(thinking->id())->setText("hmm");
+        TextView* text = ui.create<TextView>(answer->id());
+        text->setMarkdown(true);
+        std::string body;
+        for (int i = 0; i < 30; ++i)
+            body += "Line " + std::to_string(i) + " of a long answer.\n\n";
+        body += "```cpp\nint main() { return 0; }\n```\n";
+        text->setText(body);
+        ui.render();
+        int bottom = scroll->scrollTop();
+
+        UiEvents out;
+        for (int y = 0; y < 8; ++y) {
+            ui.dispatch(mouseEvent(MouseButton::WheelUp, 10, y), out);
+            ui.render();
+        }
+
+        Assert::AreEqual(bottom - 8 * 3, scroll->scrollTop());
     }
 
     TEST_METHOD(FocusingAChildScrollsItIntoView)

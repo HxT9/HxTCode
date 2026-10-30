@@ -100,6 +100,80 @@ public class LocalOpenAiConnectionTests
     }
 
     [Fact]
+    public async Task ChatAsksForUsageAndTimings()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+
+        await Streams.Collect(Connect(handler).ChatAsync([new(ChatRole.User, "hi")]));
+
+        JsonNode json = JsonNode.Parse(handler.Requests.Single().Body!)!;
+        Assert.True(json["stream_options"]!["include_usage"]!.GetValue<bool>());
+        Assert.True(json["timings_per_token"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void StreamLineCarriesLlamaCppTimings()
+    {
+        const string line = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"timings\":{\"cache_n\":7,\"prompt_n\":13," +
+            "\"prompt_per_second\":52.5,\"predicted_n\":5,\"predicted_per_second\":269.75}}";
+
+        LocalOpenAiConnection.ParseStreamLine(line, out _, out ChatStats? stats);
+
+        Assert.Equal(new ChatStats(20, 7, 5, 52.5, 269.75), stats);
+    }
+
+    [Fact]
+    public void StreamLineCarriesOpenAiUsage()
+    {
+        const string line = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":4,\"prompt_tokens\":18,\"prompt_tokens_details\":{\"cached_tokens\":6}}}";
+
+        LocalOpenAiConnection.ParseStreamLine(line, out _, out ChatStats? stats);
+
+        Assert.Equal(new ChatStats(18, 6, 4), stats);
+    }
+
+    [Fact]
+    public void AStreamLineWithoutNumbersHasNoStats()
+    {
+        LocalOpenAiConnection.ParseStreamLine("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}", out _, out ChatStats? stats);
+
+        Assert.Null(stats);
+    }
+
+    [Fact]
+    public async Task StatsComeAsChunks()
+    {
+        const string body = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}],\"timings\":{\"prompt_n\":3,\"predicted_n\":1}}\n\ndata: [DONE]\n\n";
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(body, type: "text/event-stream"));
+
+        var chunks = new List<ChatChunk>();
+        await foreach (ChatChunk chunk in Connect(handler).ChatAsync([new(ChatRole.User, "hi")]))
+            chunks.Add(chunk);
+
+        Assert.Equal(new ChatStats(3, 0, 1), Assert.Single(chunks, c => c.Kind == ChunkKind.Stats).Stats);
+    }
+
+    [Theory]
+    [InlineData("http://localhost:11434")]
+    [InlineData("http://localhost:11434/v1/")]
+    public async Task ContextSizeComesFromProps(string url)
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("{\"default_generation_settings\":{\"n_ctx\":131072}}"));
+        var connection = new LocalOpenAiConnection(new HttpClient(handler)) { Url = url, Model = "my model" };
+
+        Assert.Equal(131072, await connection.ContextSizeAsync());
+        Assert.Equal("http://localhost:11434/props?model=my%20model", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task NoPropsMeansNoContextSize()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("not found", System.Net.HttpStatusCode.NotFound, "text/plain"));
+
+        Assert.Null(await Connect(handler).ContextSizeAsync());
+    }
+
+    [Fact]
     public async Task ToolsAndToolMessagesGoInTheRequest()
     {
         var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));

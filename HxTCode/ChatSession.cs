@@ -29,6 +29,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     public event Action<string>? DraftText;
     public event Action? Dropped;
 
+    // Tokens so far; reported as each request goes (on the thread that runs SendAsync).
+    public ChatUsage Usage { get; private set; } = ChatUsage.None;
+    public event Action<ChatUsage>? UsageChanged;
+
     public void Clear() => messages.Clear();
 
     // Starts over from a saved conversation.
@@ -67,6 +71,16 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             return new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
                 string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result);
         }
+        // The request running's stats, counted in Usage once it ends.
+        ChatStats? live = null;
+        void Count()
+        {
+            if (live == null)
+                return;
+            Usage = Usage.Plus(live, live: false);
+            live = null;
+            UsageChanged?.Invoke(Usage);
+        }
         bool keep = false;
         Draft?.Invoke(Entry(0));
         try {
@@ -76,6 +90,13 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 thinking.Clear();
                 thought = TimeSpan.Zero;
                 await foreach (ChatChunk chunk in connection.ChatAsync(Request(turn), tools?.Specs, cancel)) {
+                    if (chunk.Kind == ChunkKind.Stats) {
+                        if (chunk.Stats is { } stats) {
+                            live = stats;
+                            UsageChanged?.Invoke(Usage.Plus(stats, live: true));
+                        }
+                        continue;
+                    }
                     if (chunk.Kind == ChunkKind.Reasoning) {
                         if (thinkingSince == 0)
                             thinkingSince = Stopwatch.GetTimestamp();
@@ -96,6 +117,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     else if (chunk.Kind != ChunkKind.ToolCall)
                         yield return chunk;
                 }
+                Count();
                 if (thinkingSince != 0) {
                     thought += Stopwatch.GetElapsedTime(thinkingSince);
                     thinkingSince = 0;
@@ -124,6 +146,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             keep = true;
         }
         finally {
+            Count();
             if (!keep && cancel.IsCancellationRequested) {
                 // Keep what was said before the stop, so the next prompt can go on from there.
                 if (answer.Length > 0) {

@@ -104,9 +104,8 @@ void ScrollView::draw(Painter& painter, bool focused) const
     Rect inner = contentRect();
     int height = inner.height;
     int x = inner.x + inner.width - 1;
-    int thumb = std::max(1, height * height / std::max(1, totalHeight));
-    int max = maxScroll();
-    int thumbTop = max > 0 ? scroll * (height - thumb) / max : 0;
+    int thumbTop, thumb;
+    thumbRows(thumbTop, thumb);
 
     Style track = style;
     track.fg = Theme::Track;
@@ -134,12 +133,64 @@ bool ScrollView::onKey(const TerminalEvent& event, UiEvents&)
     return false;
 }
 
+bool ScrollView::onScrollbar(int x, int y) const
+{
+    Rect inner = contentRect();
+    return scrollbar && x == inner.x + inner.width - 1 && y >= inner.y && y < inner.y + inner.height;
+}
+
+void ScrollView::thumbRows(int& top, int& size) const
+{
+    int height = contentRect().height;
+    size = std::max(1, height * height / std::max(1, totalHeight));
+    int max = maxScroll();
+    top = max > 0 ? scroll * (height - size) / max : 0;
+}
+
+void ScrollView::dragThumb(int y)
+{
+    int top, size;
+    thumbRows(top, size);
+    int room = contentRect().height - size;
+    int wanted = y - contentRect().y - grab;
+    // Rounded up: draw() rounds the thumb's row down, so it lands right under the mouse.
+    int target = room > 0 && wanted > 0 ? (wanted * maxScroll() + room - 1) / room : 0;
+    scrollBy(std::clamp(target, 0, maxScroll()) - scroll);
+}
+
 bool ScrollView::onMouse(const TerminalEvent& event, UiEvents&)
 {
-    if (event.mouse != MouseAction::Wheel || maxScroll() == 0)
+    switch (event.mouse) {
+    case MouseAction::Wheel:
+        if (maxScroll() == 0)
+            return false;
+        scrollBy(event.key == MouseButton::WheelUp ? -3 : 3);
+        return true;
+    case MouseAction::Press:
+        dragging = event.key == MouseButton::Left && onScrollbar(event.x, event.y);
+        if (dragging) {
+            // On the thumb it's held where it was pressed; on the track it jumps, held by its middle.
+            int top, size;
+            thumbRows(top, size);
+            int row = event.y - contentRect().y;
+            bool onThumb = row >= top && row < top + size;
+            grab = onThumb ? row - top : size / 2;
+            if (!onThumb)
+                dragThumb(event.y);
+        }
+        return dragging;
+    case MouseAction::Drag:
+        if (dragging)
+            dragThumb(event.y);
+        return dragging;
+    case MouseAction::Release: {
+        bool was = dragging;
+        dragging = false;
+        return was;
+    }
+    default:
         return false;
-    scrollBy(event.key == MouseButton::WheelUp ? -3 : 3);
-    return true;
+    }
 }
 
 bool ScrollView::reveal(const Panel& descendant)

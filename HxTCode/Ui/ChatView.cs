@@ -47,6 +47,14 @@ internal sealed class ChatView
     public bool Streaming => streaming != null;
 
     public string ShellFolder => shellFolder;
+
+    // Tokens of the session on screen, as its requests go.
+    public ChatUsage Usage { get; private set; } = ChatUsage.None;
+    public event Action? UsageChanged;
+    // "[X pp/X tgs]" next to "Processing...".
+    public bool ShowSpeed { get; set; } = true;
+    // The running answer's last speeds, shown under it once it's done.
+    private ChatStats? lastSpeed;
     public event Action? ShellFolderChanged;
 
     public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store)
@@ -148,6 +156,8 @@ internal sealed class ChatView
         Add(tui.Message(Log, "you", UserColor), prompt);
         long message = Add(tui.Message(Log, ModelName(connection), AgentColor), "");
         var reply = new ReplyStream(new TuiReplyView(tui, message));
+        tui.SetText(Spinner, Processing(null));
+        lastSpeed = null;
         tui.SetVisible(Spinner, true);
 
         var cancel = new CancellationTokenSource();
@@ -168,6 +178,8 @@ internal sealed class ChatView
             tui.Post(() => {
                 if (error != null)
                     reply.Note("\n" + error, ErrorColor, 0);
+                if (ShowSpeed && lastSpeed != null)
+                    reply.Note("\n" + UsageText.Speed(lastSpeed), ThinkingColor, Dim);
                 reply.Finish();
                 tui.SetVisible(Spinner, false);
                 streaming = null;
@@ -218,7 +230,7 @@ internal sealed class ChatView
                 else
                     tui.AppendStyled(output, "\n" + error, ErrorColor);
                 tui.SetVisible(Spinner, false);
-                tui.SetText(Spinner, "Processing... (Esc to stop)");
+                tui.SetText(Spinner, Processing(null));
                 streaming = null;
                 cancel.Dispose();
             });
@@ -347,8 +359,25 @@ internal sealed class ChatView
         created.Draft += entry => Save(() => store.AppendDraft(id, entry));
         created.DraftText += text => Save(() => store.AppendDraftText(id, text));
         created.Dropped += () => Save(() => store.AppendDropped(id));
+        created.UsageChanged += usage => tui.Post(() => {
+            if (created == session)
+                ShowUsage(usage);
+        });
         return created;
     }
+
+    private void ShowUsage(ChatUsage usage)
+    {
+        Usage = usage;
+        if (usage.Live != null)
+            lastSpeed = usage.Live;
+        if (streaming != null)
+            tui.SetText(Spinner, Processing(usage.Live));
+        UsageChanged?.Invoke();
+    }
+
+    private string Processing(ChatStats? live) =>
+        "Processing..." + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
 
     private void Save(Action write)
     {
@@ -368,6 +397,7 @@ internal sealed class ChatView
         ClearScreen();
         sessionId = id;
         session = NewSession(id);
+        ShowUsage(ChatUsage.None);
         session.Load(entries.Select(e => e.Message));
         Replay(connection, entries);
         tui.Toast("Resumed", 1500);
@@ -535,6 +565,7 @@ internal sealed class ChatView
         ClearScreen();
         sessionId = SessionStore.NewId();
         session = NewSession(sessionId);
+        ShowUsage(ChatUsage.None);
     }
 
     private void ClearScreen()

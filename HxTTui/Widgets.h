@@ -110,8 +110,9 @@ public:
     virtual std::string copyText() const { return {}; }
     // A right click pastes the clipboard into it.
     virtual bool pastesOnRightClick() const { return false; }
-    // A left drag inside marks its own text instead of starting a screen selection.
-    virtual bool selectsWithMouse() const { return false; }
+    // A left drag starting at (x, y) is the panel's own (it marks its text, moves a scrollbar...)
+    // instead of starting a screen selection.
+    virtual bool selectsWithMouse(int /*x*/, int /*y*/) const { return false; }
     virtual void draw(Painter& painter, bool focused) const;
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
@@ -240,7 +241,7 @@ public:
     std::string selectedText() const;
     std::string copyText() const override { return selectedText(); }
     bool pastesOnRightClick() const override { return true; }
-    bool selectsWithMouse() const override { return true; }
+    bool selectsWithMouse(int, int) const override { return true; }
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -277,7 +278,7 @@ public:
     std::string selectedText() const;
     std::string copyText() const override { return selectedText(); }
     bool pastesOnRightClick() const override { return true; }
-    bool selectsWithMouse() const override { return true; }
+    bool selectsWithMouse(int, int) const override { return true; }
 
     bool focusable() const override { return canFocus; }
     // Up/Down past the first/last line belong to the app (prompt history).

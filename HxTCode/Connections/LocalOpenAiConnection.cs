@@ -57,6 +57,9 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         var request = new JsonObject {
             ["model"] = Model,
             ["stream"] = true,
+            // Token counts at the end (OpenAI), and counts and speeds with every piece (llama.cpp).
+            ["stream_options"] = new JsonObject { ["include_usage"] = true },
+            ["timings_per_token"] = true,
             ["messages"] = new JsonArray(messages.Select(MessageJson).ToArray()),
         };
         if (tools is { Count: > 0 })
@@ -75,7 +78,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         var tags = new ThinkTagSplitter();
         var calls = new ToolCallAssembler();
         while (await reader.ReadLineAsync(cancel) is { } line) {
-            var delta = ParseStreamLine(line, out bool done);
+            var delta = ParseStreamLine(line, out bool done, out ChatStats? stats);
             if (done)
                 break;
             if (!string.IsNullOrEmpty(delta.Reasoning))
@@ -85,6 +88,8 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
                     yield return chunk;
             if (delta.ToolCalls != null)
                 calls.Feed(delta.ToolCalls);
+            if (stats != null)
+                yield return ChatChunk.Usage(stats);
         }
         foreach (ChatChunk chunk in tags.Flush())
             yield return chunk;
@@ -110,9 +115,14 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
     // Anything else (blank lines, comments, other fields) carries nothing. Servers name the thinking
     // "reasoning_content" (llama.cpp, vLLM, LM Studio) or "reasoning" (Ollama, OpenRouter).
     // Tool calls come as pieces, put together by ToolCallAssembler.
-    internal static (string? Content, string? Reasoning, JsonArray? ToolCalls) ParseStreamLine(string line, out bool done)
+    internal static (string? Content, string? Reasoning, JsonArray? ToolCalls) ParseStreamLine(string line, out bool done) =>
+        ParseStreamLine(line, out done, out _);
+
+    // `stats` from llama.cpp's "timings" or else OpenAI's "usage"; null when the line has neither.
+    internal static (string? Content, string? Reasoning, JsonArray? ToolCalls) ParseStreamLine(string line, out bool done, out ChatStats? stats)
     {
         done = false;
+        stats = null;
         if (!line.StartsWith("data:", StringComparison.Ordinal))
             return default;
         string data = line[5..].Trim();
@@ -129,8 +139,38 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         }
         if (chunk?["error"] is JsonNode error)
             throw new ConnectionException(ErrorText(error));
-        JsonNode? delta = chunk?["choices"]?[0]?["delta"];
+        if (chunk?["timings"] is JsonObject t) {
+            int cached = Count(t["cache_n"]);
+            stats = new ChatStats(Count(t["prompt_n"]) + cached, cached, Count(t["predicted_n"]),
+                Number(t["prompt_per_second"]), Number(t["predicted_per_second"]));
+        }
+        else if (chunk?["usage"] is JsonObject u)
+            stats = new ChatStats(Count(u["prompt_tokens"]), Count(u["prompt_tokens_details"]?["cached_tokens"]), Count(u["completion_tokens"]));
+        // The last piece, with the usage, may have no choices at all.
+        JsonNode? delta = chunk?["choices"] is JsonArray { Count: > 0 } choices ? choices[0]?["delta"] : null;
         return (Text(delta?["content"]), Text(delta?["reasoning_content"]) ?? Text(delta?["reasoning"]), delta?["tool_calls"] as JsonArray);
+    }
+
+    private static double Number(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue(out double number) ? number : 0;
+
+    private static int Count(JsonNode? node) => (int)Number(node);
+
+    public async Task<int?> ContextSizeAsync(CancellationToken cancel = default)
+    {
+        // llama.cpp's /props, next to /v1; with several models it wants the one asked about.
+        string url = ApiRoot(Url)[..^3] + "/props" + (Model.Length > 0 ? "?model=" + Uri.EscapeDataString(Model) : "");
+        try {
+            using HttpResponseMessage response = await client.GetAsync(url, cancel);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            JsonNode? props = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel));
+            int size = Count(props?["default_generation_settings"]?["n_ctx"]);
+            return size > 0 ? size : null;
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or UriFormatException) {
+            return null;
+        }
     }
 
     private static string? Text(JsonNode? node) =>

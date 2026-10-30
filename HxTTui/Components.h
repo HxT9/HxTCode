@@ -25,6 +25,7 @@ public:
     bool onKey(const TerminalEvent& event, UiEvents& out) override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
     bool reveal(const Panel& descendant) override;
+    bool selectsWithMouse(int x, int y) const override { return onScrollbar(x, y); }
 
     int scrollTop() const { return scroll; }
     int contentHeight() const { return totalHeight; }
@@ -34,8 +35,17 @@ private:
     // Where the children show: the content rect minus the scrollbar column.
     Rect viewport() const;
     int maxScroll() const { return std::max(0, totalHeight - contentRect().height); }
+    bool onScrollbar(int x, int y) const;
+    // The thumb's first row (from the top of the bar) and its height.
+    void thumbRows(int& top, int& size) const;
+    // Scrolls so the thumb's grabbed row is at screen row `y`.
+    void dragThumb(int y);
 
     int scroll = 0;
+    // A left press on the scrollbar, until it's let go.
+    bool dragging = false;
+    // Which row of the thumb the mouse holds.
+    int grab = 0;
     bool followTail = true;
     int totalHeight = 0;
     bool scrollbar = false;

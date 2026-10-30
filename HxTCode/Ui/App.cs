@@ -12,6 +12,9 @@ internal sealed class App
     private readonly SettingsView settingsView;
     private readonly long status;
     private readonly long folder;
+    // The model's context size, once the server said (asked after the first answer, when it's loaded).
+    private int? contextSize;
+    private bool askedContext;
     // The empty rows under the chat while its messages don't fill the screen.
     private readonly long filler;
     private bool inSettings;
@@ -26,27 +29,33 @@ internal sealed class App
         long root = tui.Root;
         chat = new ChatView(tui, root, workspace, sessions);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
-        settingsView.Saved += ShowStatus;
-        settingsView.Saved += () => chat.SetStyle(settings.Style);
-        chat.SetStyle(settings.Style);
+        settingsView.Saved += () => {
+            contextSize = null;
+            askedContext = false;
+            ApplySettings();
+        };
+        chat.UsageChanged += () => {
+            AskContext();
+            ShowStatus();
+        };
 
         // Between the chat and the status lines, so those stay at the bottom.
         filler = tui.Panel(root);
         tui.SetSize(filler, 0, 1);
         tui.SetFocusable(filler, false);
 
+        // The model in blue on the left, the context on the right; under it the folder and the tokens.
         status = tui.Status(root);
         tui.SetSize(status, 1);
-        tui.SetColors(status, 0x808080, Colors.Default);
+        tui.SetColors(status, Gray, Colors.Default);
         tui.StatusLeftColor(status, Colors.Blue);
-        tui.StatusRight(status, "Ctrl+C twice: quit");
-        ShowStatus();
 
         folder = tui.Status(root);
         tui.SetSize(folder, 1);
-        tui.SetColors(folder, 0x808080, Colors.Default);
+        tui.SetColors(folder, Gray, Colors.Default);
         ShowFolder();
         chat.ShellFolderChanged += ShowFolder;
+        ApplySettings();
 
         tui.Event += OnEvent;
         ShowChat();
@@ -72,14 +81,46 @@ internal sealed class App
 
     // Where "!" commands run.
     private void ShowFolder() =>
-        tui.SetText(folder, " " + FolderLabel.For(chat.ShellFolder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+        tui.SetText(folder, settings.Ui.ShowFolder
+            ? " " + FolderLabel.For(chat.ShellFolder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            : "");
+
+    private const int Gray = 0x808080;
+
+    private void ApplySettings()
+    {
+        chat.SetStyle(settings.Style);
+        chat.ShowSpeed = settings.Ui.ShowSpeed;
+        tui.SetVisible(folder, settings.Ui.ShowFolder || settings.Ui.ShowTokens);
+        ShowFolder();
+        ShowStatus();
+    }
 
     private void ShowStatus()
     {
-        string text = settings.Connection is IOpenAiConnection c
+        string model = settings.Connection is IOpenAiConnection c
             ? $" {(c.Model.Length > 0 ? c.Model : "no model")} @ {c.Url}"
             : $" {settings.Connection.DisplayType}";
-        tui.SetText(status, text);
+        tui.SetText(status, model);
+        tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
+        tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
+    }
+
+    private void AskContext()
+    {
+        if (askedContext || !settings.Ui.ShowContext)
+            return;
+        askedContext = true;
+        IConnection asked = settings.Connection;
+        _ = Task.Run(async () => {
+            int? size = await asked.ContextSizeAsync();
+            tui.Post(() => {
+                if (asked != settings.Connection)
+                    return;
+                contextSize = size;
+                ShowStatus();
+            });
+        });
     }
 
     private void OnEvent(UiEvent e)

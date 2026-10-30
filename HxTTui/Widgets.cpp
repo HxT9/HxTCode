@@ -679,6 +679,9 @@ int TextView::measure(int width) const
 
 int TextView::maxScroll() const
 {
+    // No text, nothing to scroll: a message whose text is in its children has no rows of its own.
+    if (content.empty())
+        return 0;
     int lines = static_cast<int>(rendered(contentRect().width).lines.size());
     return std::max(0, lines - contentRect().height);
 }

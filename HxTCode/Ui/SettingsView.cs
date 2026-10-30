@@ -6,7 +6,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style"];
+    private static readonly string[] Sections = ["Endpoint", "Style", "UI"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -23,6 +23,9 @@ internal sealed class SettingsView
     private readonly long style;
     private readonly long styles;
     private readonly long styleButtons;
+    private readonly long ui;
+    private readonly long uiOptions;
+    private readonly long uiButtons;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -30,8 +33,9 @@ internal sealed class SettingsView
     private int loadId;
 
     public bool EndpointOpen { get; private set; }
-    public bool SectionOpen => EndpointOpen || StyleOpen;
-    private bool StyleOpen { get; set; }
+    // Endpoint, or a section with a choice and Save/Cancel (0 when the list shows).
+    private long openSection;
+    public bool SectionOpen => EndpointOpen || openSection != 0;
 
     public event Action? Saved;
 
@@ -81,20 +85,8 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Save");
         tui.ListAdd(buttons, "Cancel");
 
-        style = tui.Panel(root);
-        tui.SetBorder(style, true);
-        tui.SetTitle(style, "Style");
-        tui.SetSize(style, NativeMethods.SizeFit);
-
-        styles = tui.Choice(style);
-        tui.SetSize(styles, NativeMethods.SizeFit);
-        foreach (string name in UiStyles.Names)
-            tui.ChoiceAdd(styles, name);
-
-        styleButtons = tui.Buttons(style);
-        tui.SetSize(styleButtons, 1);
-        tui.ListAdd(styleButtons, "Save");
-        tui.ListAdd(styleButtons, "Cancel");
+        (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Names, multi: false);
+        (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -104,14 +96,36 @@ internal sealed class SettingsView
         Show(false);
     }
 
+    // A framed section: one choice, then Save and Cancel.
+    private (long Panel, long Choice, long Buttons) ChoiceSection(string title, string[] names, bool multi)
+    {
+        long panel = tui.Panel(root);
+        tui.SetBorder(panel, true);
+        tui.SetTitle(panel, title);
+        tui.SetSize(panel, NativeMethods.SizeFit);
+
+        long choice = tui.Choice(panel, multi);
+        tui.SetSize(choice, NativeMethods.SizeFit);
+        foreach (string name in names)
+            tui.ChoiceAdd(choice, name);
+
+        long buttons = tui.Buttons(panel);
+        tui.SetSize(buttons, 1);
+        tui.ListAdd(buttons, "Save");
+        tui.ListAdd(buttons, "Cancel");
+        tui.SetVisible(panel, false);
+        return (panel, choice, buttons);
+    }
+
     public void Show(bool visible)
     {
         tui.SetVisible(root, visible);
         EndpointOpen = false;
-        StyleOpen = false;
+        if (openSection != 0)
+            tui.SetVisible(openSection, false);
+        openSection = 0;
         tui.SetVisible(list, true);
         tui.SetVisible(endpoint, false);
-        tui.SetVisible(style, false);
         if (visible)
             tui.Focus(list);
     }
@@ -122,8 +136,15 @@ internal sealed class SettingsView
         if (e.Type == EventType.Activate && e.Handle == list) {
             if (e.Index == 0)
                 OpenEndpoint();
-            else if (e.Index == 1)
-                OpenStyle();
+            else if (e.Index == 1) {
+                Open(style, styles);
+                tui.ChoiceCheck(styles, (int)settings.Style);
+            }
+            else if (e.Index == 2) {
+                Open(ui, uiOptions);
+                for (int i = 0; i < UiOptions.Names.Length; ++i)
+                    tui.ChoiceCheck(uiOptions, i, settings.Ui.Get(i));
+            }
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
@@ -133,9 +154,11 @@ internal sealed class SettingsView
                 Show(true);
             return true;
         }
-        if (e.Type == EventType.Activate && e.Handle == styleButtons) {
-            if (e.Index == 0)
+        if (e.Type == EventType.Activate && (e.Handle == styleButtons || e.Handle == uiButtons)) {
+            if (e.Index == 0 && e.Handle == styleButtons)
                 SaveStyle();
+            else if (e.Index == 0)
+                SaveUi();
             else
                 Show(true);
             return true;
@@ -164,13 +187,19 @@ internal sealed class SettingsView
         tui.Focus(url);
     }
 
-    private void OpenStyle()
+    private void Open(long section, long choice)
     {
-        StyleOpen = true;
+        openSection = section;
         tui.SetVisible(list, false);
-        tui.SetVisible(style, true);
-        tui.ChoiceCheck(styles, (int)settings.Style);
-        tui.Focus(styles);
+        tui.SetVisible(section, true);
+        tui.Focus(choice);
+    }
+
+    private void SaveUi()
+    {
+        for (int i = 0; i < UiOptions.Names.Length; ++i)
+            settings.Ui.Set(i, tui.ChoiceChecked(uiOptions, i));
+        Write();
     }
 
     private void SaveStyle()

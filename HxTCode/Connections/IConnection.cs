@@ -17,12 +17,17 @@ public sealed record ToolResult(string Text, string Summary, bool Ok);
 // A tool the model may call: its name, what it does, and a JSON schema for its arguments.
 public sealed record ToolSpec(string Name, string Description, JsonObject Parameters);
 
-// Answer text, the model thinking out loud, a tool call, or what a tool answered.
-public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult }
+// What the server said about a request so far: the prompt's tokens (cached ones included), the
+// answer's, and how fast each went (0 when it doesn't say).
+public sealed record ChatStats(int PromptTokens, int CachedTokens, int OutputTokens, double PromptPerSecond = 0, double OutputPerSecond = 0);
+
+// Answer text, the model thinking out loud, a tool call, what a tool answered, or the request's stats.
+public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats }
 
 // For a tool call, Text is a short title ("Read App.cs"); for a tool result, it is the tool's text.
-public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? Call = null, ToolResult? Result = null)
+public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? Call = null, ToolResult? Result = null, ChatStats? Stats = null)
 {
+    public static ChatChunk Usage(ChatStats stats) => new(ChunkKind.Stats, "", Stats: stats);
     public static ChatChunk Answer(string text) => new(ChunkKind.Text, text);
     public static ChatChunk Thought(string text) => new(ChunkKind.Reasoning, text);
     public static ChatChunk ToolUse(ToolCall call, string title = "") => new(ChunkKind.ToolCall, title, call);
@@ -45,4 +50,7 @@ public interface IConnection
     // the model may ask for them: each ask comes as one ToolCall chunk once it has fully arrived.
     IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
         CancellationToken cancel = default);
+
+    // How many tokens the model's context holds, when the server says.
+    Task<int?> ContextSizeAsync(CancellationToken cancel = default) => Task.FromResult<int?>(null);
 }
