@@ -56,6 +56,8 @@ internal sealed class ChatView
     // A list above the prompt to pick from: the history, the saved sessions.
     public long Picker { get; }
     public bool PickerOpen => onPick != null;
+    // The "/" list: built-in commands and the user's own.
+    public long CommandPicker { get; }
     // The "@" file list, and the paths it picks from (listed again with each new "@").
     public long MentionPicker { get; }
     private IReadOnlyList<string> mentionPaths = [];
@@ -155,10 +157,9 @@ internal sealed class ChatView
         tui.SetVisible(todoView, false);
 
         // Pops up right above the prompt.
-        long commands = tui.Completer(parent, '/', atStart: true);
-        tui.CompleterSubmits(commands, true);
-        foreach (var command in Commands.All)
-            tui.CompleterAdd(commands, command.Name, command.Description);
+        CommandPicker = tui.Completer(parent, '/', atStart: true);
+        tui.CompleterSubmits(CommandPicker, true);
+        FillCommands([]);
         // "@" in any word: the project's files and folders, refilled as the word changes.
         MentionPicker = tui.Completer(parent, '@', atStart: false);
 
@@ -208,10 +209,17 @@ internal sealed class ChatView
         tui.SetSize(Prompt, 0, 1);
         // Shift+Tab changes the permission mode.
         tui.SetShiftTabToApp(Prompt, true);
-        tui.CompleterAttach(commands, Prompt);
+        tui.CompleterAttach(CommandPicker, Prompt);
         tui.CompleterAttach(MentionPicker, Prompt);
 
         Welcome();
+    }
+
+    public void FillCommands(IReadOnlyList<CustomCommand> custom)
+    {
+        tui.CompleterClear(CommandPicker);
+        foreach (var (name, description) in CustomCommands.Suggestions(custom))
+            tui.CompleterAdd(CommandPicker, name, description);
     }
 
     // A new style: the prompt box takes its colors and effect, and the messages are drawn again in
@@ -1502,7 +1510,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", palette.Dim, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before, **Shift+Tab** changes what the tools may do without asking.");
+        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands (add your own as `.hxtcode/commands/<name>.md`), `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before, **Shift+Tab** changes what the tools may do without asking.");
     }
 
     private long Add(long message, string text)

@@ -23,6 +23,9 @@ internal sealed class App
     // The empty rows under the chat while its messages don't fill the screen.
     private readonly long filler;
     private bool inSettings;
+    // Where the user's own slash commands come from: the project's .hxtcode/commands and this folder.
+    private readonly string projectRoot;
+    private readonly string userCommands = Home.CommandsFolder(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
     private readonly LongTurns turns = new();
@@ -35,9 +38,11 @@ internal sealed class App
         this.tui = tui;
         this.settings = settings;
         this.jobs = jobs;
+        projectRoot = workspace.Root;
 
         long root = tui.Root;
         chat = new ChatView(tui, root, workspace, sessions, jobs, mcp, userMcpPath, () => SearchProviders.From(settings.Web));
+        chat.FillCommands(LoadCommands());
         jobs.Changed += () => tui.Post(ShowStatus);
         chat.Monitors.Changed += () => tui.Post(ShowStatus);
         // Monitor events start turns on their own, with the connection of the moment.
@@ -238,6 +243,12 @@ internal sealed class App
             chat.FillMentions(e.Text ?? "");
             return;
         }
+        // A fresh "/": the command files are read again, so new ones show up.
+        if (e.Type == EventType.Query && e.Handle == chat.CommandPicker) {
+            if (string.IsNullOrEmpty(e.Text))
+                chat.FillCommands(LoadCommands());
+            return;
+        }
         if (e.Type == EventType.Copy) {
             tui.Toast("Copied", 1500);
             return;
@@ -304,6 +315,18 @@ internal sealed class App
             Escape();
     }
 
+    private IReadOnlyList<CustomCommand> LoadCommands() => CustomCommands.Load(projectRoot, userCommands);
+
+    // The command file's text, arguments put in, goes as the message.
+    private void RunOwn(CustomCommand command, string arguments)
+    {
+        string message = command.Expand(arguments).Trim();
+        if (message.Length == 0)
+            tui.Toast($"/{command.Name} has no text");
+        else
+            chat.Send(settings.Connection, message);
+    }
+
     // Esc stops an answer; else twice clears the prompt; on an empty prompt it opens the list to go
     // back to before one of the user's messages.
     private void Escape()
@@ -350,6 +373,9 @@ internal sealed class App
             break;
         case Command.Quit:
             tui.Stop();
+            break;
+        case Command.Unknown when CustomCommands.Find(LoadCommands(), text) is { } own:
+            RunOwn(own, CustomCommands.Parse(text)!.Value.Arguments);
             break;
         case Command.Unknown:
             tui.Toast($"Unknown command {text.Trim()}");

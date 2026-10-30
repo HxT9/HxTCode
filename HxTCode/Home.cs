@@ -15,4 +15,7 @@ public static class Home
 
     public static string SessionsRoot(string? home, string userProfile) =>
         string.IsNullOrEmpty(home) ? Path.Combine(userProfile, ".HxTCode") : home;
+
+    // The user's own slash commands, one <name>.md each, next to the sessions.
+    public static string CommandsFolder(string? home, string userProfile) => Path.Combine(SessionsRoot(home, userProfile), "commands");
 }
