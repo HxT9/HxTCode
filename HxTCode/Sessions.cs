@@ -58,7 +58,7 @@ public sealed class SessionStore
 
     // ~/.HxTCode
     public static string DefaultRoot =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".HxTCode");
+        Home.SessionsRoot(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
     // The folder's full path with everything but letters and digits made a '-'.
     public static string Key(string workDir)
