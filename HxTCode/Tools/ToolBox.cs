@@ -38,14 +38,22 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     private volatile bool changesAllowed;
     private readonly List<string> changeFolders = [];
 
+    // Asks the user whether a command may run. Without it, none may.
+    public Func<CommandAsk, CancellationToken, Task<Approval>>? ConfirmCommand { get; set; }
+    // A running command's output as it comes, by tool call id (on a thread pool thread).
+    public Action<string, string>? Output { get; set; }
+    // The command prefixes the user said not to ask about again.
+    public CommandRules Commands { get; } = new();
+
     // Looking only: read files, find them by name, search inside them.
     public static ToolBox ReadOnly(Workspace workspace) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
 
-    // Looking, and changing files with the user's OK.
-    public static ToolBox Coding(Workspace workspace) =>
+    // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK.
+    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
-            new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace)], workspace);
+            new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace),
+            new CommandTool(folder ?? (() => workspace.Root))], workspace);
 
     public string Title(ToolCall call)
     {
@@ -62,6 +70,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
         if (tool is IChangeTool changer)
             return await ChangeAsync(changer, arguments, cancel);
+        if (tool is CommandTool command)
+            return await CommandAsync(command, call.Id, arguments, cancel);
         // Folders allowed for this call only.
         var once = new List<string>();
         try {
@@ -110,6 +120,34 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 : new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
+            return Failed(e.Message);
+        }
+    }
+
+    // Asks about the command, unless its prefixes were allowed, then runs it.
+    private async Task<ToolResult> CommandAsync(CommandTool tool, string id, JsonObject arguments, CancellationToken cancel)
+    {
+        CommandPlan plan;
+        try {
+            plan = tool.Plan(arguments);
+        }
+        catch (ToolException e) {
+            return Failed(e.Message);
+        }
+        if (!Commands.Allows(plan.Command)) {
+            if (ConfirmCommand == null)
+                return Failed("Running commands needs the user's OK, and there is nobody to ask.");
+            IReadOnlyList<string> prefixes = Commands.Missing(plan.Command) ?? [];
+            Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes), cancel);
+            if (answer == Approval.Deny)
+                return Failed("The user did not allow running this command.");
+            if (answer == Approval.Always)
+                Commands.Allow(prefixes);
+        }
+        try {
+            return await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel);
+        }
+        catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
             return Failed(e.Message);
         }
     }

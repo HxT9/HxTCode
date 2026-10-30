@@ -25,6 +25,8 @@ internal sealed class ChatView
     private readonly List<long> items = [];
     private readonly InputHistory history = new();
     private CancellationTokenSource? streaming;
+    // The answer streaming in, for a running command's output.
+    private TuiReplyView? live;
     // What a pick in the open picker does.
     private Action<int>? onPick;
 
@@ -70,9 +72,11 @@ internal sealed class ChatView
         this.store = store;
         this.workspace = workspace;
         shellFolder = workspace.Root;
-        tools = ToolBox.Coding(workspace);
+        tools = ToolBox.Coding(workspace, () => shellFolder);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
+        tools.ConfirmCommand = ConfirmCommand;
+        tools.Output = (id, piece) => tui.Post(() => live?.ToolOutput(id, piece));
         systemPrompt = SystemPrompt(workspace);
         session = NewSession(sessionId);
         foreach (string input in store.Inputs())
@@ -199,7 +203,9 @@ internal sealed class ChatView
 
         long you = Add(tui.Message(Log, "you", palette.User), prompt);
         long message = Add(tui.Message(Log, ModelName(connection), palette.Agent), "");
-        var reply = new ReplyStream(new TuiReplyView(tui, message, palette));
+        var view = new TuiReplyView(tui, message, palette);
+        live = view;
+        var reply = new ReplyStream(view);
         tui.SetText(Spinner, Processing(null));
         lastSpeed = null;
         tui.SetVisible(Spinner, true);
@@ -219,7 +225,10 @@ internal sealed class ChatView
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
                 stopped = true;
-                tui.Post(() => reply.Note("\n(stopped)", palette.Error, Dim));
+                tui.Post(() => {
+                    view.StopTools();
+                    reply.Note("\n(stopped)", palette.Error, Dim);
+                });
             }
             catch (Exception e) {
                 error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
@@ -234,6 +243,8 @@ internal sealed class ChatView
                 reply.Finish();
                 tui.SetVisible(Spinner, false);
                 streaming = null;
+                if (live == view)
+                    live = null;
                 cancel.Dispose();
                 RedrawIfRestyled();
             });
@@ -266,7 +277,8 @@ internal sealed class ChatView
             ShellRun? run = null;
             string? error = null;
             try {
-                run = await Shell.RunAsync(command, folder, piece => tui.Post(() => AppendOutput(output, piece)), cancel.Token);
+                run = await Shell.RunAsync(command, folder,
+                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))), cancel.Token);
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
                 error = "(stopped)";
@@ -382,25 +394,66 @@ internal sealed class ChatView
         public void AppendNote(string note, int color, int attrs) => tui.AppendStyled(text, note, color, attrs);
 
         // Folded cards: the title says what ran and how it went, the inside shows the start of the output.
-        private readonly Dictionary<string, (long Card, string Title)> tools = [];
+        // A command's output shows inside while it runs (its line count in the title).
+        private sealed class Card(long view, string title)
+        {
+            public long View { get; } = view;
+            public string Title { get; } = title;
+            public long Output { get; set; }
+            public int Lines { get; set; }
+            public int Shown { get; set; }
+        }
+
+        private readonly Dictionary<string, Card> tools = [];
 
         public void BeginTool(ToolCall call, string title)
         {
             long card = tui.Expander(message, "… " + title);
             tui.ExpanderMarkColor(card, palette.User);
             tui.SetFocusable(card, false);
-            tools[call.Id] = (card, title);
+            tools[call.Id] = new Card(card, title);
+        }
+
+        public void ToolOutput(string id, string piece)
+        {
+            if (!tools.TryGetValue(id, out Card? card))
+                return;
+            card.Lines += piece.Count(c => c == '\n');
+            tui.SetTitle(card.View, $"… {card.Title} · {ReadFileTool.Plural(card.Lines, "line")}");
+            if (card.Shown > LiveChars)
+                return;
+            if (card.Output == 0) {
+                card.Output = tui.TextView(card.View);
+                tui.SetFocusable(card.Output, false);
+            }
+            card.Shown += piece.Length;
+            tui.AppendStyled(card.Output, card.Shown > LiveChars ? "… (more output)\n" : piece, palette.Dim);
         }
 
         public void EndTool(ToolCall call, ToolResult result)
         {
-            if (!tools.Remove(call.Id, out var tool))
+            if (!tools.Remove(call.Id, out Card? card))
                 return;
-            tui.SetTitle(tool.Card, $"{(result.Ok ? "✓" : "✗")} {tool.Title} · {result.Summary}");
-            long output = tui.TextView(tool.Card);
-            tui.SetFocusable(output, false);
+            tui.SetTitle(card.View, $"{(result.Ok ? "✓" : "✗")} {card.Title} · {result.Summary}");
+            long output = card.Output;
+            if (output == 0) {
+                output = tui.TextView(card.View);
+                tui.SetFocusable(output, false);
+            }
+            else
+                tui.SetText(output, "");
             tui.AppendStyled(output, Preview(result.Text), result.Ok ? palette.Dim : palette.Error);
         }
+
+        // The answer was stopped: tools still running (or waiting for an OK) say so.
+        public void StopTools()
+        {
+            foreach (Card card in tools.Values)
+                tui.SetTitle(card.View, $"✗ {card.Title} · stopped");
+            tools.Clear();
+        }
+
+        private const int LiveChars = 20_000;
 
         private static string Preview(string text)
         {
@@ -423,7 +476,10 @@ internal sealed class ChatView
         "or, with an absolute path, outside it; " +
         "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
         "When the user mentions a file or folder as @path, its content (or listing) comes attached below their message. " +
-        "You cannot run commands. " +
+        $"You can run shell commands ({(OperatingSystem.IsWindows() ? "cmd.exe on Windows" : "sh")}) with run_command, " +
+        "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
+        "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +
+        "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +
         "The user can run shell commands themselves; you see those with their output.";
 
     public void Stop() => streaming?.Cancel();
@@ -674,6 +730,19 @@ internal sealed class ChatView
                 cancel, () => ShowDetails(title, full, diff), HideDetails);
     }
 
+    // The model wants to run a command: it shows with the folder it runs in. "Don't ask again" is
+    // offered when every part of it has a prefix to allow.
+    private Task<Approval> ConfirmCommand(CommandAsk ask, CancellationToken cancel)
+    {
+        (string, int)[] lines = ask.Command.Split('\n').Select((line, i) => ((i == 0 ? "$ " : "  ") + line.TrimEnd('\r'), palette.Shell)).ToArray();
+        void Shown() => ShowDetails("Run a command", ask.Folder, lines);
+        if (ask.Prefixes.Count == 0)
+            return AskUser("Run this command?", ["Yes", "No"], cancel, Shown, HideDetails, [Approval.Once, Approval.Deny]);
+        string prefixes = string.Join(", ", ask.Prefixes.Select(p => $"`{p}`"));
+        return AskUser("Run this command?", ["Yes", $"Yes, and don't ask again for {prefixes} commands until HxTCode closes", "No"],
+            cancel, Shown, HideDetails);
+    }
+
     private const int DetailRows = 15;
 
     // The box above a question: the full path in bold (wrapped when long), then `lines`.
@@ -703,9 +772,12 @@ internal sealed class ChatView
         }
     }
 
-    // Once, Always or Deny, as the three rows say. `shown` and `closed` go with the question.
-    private async Task<Approval> AskUser(string title, string[] rows, CancellationToken cancel, Action? shown = null, Action? closed = null)
+    // Once, Always or Deny, as the three rows say (or as `answers` says, row by row). `shown` and
+    // `closed` go with the question.
+    private async Task<Approval> AskUser(string title, string[] rows, CancellationToken cancel, Action? shown = null, Action? closed = null,
+        Approval[]? answers = null)
     {
+        answers ??= [Approval.Once, Approval.Always, Approval.Deny];
         var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
         int asked = 0;
         tui.Post(() => {
@@ -716,7 +788,7 @@ internal sealed class ChatView
                 index => {
                     closed?.Invoke();
                     TurnStarted?.Invoke();
-                    answer.TrySetResult(index switch { 0 => Approval.Once, 1 => Approval.Always, _ => Approval.Deny });
+                    answer.TrySetResult(index < answers.Length ? answers[index] : Approval.Deny);
                 },
                 () => {
                     closed?.Invoke();

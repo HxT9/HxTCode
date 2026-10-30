@@ -41,8 +41,21 @@ public static class Shell
     public static string ForModel(ShellRun run) =>
         $"I ran a shell command in {(run.Folder.Length > 0 ? run.Folder : "the project folder")}:\n$ {run.Command}\nIt ended with exit code {run.ExitCode}. Output:\n```\n{run.Output.TrimEnd('\n')}\n```";
 
-    // Runs `command` with stdin closed, stdout and stderr together. `output` gets each piece as it
-    // comes (on a thread pool thread). Stopping kills the command and everything it started.
+    // Passes pieces on to `output` until `max` characters went by, then says the rest is cut.
+    public static Action<string> Limited(int max, Action<string> output)
+    {
+        int shown = 0;
+        return piece => {
+            if (shown > max)
+                return;
+            shown += piece.Length;
+            output(shown > max ? piece[..Math.Max(0, piece.Length - (shown - max))] + "… (output cut)\n" : piece);
+        };
+    }
+
+    // Runs `command` with stdin closed, stdout and stderr together. `output` gets each line as it
+    // comes (on a thread pool thread, one at a time), all of it; what's returned keeps the start and
+    // the end when it's long. Stopping kills the command and everything it started.
     public static async Task<ShellRun> RunAsync(string command, string folder, Action<string>? output = null,
         CancellationToken cancel = default)
     {
@@ -73,23 +86,16 @@ public static class Shell
             start.ArgumentList.Add(command + "\nhxt_exit=$?\npwd > \"$HXT_WHERE\"\nexit $hxt_exit");
         }
 
-        var text = new StringBuilder();
-        bool cut = false;
+        var text = new HeadTail(MaxOutput);
         void Got(string? piece)
         {
             if (piece == null)
                 return;
             piece += "\n";
             lock (text) {
-                if (cut)
-                    return;
-                if (text.Length + piece.Length > MaxOutput) {
-                    piece = piece[..Math.Max(0, MaxOutput - text.Length)] + "\n… (output cut)\n";
-                    cut = true;
-                }
                 text.Append(piece);
+                output?.Invoke(piece);
             }
-            output?.Invoke(piece);
         }
 
         string? endedIn = null;
@@ -117,6 +123,46 @@ public static class Shell
 
         lock (text)
             return new ShellRun(command, text.ToString(), process.ExitCode, folder, endedIn);
+    }
+
+    // Output that may be long: its first and last `max / 2` characters, with a note where the rest was.
+    public sealed class HeadTail(int max)
+    {
+        private readonly StringBuilder head = new();
+        private readonly StringBuilder tail = new();
+        private long cut;
+
+        public long Length => head.Length + cut + tail.Length;
+
+        public void Append(string piece)
+        {
+            int room = max / 2 - head.Length;
+            if (room > 0) {
+                head.Append(piece.AsSpan(0, Math.Min(room, piece.Length)));
+                piece = piece[Math.Min(room, piece.Length)..];
+            }
+            tail.Append(piece);
+            // Dropped in bulk, so a long run doesn't move the text on every line.
+            if (tail.Length > max) {
+                int drop = tail.Length - max / 2;
+                tail.Remove(0, drop);
+                cut += drop;
+            }
+        }
+
+        public override string ToString()
+        {
+            if (cut == 0 && tail.Length <= max / 2)
+                return head.ToString() + tail;
+            // The kept end starts on a whole line.
+            int over = tail.Length - max / 2;
+            int start = over > 0 ? over : 0;
+            int line = tail.ToString(start, tail.Length - start).IndexOf('\n');
+            if (line >= 0 && line < 200)
+                start += line + 1;
+            long dropped = cut + start;
+            return head + $"\n… (output cut: {dropped} characters) …\n" + tail.ToString(start, tail.Length - start);
+        }
     }
 
     // The folder the shell wrote down (empty when it never got there), and the file gone.

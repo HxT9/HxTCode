@@ -167,6 +167,18 @@ public sealed class ShellRunTests : IDisposable
 
         Assert.True(run.Output.Length <= Shell.MaxOutput + 100);
         Assert.Contains("output cut", run.Output);
+        Assert.Contains("line 20000", run.Output);
+    }
+
+    [Fact]
+    public async Task EveryLineIsPassedOnEvenWhenTheOutputIsCut()
+    {
+        string command = Windows ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'";
+        int lines = 0;
+
+        await Shell.RunAsync(command, temp.Root, _ => ++lines);
+
+        Assert.Equal(20000, lines);
     }
 }
 
