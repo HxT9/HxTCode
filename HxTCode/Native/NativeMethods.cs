@@ -104,6 +104,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_colors")]
     public static partial void SetColors(nint app, CLong panel, int fg, int bg);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_stars")]
+    public static partial void SetStars(nint app, CLong panel, int enabled);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_shrink")]
+    public static partial void SetShrink(nint app, CLong panel, int enabled);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_focusable")]
     public static partial void SetFocusable(nint app, CLong panel, int focusable);
 

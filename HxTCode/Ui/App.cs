@@ -12,6 +12,8 @@ internal sealed class App
     private readonly SettingsView settingsView;
     private readonly long status;
     private readonly long folder;
+    // The empty rows under the chat while its messages don't fill the screen.
+    private readonly long filler;
     private bool inSettings;
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
@@ -25,6 +27,13 @@ internal sealed class App
         chat = new ChatView(tui, root, workspace, sessions);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += ShowStatus;
+        settingsView.Saved += () => chat.SetStyle(settings.Style);
+        chat.SetStyle(settings.Style);
+
+        // Between the chat and the status lines, so those stay at the bottom.
+        filler = tui.Panel(root);
+        tui.SetSize(filler, 0, 1);
+        tui.SetFocusable(filler, false);
 
         status = tui.Status(root);
         tui.SetSize(status, 1);
@@ -50,12 +59,14 @@ internal sealed class App
         inSettings = false;
         settingsView.Show(false);
         chat.Show(true);
+        tui.SetVisible(filler, true);
     }
 
     private void ShowSettings()
     {
         inSettings = true;
         chat.Show(false);
+        tui.SetVisible(filler, false);
         settingsView.Show(true);
     }
 
@@ -97,7 +108,7 @@ internal sealed class App
             if (settingsView.Handle(e))
                 return;
             if (e.Type == EventType.Key && e.Key == Keys.Esc) {
-                if (settingsView.EndpointOpen)
+                if (settingsView.SectionOpen)
                     settingsView.Show(true);
                 else
                     ShowChat();

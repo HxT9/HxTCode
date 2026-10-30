@@ -11,6 +11,7 @@ internal sealed class ChatView
     private const int AgentColor = 0x5FAFFF;
     private const int ErrorColor = 0xFF5F5F;
     private const int ShellColor = 0xD7AF5F;
+    private const int PromptBackground = 0x303030;
 
     private readonly Tui tui;
     private readonly ToolBox tools;
@@ -34,6 +35,10 @@ internal sealed class ChatView
     public long Prompt { get; }
     // "> " before the prompt, "# " while it holds a shell command (then the text is green too).
     private readonly long mark;
+    private readonly long gap;
+    private readonly long promptBox;
+    // The panels that make up the shaded prompt box (the stars go behind all of them).
+    private readonly List<long> shaded = [];
     private bool shellMode;
     // A list above the prompt to pick from: the history, the saved sessions.
     public long Picker { get; }
@@ -56,10 +61,18 @@ internal sealed class ChatView
         foreach (string input in store.Inputs())
             history.Add(input);
 
+        // As tall as the messages, so the prompt sits right under the last one; once they fill the
+        // screen it scrolls and the prompt stays at the bottom.
         Log = tui.ScrollView(parent);
-        tui.SetSize(Log, 0, 1);
+        tui.SetSize(Log, NativeMethods.SizeFit);
+        tui.SetShrink(Log, true);
         tui.SetGap(Log, 1);
         tui.SetFocusable(Log, false);
+
+        // An empty row between the messages and the prompt.
+        gap = tui.Panel(parent);
+        tui.SetSize(gap, 1);
+        tui.SetFocusable(gap, false);
 
         Spinner = tui.Spinner(parent);
         tui.SetSize(Spinner, 1);
@@ -76,24 +89,49 @@ internal sealed class ChatView
         tui.SetBorder(Picker, true);
         tui.SetVisible(Picker, false);
 
-        PromptRow = tui.Panel(parent, row: true);
+        // The prompt on a shaded box, with an empty shaded row above and below it.
+        promptBox = tui.Panel(parent);
+        tui.SetSize(promptBox, NativeMethods.SizeFit);
+        long Shade(long panel)
+        {
+            tui.SetColors(panel, Colors.Default, PromptBackground);
+            shaded.Add(panel);
+            return panel;
+        }
+        void Pad()
+        {
+            long pad = Shade(tui.Panel(promptBox));
+            tui.SetSize(pad, 1);
+            tui.SetFocusable(pad, false);
+        }
+        Shade(promptBox);
+        Pad();
+        PromptRow = Shade(tui.Panel(promptBox, row: true));
         tui.SetSize(PromptRow, NativeMethods.SizeFit);
-        mark = tui.TextView(PromptRow);
-        tui.SetSize(mark, 2);
+        Pad();
+        mark = Shade(tui.TextView(PromptRow));
+        tui.SetSize(mark, 3);
         tui.SetFocusable(mark, false);
-        tui.AppendStyled(mark, ">", AgentColor, attrs: 1);
-        Prompt = tui.TextArea(PromptRow);
+        tui.AppendStyled(mark, " >", AgentColor, attrs: 1);
+        Prompt = Shade(tui.TextArea(PromptRow));
         tui.SetSize(Prompt, 0, 1);
         tui.CompleterAttach(commands, Prompt);
 
         Welcome();
     }
 
+    public void SetStyle(UiStyle style)
+    {
+        foreach (long panel in shaded)
+            tui.SetStars(panel, style == UiStyle.StarryNight);
+    }
+
     public void Show(bool visible)
     {
         ClosePicker();
         tui.SetVisible(Log, visible);
-        tui.SetVisible(PromptRow, visible);
+        tui.SetVisible(gap, visible);
+        tui.SetVisible(promptBox, visible);
         tui.SetVisible(Spinner, visible && Streaming);
         if (visible)
             tui.Focus(Prompt);
@@ -407,8 +445,8 @@ internal sealed class ChatView
             return;
         shellMode = shell;
         tui.SetText(mark, "");
-        tui.AppendStyled(mark, shell ? "#" : ">", shell ? UserColor : AgentColor, attrs: 1);
-        tui.SetColors(Prompt, shell ? UserColor : Colors.Default, Colors.Default);
+        tui.AppendStyled(mark, shell ? " #" : " >", shell ? UserColor : AgentColor, attrs: 1);
+        tui.SetColors(Prompt, shell ? UserColor : Colors.Default, PromptBackground);
     }
 
     // Everything sent from the prompt, commands too. Saved with the session, so it's there next time.

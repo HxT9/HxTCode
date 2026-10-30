@@ -1,11 +1,25 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using HxTCode.Connections;
 
 namespace HxTCode;
 
+// How the app looks. StarryNight puts twinkling stars behind the prompt.
+[JsonConverter(typeof(JsonStringEnumConverter<UiStyle>))]
+public enum UiStyle { Classic, StarryNight }
+
+public static class UiStyles
+{
+    // In the order of the enum, as /settings lists them.
+    public static readonly string[] Names = ["Classic", "Starry night"];
+
+    public static string Name(UiStyle style) => Names[(int)style];
+}
+
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
+    public UiStyle Style { get; set; } = UiStyle.Classic;
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

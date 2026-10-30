@@ -297,7 +297,7 @@ public class NativeLayoutTests
     {
         Assert.True(NativeLibrary.TryLoad("HxTTui", typeof(Tui).Assembly, null, out nint library), "HxTTui native library not found");
         try {
-            foreach (string name in new[] { "HxTTui_create", "HxTTui_post", "HxTTui_choice_set_custom", "HxTTui_completer_create", "HxTTui_status_set_left_color" })
+            foreach (string name in new[] { "HxTTui_create", "HxTTui_post", "HxTTui_choice_set_custom", "HxTTui_completer_create", "HxTTui_status_set_left_color", "HxTTui_set_shrink", "HxTTui_set_stars" })
                 Assert.True(NativeLibrary.TryGetExport(library, name, out _), name);
         }
         finally {

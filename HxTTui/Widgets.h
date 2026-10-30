@@ -74,6 +74,11 @@ public:
     Direction direction = Direction::Column;
     int fixedSize = 0;
     int flex = 1;
+    // With FitContent: gives up rows when the column is too short, so the panels after it still fit.
+    bool shrinks = false;
+    // A night sky behind the panel: single-dot stars that fade in and out (it animates while on).
+    bool stars = false;
+    static constexpr int StarFrameMs = 100;
     bool border = false;
     bool visible = true;
     // Lets the app opt a widget out of focus (e.g. a status bar).
@@ -119,11 +124,13 @@ public:
 
     // Animated widgets: while animating() is true the UI calls animate() on a timer.
     // animate returns true when the widget needs a redraw.
-    virtual bool animating() const { return false; }
-    virtual bool animate(int64_t /*nowMs*/) { return false; }
+    virtual bool animating() const { return stars; }
+    virtual bool animate(int64_t nowMs);
 
 protected:
     void setRect(const Rect& r) { area = r; }
+    // The sky at the last frame, on `r` (cells drawn later cover it).
+    void drawStars(Painter& painter, const Rect& r) const;
     // Size along the main axis of each child when there are `total` cells (0 for hidden ones).
     // `cross` is the other axis, which FitContent children are measured at.
     std::vector<int> childSizes(int total, int cross) const;
@@ -138,6 +145,8 @@ private:
     Panel* parentPanel = nullptr;
     std::vector<std::unique_ptr<Panel>> childPanels;
     Rect area;
+    // The star frame last animated to (time / StarFrameMs).
+    int64_t starFrame = 0;
 };
 
 // A wrapped row: [start, end) indices into the source text.

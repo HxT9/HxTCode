@@ -6,7 +6,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint"];
+    private static readonly string[] Sections = ["Endpoint", "Style"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -20,6 +20,9 @@ internal sealed class SettingsView
     private readonly long url;
     private readonly long model;
     private readonly long buttons;
+    private readonly long style;
+    private readonly long styles;
+    private readonly long styleButtons;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -27,6 +30,8 @@ internal sealed class SettingsView
     private int loadId;
 
     public bool EndpointOpen { get; private set; }
+    public bool SectionOpen => EndpointOpen || StyleOpen;
+    private bool StyleOpen { get; set; }
 
     public event Action? Saved;
 
@@ -76,6 +81,21 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Save");
         tui.ListAdd(buttons, "Cancel");
 
+        style = tui.Panel(root);
+        tui.SetBorder(style, true);
+        tui.SetTitle(style, "Style");
+        tui.SetSize(style, NativeMethods.SizeFit);
+
+        styles = tui.Choice(style);
+        tui.SetSize(styles, NativeMethods.SizeFit);
+        foreach (string name in UiStyles.Names)
+            tui.ChoiceAdd(styles, name);
+
+        styleButtons = tui.Buttons(style);
+        tui.SetSize(styleButtons, 1);
+        tui.ListAdd(styleButtons, "Save");
+        tui.ListAdd(styleButtons, "Cancel");
+
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
         tui.SetFocusable(hint, false);
@@ -88,8 +108,10 @@ internal sealed class SettingsView
     {
         tui.SetVisible(root, visible);
         EndpointOpen = false;
+        StyleOpen = false;
         tui.SetVisible(list, true);
         tui.SetVisible(endpoint, false);
+        tui.SetVisible(style, false);
         if (visible)
             tui.Focus(list);
     }
@@ -100,11 +122,20 @@ internal sealed class SettingsView
         if (e.Type == EventType.Activate && e.Handle == list) {
             if (e.Index == 0)
                 OpenEndpoint();
+            else if (e.Index == 1)
+                OpenStyle();
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
             if (e.Index == 0)
                 Save();
+            else
+                Show(true);
+            return true;
+        }
+        if (e.Type == EventType.Activate && e.Handle == styleButtons) {
+            if (e.Index == 0)
+                SaveStyle();
             else
                 Show(true);
             return true;
@@ -131,6 +162,23 @@ internal sealed class SettingsView
         FillModels(Current.Model);
         LoadModels(Current.Url);
         tui.Focus(url);
+    }
+
+    private void OpenStyle()
+    {
+        StyleOpen = true;
+        tui.SetVisible(list, false);
+        tui.SetVisible(style, true);
+        tui.ChoiceCheck(styles, (int)settings.Style);
+        tui.Focus(styles);
+    }
+
+    private void SaveStyle()
+    {
+        for (int i = 0; i < UiStyles.Names.Length; ++i)
+            if (tui.ChoiceChecked(styles, i))
+                settings.Style = (UiStyle)i;
+        Write();
     }
 
     private void LoadModels(string address)
@@ -192,6 +240,11 @@ internal sealed class SettingsView
         if (address.Length == 0)
             address = LocalOpenAiConnection.DefaultUrl;
         settings.Connection = new LocalOpenAiConnection { Url = address, Model = ChosenModel() };
+        Write();
+    }
+
+    private void Write()
+    {
         try {
             settings.Save(path);
             tui.Toast("Settings saved", 2000, 0x87D787);

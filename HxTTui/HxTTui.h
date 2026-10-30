@@ -186,6 +186,11 @@ extern "C" {
 	// fixed > 0: that many cells along the parent's direction; HXTTUI_SIZE_FIT: as tall as the content.
 	// Otherwise shares leftover space by `flex` weight.
 	HXTTUI_API void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex);
+	// For a HXTTUI_SIZE_FIT panel: when the column is too short it gives up rows (and scrolls, if it's a
+	// scroll view) instead of pushing the panels after it off screen.
+	HXTTUI_API void HxTTui_set_shrink(HxTTuiApp* app, long panel, int enabled);
+	// A night sky behind the panel: dim stars that fade in and out, drawn under its content.
+	HXTTUI_API void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled);
 	HXTTUI_API void HxTTui_set_border(HxTTuiApp* app, long panel, int enabled);
 	HXTTUI_API void HxTTui_set_title(HxTTuiApp* app, long panel, const char* title);
 	HXTTUI_API void HxTTui_set_visible(HxTTuiApp* app, long panel, int visible);

@@ -361,6 +361,20 @@ void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex) {
 	}
 }
 
+void HxTTui_set_shrink(HxTTuiApp* app, long panel, int enabled) {
+	if (Panel* p = findAs<Panel>(app, panel)) {
+		p->shrinks = enabled != 0;
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled) {
+	if (Panel* p = findAs<Panel>(app, panel)) {
+		p->stars = enabled != 0;
+		app->ui.markDirty();
+	}
+}
+
 void HxTTui_set_border(HxTTuiApp* app, long panel, int enabled) {
 	if (Panel* p = findAs<Panel>(app, panel)) {
 		p->border = enabled != 0;

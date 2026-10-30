@@ -316,6 +316,113 @@ public:
     }
 };
 
+// A night sky behind a panel: single-dot braille stars that fade in and out.
+TEST_CLASS(StarsTests)
+{
+    static constexpr int64_t Night = 5000;
+
+    static bool isStar(char32_t ch) { return ch > 0x2800 && ch <= 0x28FF; }
+
+    static ScreenBuffer drawn(const Panel& panel, int width, int height)
+    {
+        ScreenBuffer buffer;
+        buffer.resize(width, height);
+        Painter painter(buffer, { 0, 0, width, height });
+        panel.draw(painter, false);
+        return buffer;
+    }
+
+    static bool sameCell(const ScreenBuffer& a, int ax, const ScreenBuffer& b, int bx, int y)
+    {
+        return a.at(ax, y).ch == b.at(bx, y).ch && a.at(ax, y).style.fg == b.at(bx, y).style.fg;
+    }
+
+public:
+    TEST_METHOD(OffByDefault)
+    {
+        Panel panel(1);
+        panel.layout({ 0, 0, 80, 3 });
+        Assert::IsFalse(panel.animating());
+        ScreenBuffer b = drawn(panel, 80, 3);
+        for (int y = 0; y < 3; ++y)
+            Assert::IsTrue(trimRight(b.row(y)).empty());
+    }
+
+    TEST_METHOD(DimDotsOnTheBackground)
+    {
+        Panel panel(1);
+        panel.stars = true;
+        panel.style.bg = 0x303030;
+        panel.layout({ 0, 0, 80, 3 });
+        Assert::IsTrue(panel.animating());
+        panel.animate(Night);
+        ScreenBuffer b = drawn(panel, 80, 3);
+
+        int stars = 0;
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 80; ++x) {
+                const Cell& cell = b.at(x, y);
+                Assert::IsTrue(cell.ch == U' ' || isStar(cell.ch));
+                Assert::AreEqual<Color>(0x303030, cell.style.bg);
+                if (isStar(cell.ch)) {
+                    ++stars;
+                    Assert::AreNotEqual(DefaultColor, cell.style.fg);
+                }
+            }
+        Assert::IsTrue(stars > 0);
+        Assert::IsTrue(stars < 80 * 3 / 4);
+    }
+
+    TEST_METHOD(TheyTwinkle)
+    {
+        Panel panel(1);
+        panel.stars = true;
+        panel.layout({ 0, 0, 80, 3 });
+        panel.animate(Night);
+        Assert::IsFalse(panel.animate(Night + 1));
+        Assert::IsTrue(panel.animate(Night + Panel::StarFrameMs));
+        ScreenBuffer before = drawn(panel, 80, 3);
+        panel.animate(Night + 1500);
+        ScreenBuffer after = drawn(panel, 80, 3);
+
+        bool changed = false;
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 80; ++x)
+                changed |= !sameCell(before, x, after, x, y);
+        Assert::IsTrue(changed);
+    }
+
+    TEST_METHOD(PanelsSideBySideShowOneSky)
+    {
+        // A cell's star depends on where it is on screen, not on which panel draws it.
+        Panel wide(1), right(2);
+        for (Panel* p : { &wide, &right }) {
+            p->stars = true;
+            p->animate(Night);
+        }
+        wide.layout({ 0, 0, 80, 3 });
+        right.layout({ 40, 0, 40, 3 });
+        ScreenBuffer a = drawn(wide, 80, 3);
+        ScreenBuffer b = drawn(right, 80, 3);
+
+        for (int y = 0; y < 3; ++y)
+            for (int x = 40; x < 80; ++x)
+                Assert::IsTrue(sameCell(a, x, b, x, y));
+    }
+
+    TEST_METHOD(TextCoversThem)
+    {
+        TextArea area(1);
+        area.stars = true;
+        area.setText("hello");
+        area.layout({ 0, 0, 80, 1 });
+        area.animate(Night);
+        ScreenBuffer b = drawn(area, 80, 1);
+
+        Assert::AreEqual(std::u32string(U"hello"), b.row(0).substr(0, 5));
+    }
+};
+
 TEST_CLASS(SpinnerTests)
 {
 public:

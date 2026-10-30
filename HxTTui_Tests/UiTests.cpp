@@ -339,6 +339,51 @@ namespace {
     };
 }
 
+// A fitted panel that shrinks: as tall as its content while there's room, and never pushing the
+// panels after it off screen (a chat log above its prompt).
+TEST_CLASS(ShrinkLayoutTests)
+{
+    struct Chat {
+        Ui ui;
+        Panel* log;
+        Panel* prompt;
+        Panel* filler;
+
+        explicit Chat(int lines)
+        {
+            ui.resize(20, 10);
+            log = ui.create<Panel>(Ui::RootId);
+            log->fixedSize = Panel::FitContent;
+            log->shrinks = true;
+            for (int i = 0; i < lines; ++i)
+                ui.create<Panel>(log->id())->fixedSize = 1;
+            prompt = ui.create<Panel>(Ui::RootId);
+            prompt->fixedSize = 2;
+            filler = ui.create<Panel>(Ui::RootId);
+            ui.render();
+        }
+    };
+
+public:
+    TEST_METHOD(ShortContentLeavesTheRestBelow)
+    {
+        Chat chat(3);
+        Assert::AreEqual(3, chat.log->rect().height);
+        Assert::AreEqual(3, chat.prompt->rect().y);
+        Assert::AreEqual(2, chat.prompt->rect().height);
+        Assert::AreEqual(5, chat.filler->rect().height);
+    }
+
+    TEST_METHOD(LongContentShrinksAndThePromptStays)
+    {
+        Chat chat(15);
+        Assert::AreEqual(8, chat.log->rect().height);
+        Assert::AreEqual(8, chat.prompt->rect().y);
+        Assert::AreEqual(2, chat.prompt->rect().height);
+        Assert::AreEqual(0, chat.filler->rect().height);
+    }
+};
+
 // Arrows no widget uses move the focus to the nearest panel that way.
 TEST_CLASS(ArrowFocusTests)
 {
