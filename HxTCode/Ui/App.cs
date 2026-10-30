@@ -1,4 +1,5 @@
 using HxTCode.Connections;
+using HxTCode.Mcp;
 using HxTCode.Native;
 using HxTCode.Tools;
 
@@ -29,14 +30,14 @@ internal sealed class App
     private readonly Jobs jobs;
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast,
-        PermissionMode? mode = null)
+        McpManager mcp, string userMcpPath, PermissionMode? mode = null)
     {
         this.tui = tui;
         this.settings = settings;
         this.jobs = jobs;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root, workspace, sessions, jobs);
+        chat = new ChatView(tui, root, workspace, sessions, jobs, mcp, userMcpPath);
         jobs.Changed += () => tui.Post(ShowStatus);
         chat.Monitors.Changed += () => tui.Post(ShowStatus);
         // Monitor events start turns on their own, with the connection of the moment.
@@ -333,6 +334,9 @@ internal sealed class App
             break;
         case Command.Compact:
             chat.Compact(settings.Connection, Commands.Argument(text));
+            break;
+        case Command.Mcp:
+            chat.OpenMcp();
             break;
         case Command.Quit:
             tui.Stop();

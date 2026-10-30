@@ -1,4 +1,5 @@
 using HxTCode;
+using HxTCode.Mcp;
 using HxTCode.Native;
 using HxTCode.Tools;
 using HxTCode.Ui;
@@ -32,7 +33,11 @@ string logs = Path.Combine(sessions.Folder, "jobs");
 Jobs.CleanLogs(logs, DateTime.Now);
 var jobs = new Jobs(logs);
 AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSeconds(3));
-_ = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mode);
+// MCP servers: the user's (next to settings.json) and the project's (.mcp.json). They stop when the app does.
+string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+using var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
+_ = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mcp, userMcp, mode);
+mcp.Start();
 tui.Run();
 jobs.StopAll(TimeSpan.FromSeconds(3));
 return 0;

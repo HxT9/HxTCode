@@ -1,4 +1,8 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using HxTCode.Connections;
+using HxTCode.Mcp;
 using HxTCode.Native;
 using HxTCode.Tools;
 
@@ -17,6 +21,8 @@ internal sealed class ChatView
     private readonly string systemPrompt;
     private readonly SessionStore store;
     private readonly Workspace workspace;
+    private readonly McpManager mcp;
+    private readonly string userMcpPath;
     // Where the next "!" command runs: a cd sticks while it stays in the project.
     private string shellFolder;
     // The conversation on screen and the file it's saved in.
@@ -80,12 +86,14 @@ internal sealed class ChatView
     // Commands running in the background.
     private readonly Jobs jobs;
 
-    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs)
+    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs, McpManager mcp, string userMcpPath)
     {
         this.tui = tui;
         this.store = store;
         this.workspace = workspace;
         this.jobs = jobs;
+        this.mcp = mcp;
+        this.userMcpPath = userMcpPath;
         shellFolder = workspace.Root;
         monitors = new Monitors(OnMonitorEvent);
         jobs.Ended += OnJobEnded;
@@ -94,7 +102,12 @@ internal sealed class ChatView
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
         tools.Output = (id, piece) => tui.Post(() => live?.ToolOutput(id, piece));
-        systemPrompt = SystemPrompt(workspace);
+                tools.ConfirmMcp = ConfirmMcp;
+        systemPrompt = SystemPrompt(workspace, mcp.Servers.Count > 0);
+        mcp.Changed += McpChanged;
+        foreach (McpServer server in mcp.Servers)
+            if (server.Status == McpStatus.Connected)
+                tools.Add(server.Tools);
         session = NewSession(sessionId);
         foreach (string input in store.Inputs())
             history.Add(input);
@@ -758,7 +771,7 @@ internal sealed class ChatView
 
     private const int PreviewLines = 20;
 
-    private static string SystemPrompt(Workspace workspace) =>
+    private static string SystemPrompt(Workspace workspace, bool mcp) =>
         "You are HxTCode, a coding assistant in a terminal. The user's project is in " + workspace.Root + ". " +
         "You can look at it with the tools read_file, glob and grep; paths are relative to that folder. " +
         "To look outside it, just call the tool with an absolute path: HxTCode asks the user for you, " +
@@ -776,7 +789,9 @@ internal sealed class ChatView
         "stop_command when you're done. " +
         "To react to a background job's output (errors of a dev server, a test watcher), watch it with monitor: the lines " +
         "you asked for come to you as messages starting with [monitor ...], even while you are idle; they are not from the user. " +
-        "The user can run shell commands themselves; you see those with their output.";
+        "The user can run shell commands themselves; you see those with their output." +
+        (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +
+            "The user approves each call, so just make it." : "");
 
     // Monitor events then wait for the user's next message, so they don't start the model again at once.
     public void Stop()
@@ -1114,6 +1129,64 @@ internal sealed class ChatView
         string prefixes = string.Join(", ", ask.Prefixes.Select(p => $"`{p}`"));
         return AskUser(question, ["Yes", $"Yes, and don't ask again for {prefixes} commands until HxTCode closes", "No"],
             cancel, Shown, HideDetails);
+    }
+
+    // The model wants an MCP tool: the server, the tool and the arguments show above the question.
+    private Task<Approval> ConfirmMcp(McpTool tool, JsonObject arguments, CancellationToken cancel)
+    {
+        var pretty = new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        (string, int)[] lines = arguments.ToJsonString(pretty)
+            .Split('\n').Select(line => (line.TrimEnd('\r'), palette.Dim)).ToArray();
+        return AskUser("Run this MCP tool?", ["Yes", "Yes, and don't ask again for this tool until HxTCode closes", "No"],
+            cancel, () => ShowDetails("MCP · " + tool.Spec.Name, $"server {tool.Server.Name} · tool {tool.Info.Name}", lines), HideDetails);
+    }
+
+    // A server connected (its tools join the model's) or failed (a toast says so).
+    private void McpChanged(McpServer server)
+    {
+        if (server.Status == McpStatus.Connected)
+            tools.Add(server.Tools);
+        else if (server.Status == McpStatus.Failed)
+            tui.Post(() => tui.Toast($"MCP server {server.Name} failed · /mcp for details", 4000, palette.Error));
+    }
+
+    // /mcp: the servers and how they are; picking one lists its tools (or why it failed).
+    public void OpenMcp()
+    {
+        IReadOnlyList<McpServer> servers = mcp.Servers;
+        if (servers.Count == 0) {
+            tui.Toast($"No MCP servers. Add them to {userMcpPath} or .mcp.json in the project.", 6000);
+            return;
+        }
+        int width = servers.Max(s => s.Name.Length);
+        OpenPicker("MCP servers · Enter: tools · Esc: close", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
+            index => OpenMcpServer(servers[index]));
+    }
+
+    private static string McpState(McpServer server) => server.Status switch {
+        McpStatus.Connected => "connected · " + ReadFileTool.Plural(server.Tools.Count, "tool"),
+        McpStatus.Failed => "failed: " + Shorten((server.Error ?? "").Split('\n')[0], 60),
+        _ => "connecting…",
+    };
+
+    private void OpenMcpServer(McpServer server)
+    {
+        switch (server.Status) {
+        case McpStatus.Failed:
+            OpenPicker($"{server.Name} · failed · Esc: close", (server.Error ?? "").Split('\n'), 0, _ => { });
+            break;
+        case McpStatus.Connecting:
+            tui.Toast($"{server.Name} is still connecting");
+            break;
+        default:
+            var list = server.Tools;
+            int width = list.Count == 0 ? 0 : list.Max(t => t.Info.Name.Length);
+            OpenPicker($"{server.Name} · {ReadFileTool.Plural(list.Count, "tool")} · Esc: close",
+                list.Count == 0 ? ["(no tools)"]
+                    : list.Select(t => t.Info.Name.PadRight(width) + "  " + Shorten(t.Info.Description.Split('\n')[0].Trim(), 70)),
+                0, _ => { });
+            break;
+        }
     }
 
     private const int DetailRows = 15;

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using HxTCode.Connections;
+using HxTCode.Mcp;
 
 namespace HxTCode.Tools;
 
@@ -15,7 +16,7 @@ public interface ITool
 }
 
 // What the user says to a tool looking outside the workspace (Always: that folder) or changing a
-// file (Always: every change). Always lasts until the app closes.
+// file (Always: every change) or running an MCP tool (Always: that tool). Always lasts until the app closes.
 public enum Approval { Deny, Once, Always }
 
 // The tools the model may use, and the one place that runs them. A tool that fails answers with
@@ -25,9 +26,30 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // Asks before looking twice at the same call, then gives up.
     private const int MaxAsks = 3;
 
+    // Locked: MCP servers add their tools while a chat may be reading them.
     private readonly Dictionary<string, ITool> byName = tools.ToDictionary(t => t.Spec.Name);
 
-    public IReadOnlyList<ToolSpec> Specs => byName.Values.Select(t => t.Spec).ToList();
+    public IReadOnlyList<ToolSpec> Specs
+    {
+        get {
+            lock (byName)
+                return byName.Values.Select(t => t.Spec).ToList();
+        }
+    }
+
+    // More tools (an MCP server's, once it's connected); a name already there keeps its tool.
+    public void Add(IEnumerable<ITool> more)
+    {
+        lock (byName)
+            foreach (ITool tool in more)
+                byName.TryAdd(tool.Spec.Name, tool);
+    }
+
+    private ITool? Find(string name)
+    {
+        lock (byName)
+            return byName.GetValueOrDefault(name);
+    }
 
     // The mode (Shift+Tab) that may allow requests without asking the user.
     public PermissionPolicy Policy { get; } = new();
@@ -47,6 +69,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public Action<string, string>? Output { get; set; }
     // The command prefixes the user said not to ask about again.
     public CommandRules Commands { get; } = new();
+    // Asks the user whether an MCP tool may run with these arguments. Without it, none may.
+    public Func<McpTool, JsonObject, CancellationToken, Task<Approval>>? ConfirmMcp { get; set; }
+    // The MCP tools the user said yes to until the app closes.
+    private readonly HashSet<string> mcpAllowed = [];
 
     // Looking only: read files, find them by name, search inside them.
     public static ToolBox ReadOnly(Workspace workspace) =>
@@ -71,15 +97,15 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     public string Title(ToolCall call)
     {
-        if (!byName.TryGetValue(call.Name, out ITool? tool))
+        if (Find(call.Name) is not { } tool)
             return call.Name;
         return Arguments(call) is { } arguments ? tool.Title(arguments) : tool.Spec.Name;
     }
 
     public async Task<ToolResult> RunAsync(ToolCall call, CancellationToken cancel = default)
     {
-        if (!byName.TryGetValue(call.Name, out ITool? tool))
-            return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", byName.Keys)}.");
+        if (Find(call.Name) is not { } tool)
+            return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", Specs.Select(s => s.Name))}.");
         if (Arguments(call) is not { } arguments)
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
         if (tool is IChangeTool changer)
@@ -88,6 +114,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return await CommandAsync(command, call.Id, arguments, cancel);
         if (tool is MonitorTool monitor)
             return await MonitorAsync(monitor, arguments, cancel);
+        if (tool is McpTool mcp)
+            return await McpAsync(mcp, arguments, cancel);
         // Folders allowed for this call only, and what the mode allowed on its own (for the card).
         var once = new List<string>();
         string? note = null;
@@ -167,6 +195,33 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return Noted(await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel), note);
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
+            return Failed(e.Message);
+        }
+    }
+
+    // Asks first (unless the mode allows it, or the user said yes for good to this tool), then calls the server.
+    private async Task<ToolResult> McpAsync(McpTool tool, JsonObject arguments, CancellationToken cancel)
+    {
+        bool allowed;
+        lock (mcpAllowed)
+            allowed = mcpAllowed.Contains(tool.Spec.Name);
+        string? note = null;
+        if (!allowed) {
+            var request = new PermissionRequest(PermissionKind.Mcp, tool.Spec.Name,
+                $"MCP server {tool.Server.Name}, tool {tool.Info.Name}\nArguments: {arguments.ToJsonString()}");
+            (Approval? answer, note) = await PermitAsync(request, ConfirmMcp is { } confirm ? c => confirm(tool, arguments, c) : null, cancel);
+            if (answer == null)
+                return Failed("MCP tools need the user's OK, and there is nobody to ask.");
+            if (answer == Approval.Deny)
+                return Failed($"The user did not allow {tool.Spec.Name} to run.");
+            if (answer == Approval.Always)
+                lock (mcpAllowed)
+                    mcpAllowed.Add(tool.Spec.Name);
+        }
+        try {
+            return Noted(await tool.CallAsync(arguments, cancel), note);
+        }
+        catch (Exception e) when (e is McpException or ToolException) {
             return Failed(e.Message);
         }
     }
