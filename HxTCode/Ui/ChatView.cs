@@ -87,6 +87,7 @@ internal sealed class ChatView
 
         Picker = tui.List(parent);
         tui.SetBorder(Picker, true);
+        tui.ListFilterable(Picker, true);
         tui.SetVisible(Picker, false);
 
         // The prompt on a shaded box, with an empty shaded row above and below it.
@@ -385,7 +386,7 @@ internal sealed class ChatView
             tui.Toast("No other saved sessions in this folder");
             return;
         }
-        OpenPicker("Sessions · Enter: resume · Esc: close",
+        OpenPicker("Sessions · type: filter · Enter: resume · Esc: close",
             sessions.Select(s => $"{s.Updated:dd MMM HH:mm}  {Shorten(s.Title, 50)}  · {s.Messages} messages"),
             0, index => Resume(connection, sessions[index].Id));
     }
@@ -481,7 +482,7 @@ internal sealed class ChatView
             return;
         }
         var entries = history.Entries.ToList();
-        OpenPicker("History · Enter: pick · Esc: close", entries.Select(e => e.ReplaceLineEndings(" ⏎ ")),
+        OpenPicker("History · type: filter · Enter: pick · Esc: close", entries.Select(e => e.ReplaceLineEndings(" ⏎ ")),
             entries.Count - 1, index => {
                 SetPrompt(entries[index]);
                 history.Reset();
