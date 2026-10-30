@@ -6,7 +6,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications"];
+    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -30,6 +30,9 @@ internal sealed class SettingsView
     private readonly long notify;
     private readonly long notifyButtons;
     private readonly long notifyAfter;
+    private readonly long compact;
+    private readonly long compactChoice;
+    private readonly long compactButtons;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -104,6 +107,7 @@ internal sealed class SettingsView
                 tui.SetTitle(notifySeconds, "Long means more than (seconds)");
             });
         notifyAfter = notifySeconds;
+        (compact, compactChoice, compactButtons) = ChoiceSection("Auto-compact", Compaction.ChoiceNames(), multi: false);
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -181,11 +185,22 @@ internal sealed class SettingsView
                 tui.ChoiceCheck(notify, (int)settings.Ui.Notify);
                 tui.SetText(notifyAfter, settings.Ui.NotifyAfterSeconds.ToString());
             }
+            else if (e.Index == 4) {
+                Open(compact, compactChoice);
+                tui.ChoiceCheck(compactChoice, Compaction.Choice(settings.Compact));
+            }
             return true;
         }
         if (e.Type == EventType.Submit && e.Handle == notifyAfter) {
             // The box empties itself on Enter: put the number back.
             tui.SetText(notifyAfter, e.Text ?? "");
+            return true;
+        }
+        if (e.Type == EventType.Activate && e.Handle == compactButtons) {
+            if (e.Index == 0)
+                SaveCompact();
+            else
+                Show(true);
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
@@ -258,6 +273,14 @@ internal sealed class SettingsView
             if (tui.ChoiceChecked(notify, i))
                 settings.Ui.Notify = (NotifyMode)i;
         settings.Ui.NotifyAfterSeconds = NotifyModes.Seconds(tui.GetText(notifyAfter), settings.Ui.NotifyAfterSeconds);
+        Write();
+    }
+
+    private void SaveCompact()
+    {
+        for (int i = 0; i <= Compaction.Percents.Length; ++i)
+            if (tui.ChoiceChecked(compactChoice, i))
+                Compaction.Choose(settings.Compact, i);
         Write();
     }
 

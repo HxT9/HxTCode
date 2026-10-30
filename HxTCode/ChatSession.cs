@@ -216,6 +216,47 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         }
     }
 
+    // There is more than a summary to compact.
+    public bool CanCompact => messages.Any(m => !Compaction.IsSummary(m));
+
+    // Asks the model (without tools) for a summary of the conversation, then keeps only that, as one
+    // message (it joins the history through Added). `focus` says what to keep most. Stopped or failed,
+    // the history stays as it was. Returns the summary.
+    public async Task<string> CompactAsync(IConnection connection, string? focus = null, CancellationToken cancel = default)
+    {
+        var summary = new StringBuilder();
+        ChatStats? live = null;
+        try {
+            await foreach (ChatChunk chunk in connection.ChatAsync(Compaction.Request(messages, focus), null, cancel)) {
+                if (chunk.Kind == ChunkKind.Stats && chunk.Stats is { } stats) {
+                    live = stats;
+                    UsageChanged?.Invoke(Usage.Plus(stats, live: true));
+                }
+                else if (chunk.Kind == ChunkKind.Text)
+                    summary.Append(chunk.Text);
+            }
+        }
+        finally {
+            if (live != null) {
+                Usage = Usage.Plus(live, live: false);
+                UsageChanged?.Invoke(Usage);
+            }
+        }
+        cancel.ThrowIfCancellationRequested();
+        string text = summary.ToString().Trim();
+        if (text.Length == 0)
+            throw new ConnectionException("The model gave no summary; nothing was compacted.");
+
+        SessionEntry entry = SessionEntry.Compact(text);
+        messages.Clear();
+        messages.Add(entry.Message);
+        // A guess until the next request counts it: the system prompt and the summary.
+        Usage = Usage with { Context = Compaction.Tokens((systemPrompt ?? "") + entry.Message.Content), Live = null };
+        UsageChanged?.Invoke(Usage);
+        Added?.Invoke(entry);
+        return text;
+    }
+
     // Every tool call needs an answer, or the server refuses the next request.
     private static void AnswerUnrun(List<ChatMessage> turn, string why)
     {

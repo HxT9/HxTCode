@@ -63,6 +63,7 @@ public sealed class Settings
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
     public UiStyle Style { get; set; } = UiStyle.Classic;
     public UiOptions Ui { get; set; } = new();
+    public CompactOptions Compact { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

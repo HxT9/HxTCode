@@ -60,6 +60,11 @@ internal sealed class ChatView
     public bool ShowSpeed { get; set; } = true;
     // The running answer's last speeds, shown under it once it's done.
     private ChatStats? lastSpeed;
+    // What the spinner says the model is doing.
+    private string busy = "Processing...";
+    // The model's context size once known, and when to compact before a prompt.
+    public int? ContextSize { get; set; }
+    public CompactOptions AutoCompact { get; set; } = new();
     public event Action? ShellFolderChanged;
     // The model (or a "!" command) starts working for the user, and stops: done, failed, or with a
     // question for them. A stop with Esc raises no end: the user is right there.
@@ -208,6 +213,21 @@ internal sealed class ChatView
             tui.Toast("Still answering. Esc stops it.");
             return;
         }
+        // The context is nearly full: compact first. Stopped, the prompt goes back to be sent again.
+        if (session.CanCompact && Compaction.Due(Usage, ContextSize, AutoCompact)) {
+            Compact(connection, "", stopped => {
+                if (stopped)
+                    SetPrompt(prompt);
+                else
+                    SendNow(connection, prompt);
+            });
+            return;
+        }
+        SendNow(connection, prompt);
+    }
+
+    private void SendNow(IConnection connection, string prompt)
+    {
         paused = false;
         long you = Add(tui.Message(Log, "you", palette.User), prompt);
         Turn(connection, prompt, you);
@@ -340,6 +360,70 @@ internal sealed class ChatView
             tui.AppendStyled(body, "\n" + line, palette.Dim);
         if (lines.Length - 1 > PreviewLines)
             tui.AppendStyled(body, $"\n… {lines.Length - 1 - PreviewLines} more lines", palette.Dim, Dim);
+    }
+
+    // /compact: the model sums up the conversation and goes on from the summary; the old messages
+    // stay on screen above it. Esc stops it and leaves everything as it was. `then` gets whether it
+    // was stopped.
+    public void Compact(IConnection connection, string focus, Action<bool>? then = null)
+    {
+        if (Streaming) {
+            tui.Toast("Still busy. Esc stops it.");
+            return;
+        }
+        if (!session.CanCompact) {
+            tui.Toast("Nothing to compact yet");
+            return;
+        }
+
+        busy = "Compacting...";
+        tui.SetText(Spinner, Processing(null));
+        tui.SetVisible(Spinner, true);
+
+        var cancel = new CancellationTokenSource();
+        streaming = cancel;
+        ChatSession compacting = session;
+        _ = Task.Run(async () => {
+            string? summary = null;
+            string? error = null;
+            try {
+                summary = await compacting.CompactAsync(connection, focus, cancel.Token);
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            catch (Exception e) {
+                error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
+            }
+            tui.Post(() => {
+                busy = "Processing...";
+                tui.SetVisible(Spinner, false);
+                tui.SetText(Spinner, Processing(null));
+                streaming = null;
+                cancel.Dispose();
+                if (compacting != session)
+                    return;
+                if (summary != null)
+                    ShowCompacted(summary);
+                else if (error != null)
+                    tui.Toast("Couldn't compact: " + error, 5000, palette.Error);
+                else
+                    tui.Toast("Compacting stopped, nothing changed", 2000);
+                then?.Invoke(summary == null && error == null);
+                EventsWaiting();
+            });
+        });
+    }
+
+    // A line across the chat where the model's memory starts over; the summary folds out of it.
+    private void ShowCompacted(string summary)
+    {
+        long divider = Add(tui.Expander(Log, "── Conversation compacted · summary ──"), "");
+        tui.SetColors(divider, palette.Dim, Colors.Default);
+        tui.ExpanderMarkColor(divider, palette.Dim);
+        tui.SetFocusable(divider, false);
+        long text = tui.TextView(divider);
+        tui.SetMarkdown(text, true);
+        tui.SetFocusable(text, false);
+        tui.AppendText(text, summary);
     }
 
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
@@ -730,7 +814,7 @@ internal sealed class ChatView
     }
 
     private string Processing(ChatStats? live) =>
-        "Processing..." + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
+        busy + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
 
     private void Save(Action write)
     {
@@ -751,7 +835,7 @@ internal sealed class ChatView
         sessionId = id;
         session = NewSession(id);
         ShowUsage(ChatUsage.None);
-        session.Load(entries.Select(e => e.Message));
+        session.Load(Compaction.ForModel(entries));
         this.entries.Clear();
         this.entries.AddRange(entries);
         Replay(connection, entries);
@@ -790,6 +874,10 @@ internal sealed class ChatView
             switch (m.Role) {
             case ChatRole.User when entry.Event:
                 ShowEvent(m.Content);
+                reply = null;
+                break;
+            case ChatRole.User when entry.Summary is { } summary:
+                ShowCompacted(summary);
                 reply = null;
                 break;
             case ChatRole.User when entry.Shell is { } run:
@@ -951,12 +1039,13 @@ internal sealed class ChatView
     }
 
     // The conversation as it was before the message, which goes back in the prompt to be sent again.
+    // Before a compaction, that's the conversation as it was then, not the summary.
     private void Rewind(IConnection connection, RewindPoint point)
     {
         if (Streaming)
             return;
         entries.RemoveRange(point.Index, entries.Count - point.Index);
-        session.Rewind(point.Index);
+        session.Load(Compaction.ForModel(entries));
         string id = sessionId;
         Save(() => store.AppendRewind(id, point.Index));
         ClearScreen();

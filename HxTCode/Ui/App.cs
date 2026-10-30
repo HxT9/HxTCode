@@ -39,6 +39,7 @@ internal sealed class App
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
+            chat.ContextSize = null;
             askedContext = false;
             ApplySettings();
         };
@@ -100,6 +101,7 @@ internal sealed class App
     {
         ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
+        chat.AutoCompact = settings.Compact;
         tui.SetVisible(folder, settings.Ui.ShowFolder || settings.Ui.ShowTokens);
         ShowFolder();
         ShowStatus();
@@ -131,7 +133,8 @@ internal sealed class App
 
     private void AskContext()
     {
-        if (askedContext || !settings.Ui.ShowContext)
+        // Auto-compact needs it too.
+        if (askedContext || (!settings.Ui.ShowContext && !settings.Compact.Auto))
             return;
         askedContext = true;
         IConnection asked = settings.Connection;
@@ -141,6 +144,7 @@ internal sealed class App
                 if (asked != settings.Connection)
                     return;
                 contextSize = size;
+                chat.ContextSize = size;
                 ShowStatus();
             });
         });
@@ -272,6 +276,9 @@ internal sealed class App
             break;
         case Command.Jobs:
             chat.OpenJobs();
+            break;
+        case Command.Compact:
+            chat.Compact(settings.Connection, Commands.Argument(text));
             break;
         case Command.Quit:
             tui.Stop();
