@@ -268,10 +268,14 @@ internal sealed class ChatView
             tui.Focus(Prompt);
     }
 
+    // While something runs, the message waits in the queue (shown dimmed under the chat) and goes in
+    // at the next step; else it starts a new answer.
     public void Send(IConnection connection, string prompt)
     {
         if (Streaming) {
-            tui.Toast("Still answering. Esc stops it.");
+            session.Queue(prompt);
+            queuedWith = connection;
+            ShowQueued(prompt);
             return;
         }
         // The context is nearly full: compact first. Stopped, the prompt goes back to be sent again.
@@ -312,13 +316,19 @@ internal sealed class ChatView
         }
         void Show(ChatChunk chunk)
         {
-            if (chunk.Kind != ChunkKind.Event) {
+            if (chunk.Kind is not (ChunkKind.Event or ChunkKind.Steer)) {
                 Reply().Add(chunk);
                 return;
             }
             reply?.Finish();
             reply = null;
-            ShowEvent(chunk.Text);
+            if (chunk.Kind == ChunkKind.Event) {
+                ShowEvent(chunk.Text);
+                return;
+            }
+            // A queued message went in: it shows as the user's, and the answer goes on below it.
+            DropQueuedView(0);
+            Add(tui.Message(Log, "you", palette.User), chunk.Text);
         }
         if (prompt != null)
             Reply();
@@ -369,6 +379,8 @@ internal sealed class ChatView
                 cancel.Dispose();
                 if (talking == session)
                     ShowTodos(todos.Items, turnOver: true);
+                if (talking == session)
+                    AfterRun(stopped || error != null);
                 RedrawIfRestyled();
                 EventsWaiting();
             });
@@ -471,6 +483,9 @@ internal sealed class ChatView
                 else
                     tui.Toast("Compacting stopped, nothing changed", 2000);
                 then?.Invoke(summary == null && error == null);
+                // Messages typed meanwhile: sent now, or back in the prompt when it didn't work out.
+                if (!Streaming)
+                    AfterRun(summary == null);
                 EventsWaiting();
             });
         });
@@ -522,6 +537,55 @@ internal sealed class ChatView
     {
         todos.Items = TodoList.Last(saved);
         ShowTodos(todos.Items, turnOver: true);
+    }
+
+    // The connection of the last queued message, for sending the queue once a "!" run ends.
+    private IConnection? queuedWith;
+    // The queued messages on screen, oldest first, like the session's queue.
+    private readonly List<long> queuedViews = [];
+
+    private void ShowQueued(string text)
+    {
+        long message = Add(tui.Message(Log, "you · queued (Up: take back)", palette.Dim), "");
+        long view = tui.TextView(message);
+        tui.SetFocusable(view, false);
+        tui.AppendStyled(view, text, palette.Dim, Dim);
+        queuedViews.Add(message);
+    }
+
+    private void DropQueuedView(int index)
+    {
+        if (index < 0 || index >= queuedViews.Count)
+            return;
+        long message = queuedViews[index];
+        queuedViews.RemoveAt(index);
+        items.Remove(message);
+        tui.Destroy(message);
+    }
+
+    // Once nothing runs: after a stop or an error, the queued messages go back in the prompt (to send
+    // again or change); else they're sent together, as one message.
+    private void AfterRun(bool broken)
+    {
+        IReadOnlyList<string> queued = session.TakeQueued();
+        while (queuedViews.Count > 0)
+            DropQueuedView(0);
+        if (queued.Count == 0)
+            return;
+        if (broken)
+            SetPrompt(string.Join("\n\n", queued.Append(PromptText).Where(t => t.Length > 0)));
+        else if (queuedWith != null)
+            Send(queuedWith, string.Join("\n\n", queued));
+    }
+
+    // Up on an empty prompt: the newest queued message back in the prompt, out of the queue.
+    public bool TakeBackQueued()
+    {
+        if (session.TakeBack() is not { } text)
+            return false;
+        DropQueuedView(queuedViews.Count - 1);
+        SetPrompt(text);
+        return true;
     }
 
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
@@ -576,6 +640,8 @@ internal sealed class ChatView
                 tui.SetText(Spinner, Processing(null));
                 streaming = null;
                 cancel.Dispose();
+                if (running == session)
+                    AfterRun(run == null);
                 RedrawIfRestyled();
                 EventsWaiting();
             });
@@ -1525,6 +1591,7 @@ internal sealed class ChatView
         foreach (long item in items)
             tui.Destroy(item);
         items.Clear();
+        queuedViews.Clear();
         Welcome();
     }
 

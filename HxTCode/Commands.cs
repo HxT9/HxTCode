@@ -43,4 +43,9 @@ public static class Commands
         int end = trimmed.IndexOfAny([' ', '\t', '\r', '\n']);
         return end < 0 ? trimmed[1..] : trimmed[1..end];
     }
+
+    // What can't run while an answer does: "!command", /clear, /resume and /compact. Messages get queued, and
+    // /settings and /quit are fine.
+    public static bool NeedsIdle(string text) =>
+        Shell.Command(text) != null || Parse(text) is Command.Clear or Command.Resume or Command.Compact;
 }

@@ -236,7 +236,9 @@ internal sealed class App
         // Ctrl+C with something selected copies it (the library does that); without, it stops
         // an answer, or quits when pressed twice.
         if (e.Type == EventType.Change && e.Handle == chat.Prompt) {
-            chat.PromptChanged(e.Text ?? "");
+            // The text now, not the event's: a submit's "emptied" comes after the prompt may have been
+            // filled again (a "!command" that has to wait).
+            chat.PromptChanged(chat.PromptText);
             return;
         }
         if (e.Type == EventType.Query && e.Handle == chat.MentionPicker) {
@@ -301,8 +303,10 @@ internal sealed class App
             chat.OpenHistory();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Tab && (e.Modifiers & Keys.Shift) != 0)
             CycleMode();
-        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up)
-            chat.HistoryOlder();
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up) {
+            if (chat.PromptText.Length > 0 || !chat.TakeBackQueued())
+                chat.HistoryOlder();
+        }
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down) {
             if (!chat.HistoryNewer())
                 chat.EnterJobBar();
@@ -343,6 +347,12 @@ internal sealed class App
 
     private void Submit(string text)
     {
+        // While something runs, messages are queued; commands and "!" runs wait (they stay in the prompt).
+        if (chat.Streaming && Commands.NeedsIdle(text)) {
+            chat.SetPrompt(text);
+            tui.Toast("Wait for the answer, or press Esc to stop it");
+            return;
+        }
         chat.Remember(text);
         if (Shell.Command(text) is { } command) {
             chat.RunShell(command);

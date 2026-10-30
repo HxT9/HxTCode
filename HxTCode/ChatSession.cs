@@ -49,6 +49,46 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     public ChatUsage Usage { get; private set; } = ChatUsage.None;
     public event Action<ChatUsage>? UsageChanged;
 
+    // Messages typed while a turn runs (steering), oldest first. Before each request of the turn they
+    // join it as user messages, so the model sees them next; when the model is done, it goes on with them.
+    private readonly List<string> queued = [];
+
+    public IReadOnlyList<string> Queued
+    {
+        get {
+            lock (queued)
+                return queued.ToList();
+        }
+    }
+
+    public void Queue(string text)
+    {
+        lock (queued)
+            queued.Add(text);
+    }
+
+    // The newest queued message, out of the queue; null when there's none (or it went in already).
+    public string? TakeBack()
+    {
+        lock (queued) {
+            if (queued.Count == 0)
+                return null;
+            string last = queued[^1];
+            queued.RemoveAt(queued.Count - 1);
+            return last;
+        }
+    }
+
+    // Every queued message, out of the queue.
+    public IReadOnlyList<string> TakeQueued()
+    {
+        lock (queued) {
+            var all = queued.ToList();
+            queued.Clear();
+            return all;
+        }
+    }
+
     public void Clear() => messages.Clear();
 
     // Keeps the first `count` messages: back to before one of the user's.
@@ -94,7 +134,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // came of it (even a partial answer, when stopped) join the history; a failed request leaves the
     // history as it was. The model's thinking is shown, never sent back. `typed` is what the user typed
     // when the prompt holds more (the files their @mentions attached); the screen shows that.
-    // Events waiting come in at the start of each step (each shown as an Event chunk).
+    // Events waiting come in at the start of each step (each shown as an Event chunk), then queued
+    // messages (a Steer chunk each); those the model never got stay queued.
     public IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt, CancellationToken cancel = default,
         string? typed = null) =>
         TurnAsync(connection, prompt, cancel, typed);
@@ -142,6 +183,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             live = null;
             UsageChanged?.Invoke(Usage);
         }
+        // Queued messages taken for the next request, and those already in the turn.
+        var steers = new List<string>();
+        var delivered = new List<string>();
         bool keep = false;
         if (prompt != null)
             Draft?.Invoke(Entry(0));
@@ -153,6 +197,16 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     events.Add(turn.Count - 1);
                     Draft?.Invoke(Entry(turn.Count - 1));
                     yield return ChatChunk.Happened(happened);
+                }
+                if (!cancel.IsCancellationRequested)
+                    steers.AddRange(TakeQueued());
+                while (steers.Count > 0 && !cancel.IsCancellationRequested) {
+                    string steer = steers[0];
+                    steers.RemoveAt(0);
+                    delivered.Add(steer);
+                    turn.Add(new ChatMessage(ChatRole.User, steer));
+                    Draft?.Invoke(Entry(turn.Count - 1));
+                    yield return ChatChunk.Steered(steer);
                 }
                 answer.Clear();
                 calls.Clear();
@@ -195,8 +249,14 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 Answered();
                 Draft?.Invoke(Entry(turn.Count - 1));
                 answer.Clear();
-                if (calls.Count == 0 || tools == null)
-                    break;
+                // Done, unless the user wrote something meanwhile: then it goes on with that.
+                if (calls.Count == 0 || tools == null) {
+                    if (!cancel.IsCancellationRequested)
+                        steers.AddRange(TakeQueued());
+                    if (steers.Count == 0)
+                        break;
+                    continue;
+                }
                 if (step + 1 >= MaxSteps) {
                     AnswerUnrun(turn, $"Not run: the {MaxSteps} tool step limit for one prompt was reached.");
                     const string limit = "\n\n(stopped: too many tool steps for one prompt)";
@@ -237,6 +297,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 Checkpoint(() => checkpoints?.Detach(start));
                 Dropped?.Invoke();
             }
+            // What the model never got goes back to the front of the queue.
+            lock (queued)
+                queued.InsertRange(0, keep ? steers : delivered.Concat(steers));
         }
     }
 
