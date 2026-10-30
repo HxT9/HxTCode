@@ -344,6 +344,9 @@ internal sealed class ChatView
     {
         var created = new ChatSession(tools, systemPrompt);
         created.Added += entry => Save(() => store.Append(id, entry));
+        created.Draft += entry => Save(() => store.AppendDraft(id, entry));
+        created.DraftText += text => Save(() => store.AppendDraftText(id, text));
+        created.Dropped += () => Save(() => store.AppendDropped(id));
         return created;
     }
 

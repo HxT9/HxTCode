@@ -21,6 +21,14 @@ internal sealed class FakeHandler(Func<HttpRequestMessage, string?, HttpResponse
     }
 }
 
+// A clock a test moves by hand.
+internal sealed class FakeTime : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
 internal static class Streams
 {
     // The answer text of a stream, joined; `thoughts` gets the reasoning.

@@ -197,3 +197,151 @@ public sealed class SessionFileTests : IDisposable
         Assert.Equal(["say \"perché\" <b>"], store.Inputs());
     }
 }
+
+// A turn is saved as it goes ("draft" lines), so a crash mid-answer loses little: a later load
+// gets it back, cut off. A turn that ends replaces its drafts.
+public sealed class SessionDraftTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+    private readonly FakeTime time = new();
+
+    public void Dispose() => temp.Dispose();
+
+    private SessionStore Store() => new(temp.Root, temp.Root, time);
+
+    private static SessionEntry User(string text) => new(new ChatMessage(ChatRole.User, text));
+
+    [Fact]
+    public void ACrashMidAnswerKeepsWhatWasSaved()
+    {
+        SessionStore store = Store();
+        store.AppendDraft("s1", User("hi"));
+        store.AppendDraftText("s1", "Hel");
+        time.Now += TimeSpan.FromMilliseconds(500);
+        store.AppendDraftText("s1", "lo");
+        time.Now += TimeSpan.FromMilliseconds(700);
+        store.AppendDraftText("s1", " there");
+        time.Now += TimeSpan.FromMilliseconds(100);
+        store.AppendDraftText("s1", " (never written)");
+
+        // A new store: the app started again after the crash.
+        IReadOnlyList<SessionEntry> loaded = Store().Load("s1");
+
+        Assert.Equal(2, loaded.Count);
+        Assert.Equal(User("hi"), loaded[0]);
+        Assert.Equal(ChatRole.Assistant, loaded[1].Message.Role);
+        Assert.StartsWith("Hello there", loaded[1].Message.Content);
+        Assert.Contains(SessionStore.CutOff, loaded[1].Message.Content);
+    }
+
+    [Fact]
+    public void AFinishedTurnReplacesItsDrafts()
+    {
+        SessionStore store = Store();
+        store.AppendDraft("s1", User("hi"));
+        store.AppendDraftText("s1", "Hel");
+        store.Append("s1", User("hi"));
+        store.Append("s1", new SessionEntry(new ChatMessage(ChatRole.Assistant, "Hello")));
+
+        Assert.Equal(["hi", "Hello"], Store().Load("s1").Select(e => e.Message.Content));
+    }
+
+    [Fact]
+    public void AFailedTurnLeavesNothing()
+    {
+        SessionStore store = Store();
+        store.Append("s1", User("before"));
+        store.AppendDraft("s1", User("hi"));
+        store.AppendDraftText("s1", "Hel");
+        store.AppendDropped("s1");
+
+        Assert.Equal(["before"], Store().Load("s1").Select(e => e.Message.Content));
+    }
+
+    [Fact]
+    public void ToolCallsCutOffAreAnswered()
+    {
+        // Or the server refuses the next request.
+        var call = new ToolCall("c1", "read_file", "{}");
+        SessionStore store = Store();
+        store.AppendDraft("s1", User("hi"));
+        store.AppendDraft("s1", new SessionEntry(new ChatMessage(ChatRole.Assistant, "Looking.", [call])));
+
+        IReadOnlyList<SessionEntry> loaded = Store().Load("s1");
+
+        SessionEntry answer = Assert.Single(loaded, e => e.Message.Role == ChatRole.Tool);
+        Assert.Equal("c1", answer.Message.ToolCallId);
+        Assert.False(answer.Result!.Ok);
+        Assert.Contains(SessionStore.CutOff, loaded[^1].Message.Content);
+    }
+
+    [Fact]
+    public void ATurnCutBeforeAnyAnswerKeepsThePrompt()
+    {
+        SessionStore store = Store();
+        store.AppendDraft("s1", User("hi"));
+
+        IReadOnlyList<SessionEntry> loaded = Store().Load("s1");
+
+        Assert.Equal("hi", loaded[0].Message.Content);
+        Assert.Contains(SessionStore.CutOff, loaded[^1].Message.Content);
+    }
+
+    [Fact]
+    public async Task TheSessionReportsTheTurnAsItGoes()
+    {
+        var session = new ChatSession();
+        var drafts = new List<SessionEntry>();
+        var text = new System.Text.StringBuilder();
+        var added = new List<SessionEntry>();
+        session.Draft += drafts.Add;
+        session.DraftText += piece => text.Append(piece);
+        session.Added += added.Add;
+        using var cancel = new CancellationTokenSource();
+        await using var chunks = session.SendAsync(new FakeConnection("Hel", "lo") { HangAfter = true }, "hi", cancel.Token)
+            .GetAsyncEnumerator();
+
+        Assert.True(await chunks.MoveNextAsync());
+        Assert.True(await chunks.MoveNextAsync());
+
+        Assert.Equal("hi", Assert.Single(drafts).Message.Content);
+        Assert.Equal("Hello", text.ToString());
+        Assert.Empty(added);
+
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await chunks.MoveNextAsync());
+        Assert.Equal(["hi", "Hello"], added.Select(e => e.Message.Content));
+    }
+
+    [Fact]
+    public async Task ToolStepsAreDraftedWhenDone()
+    {
+        temp.With("a.txt", "x\n");
+        var session = new ChatSession(ToolBox.ReadOnly(temp.Workspace));
+        var drafts = new List<SessionEntry>();
+        session.Draft += drafts.Add;
+        var call = new ToolCall("c1", "read_file", "{\"path\":\"a.txt\"}");
+        var connection = new FakeConnection {
+            Script = [[ChatChunk.ToolUse(call)], [ChatChunk.Answer("It says x.")]],
+        };
+
+        await foreach (ChatChunk _ in session.SendAsync(connection, "what?")) { }
+
+        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], drafts.Select(d => d.Message.Role));
+        Assert.True(drafts[2].Result!.Ok);
+    }
+
+    [Fact]
+    public async Task AFailedRequestIsDropped()
+    {
+        var session = new ChatSession();
+        int dropped = 0;
+        session.Dropped += () => ++dropped;
+
+        await Assert.ThrowsAnyAsync<Exception>(async () => {
+            await foreach (ChatChunk _ in session.SendAsync(new FakeConnection("Hel") { FailWith = new ConnectionException("down") }, "hi")) { }
+        });
+
+        Assert.Equal(1, dropped);
+    }
+}

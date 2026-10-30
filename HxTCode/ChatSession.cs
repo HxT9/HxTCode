@@ -22,6 +22,13 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // Called on the thread that runs SendAsync.
     public event Action<SessionEntry>? Added;
 
+    // While a turn runs, so a crash loses little: each of its messages once it's done (the prompt
+    // first), and the answer's text as it comes. Then the turn either joins the history (Added) or
+    // is Dropped (the request failed).
+    public event Action<SessionEntry>? Draft;
+    public event Action<string>? DraftText;
+    public event Action? Dropped;
+
     public void Clear() => messages.Clear();
 
     // Starts over from a saved conversation.
@@ -54,7 +61,14 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         long thinkingSince = 0;
         TimeSpan thought = TimeSpan.Zero;
         void Answered() => shown[turn.Count - 1] = (thinking.ToString(), (int)Math.Max(1, Math.Round(thought.TotalSeconds)), null);
+        SessionEntry Entry(int i)
+        {
+            var extra = shown.GetValueOrDefault(i);
+            return new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
+                string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result);
+        }
         bool keep = false;
+        Draft?.Invoke(Entry(0));
         try {
             for (int step = 0; ; ++step) {
                 answer.Clear();
@@ -71,8 +85,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                         thought += Stopwatch.GetElapsedTime(thinkingSince);
                         thinkingSince = 0;
                     }
-                    if (chunk.Kind == ChunkKind.Text)
+                    if (chunk.Kind == ChunkKind.Text) {
                         answer.Append(chunk.Text);
+                        DraftText?.Invoke(chunk.Text);
+                    }
                     if (chunk.Kind == ChunkKind.ToolCall && tools != null && chunk.Call is { } call) {
                         calls.Add(call);
                         yield return ChatChunk.ToolUse(call, tools.Title(call));
@@ -86,6 +102,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 }
                 turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString(), calls.Count > 0 ? calls.ToList() : null));
                 Answered();
+                Draft?.Invoke(Entry(turn.Count - 1));
                 answer.Clear();
                 if (calls.Count == 0 || tools == null)
                     break;
@@ -100,6 +117,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     ToolResult result = await tools.RunAsync(call, cancel);
                     turn.Add(new ChatMessage(ChatRole.Tool, result.Text, ToolCallId: call.Id));
                     shown[turn.Count - 1] = (null, 0, result);
+                    Draft?.Invoke(Entry(turn.Count - 1));
                     yield return ChatChunk.ToolDone(call, result);
                 }
             }
@@ -117,12 +135,11 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             }
             if (keep) {
                 messages.AddRange(turn);
-                for (int i = 0; i < turn.Count; ++i) {
-                    var extra = shown.GetValueOrDefault(i);
-                    Added?.Invoke(new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
-                        string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result));
-                }
+                for (int i = 0; i < turn.Count; ++i)
+                    Added?.Invoke(Entry(i));
             }
+            else
+                Dropped?.Invoke();
         }
     }
 

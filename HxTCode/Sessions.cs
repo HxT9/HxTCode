@@ -15,18 +15,30 @@ public sealed record SessionInfo(string Id, string Title, DateTime Updated, int 
 
 // Saved conversations, one folder per project folder: <root>/projects/<key>/<id>.jsonl.
 // Each line is one record: {"input": ...} for what was typed in the prompt (commands too), or a message.
+// A running turn adds {"draft": message} and {"draftText": piece of the answer} lines, which count
+// only when the app closed before the turn ended (with its messages, or {"dropped": true}).
 // Lines are only ever appended, so a crash loses at most the line being written.
 public sealed class SessionStore
 {
+    // Ends an answer brought back from drafts.
+    public const string CutOff = "(cut off: HxTCode closed before the answer was done)";
+    private const string NotRun = "Not run: HxTCode closed.";
+    // How often a running answer's text is written: a crash loses at most this much of it.
+    private static readonly TimeSpan DraftEvery = TimeSpan.FromSeconds(1);
+
     private readonly object writing = new();
+    private readonly TimeProvider time;
+    // Answer text not written yet, by session, and when some was last written.
+    private readonly Dictionary<string, (StringBuilder Text, DateTimeOffset Written)> pending = [];
     // Quotes and non-ASCII stay as they are, so the files read like text.
     private static readonly JsonSerializerOptions Plain = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public string Folder { get; }
 
-    public SessionStore(string root, string workDir)
+    public SessionStore(string root, string workDir, TimeProvider? time = null)
     {
         Folder = Path.Combine(root, "projects", Key(workDir));
+        this.time = time ?? TimeProvider.System;
     }
 
     // ~/.HxTCode
@@ -51,7 +63,35 @@ public sealed class SessionStore
 
     public void AppendInput(string id, string text) => Append(id, new JsonObject { ["input"] = text });
 
-    public void Append(string id, SessionEntry entry) => Append(id, ToJson(entry));
+    public void Append(string id, SessionEntry entry) => Append(id, ToJson(entry), endsDraft: true);
+
+    public void AppendDraft(string id, SessionEntry entry) => Append(id, new JsonObject { ["draft"] = ToJson(entry) }, endsDraft: true);
+
+    public void AppendDropped(string id) => Append(id, new JsonObject { ["dropped"] = true }, endsDraft: true);
+
+    public void AppendDraftText(string id, string text)
+    {
+        lock (writing) {
+            var draft = pending.TryGetValue(id, out var waiting) ? waiting : (Text: new StringBuilder(), Written: DateTimeOffset.MinValue);
+            draft.Text.Append(text);
+            DateTimeOffset now = time.GetUtcNow();
+            if (now - draft.Written >= DraftEvery) {
+                Append(id, new JsonObject { ["draftText"] = draft.Text.ToString() });
+                draft = (draft.Text.Clear(), now);
+            }
+            pending[id] = draft;
+        }
+    }
+
+    // A message line holds the text so far, so what's waiting can go.
+    private void Append(string id, JsonObject line, bool endsDraft)
+    {
+        lock (writing) {
+            if (endsDraft)
+                pending.Remove(id);
+            Append(id, line);
+        }
+    }
 
     private void Append(string id, JsonObject line)
     {
@@ -78,10 +118,50 @@ public sealed class SessionStore
     public IReadOnlyList<SessionEntry> Load(string id)
     {
         var entries = new List<SessionEntry>();
-        foreach (JsonObject line in Lines(id))
-            if (FromJson(line) is { } entry)
-                entries.Add(entry);
+        var draft = new List<SessionEntry>();
+        var draftText = new StringBuilder();
+        foreach (JsonObject line in Lines(id)) {
+            if (line["draft"] is JsonObject drafted) {
+                if (FromJson(drafted) is { } entry) {
+                    draft.Add(entry);
+                    draftText.Clear();
+                }
+            }
+            else if (line["draftText"]?.GetValueKind() == JsonValueKind.String)
+                draftText.Append(line["draftText"]!.GetValue<string>());
+            else if (line["dropped"] != null) {
+                draft.Clear();
+                draftText.Clear();
+            }
+            else if (FromJson(line) is { } message) {
+                draft.Clear();
+                draftText.Clear();
+                entries.Add(message);
+            }
+        }
+        if (draft.Count > 0)
+            entries.AddRange(CutTurn(draft, draftText.ToString()));
         return entries;
+    }
+
+    // A turn the app closed in the middle of, made whole: what it had said, its tool calls answered,
+    // and a note that it was cut off.
+    private static List<SessionEntry> CutTurn(List<SessionEntry> turn, string text)
+    {
+        if (text.Length > 0)
+            turn.Add(new SessionEntry(new ChatMessage(ChatRole.Assistant, text)));
+        int ask = turn.FindLastIndex(e => e.Message.ToolCalls != null);
+        if (ask >= 0) {
+            var answered = turn.Skip(ask + 1).Select(e => e.Message.ToolCallId).ToHashSet();
+            foreach (ToolCall call in turn[ask].Message.ToolCalls!)
+                if (!answered.Contains(call.Id))
+                    turn.Add(new SessionEntry(new ChatMessage(ChatRole.Tool, NotRun, ToolCallId: call.Id), Result: new ToolResult(NotRun, "not run", false)));
+        }
+        if (turn[^1].Message is { Role: ChatRole.Assistant, ToolCalls: null } last)
+            turn[^1] = turn[^1] with { Message = last with { Content = (last.Content.TrimEnd() + "\n\n" + CutOff).TrimStart() } };
+        else
+            turn.Add(new SessionEntry(new ChatMessage(ChatRole.Assistant, CutOff)));
+        return turn;
     }
 
     // Everything typed in this folder's sessions, oldest first: the prompt's Up/Down history.
