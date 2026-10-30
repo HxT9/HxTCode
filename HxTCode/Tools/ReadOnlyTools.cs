@@ -16,7 +16,7 @@ public sealed class ReadFileTool(Workspace workspace) : ITool
         "Read a text file from the workspace. Lines come numbered from 1. Long files come in parts: " +
         "use offset and limit to read more.",
         ToolBox.Schema(["path"],
-            ("path", "string", "File path, relative to the workspace."),
+            ("path", "string", "File path, relative to the workspace, or absolute (outside it the user is asked first)."),
             ("offset", "integer", "First line to read, from 1. Default 1."),
             ("limit", "integer", $"How many lines to read. Default {DefaultLimit}.")));
 
@@ -75,7 +75,7 @@ public sealed class GlobTool(Workspace workspace) : ITool
         "Build output and hidden folders are skipped.",
         ToolBox.Schema(["pattern"],
             ("pattern", "string", "Glob pattern, e.g. \"**/*.cs\" or \"src/**/Test*.py\"."),
-            ("path", "string", "Folder to search in, relative to the workspace. Default: the whole workspace.")));
+            ("path", "string", "Folder to search in, relative to the workspace or absolute. Default: the whole workspace.")));
 
     public string Title(JsonObject arguments) => "Glob " + (ToolBox.Text(arguments, "pattern") ?? "?") + In(arguments);
 
@@ -86,12 +86,13 @@ public sealed class GlobTool(Workspace workspace) : ITool
     {
         Regex glob = Workspace.Glob(ToolBox.Required(arguments, "pattern"));
         string folder = Folder(workspace, arguments);
-        string prefix = workspace.Relative(folder) is "." ? "" : workspace.Relative(folder) + "/";
 
         var found = new List<string>();
         int total = 0;
         foreach (string file in workspace.Files(folder, cancel)) {
-            if (!glob.IsMatch(file[prefix.Length..]))
+            // Matched from the folder searched, which may hold the workspace (a parent) or be outside it.
+            string inFolder = Path.GetRelativePath(folder, Path.Combine(workspace.Root, file)).Replace('\\', '/');
+            if (!glob.IsMatch(inFolder))
                 continue;
             if (++total <= MaxFiles)
                 found.Add(file);
@@ -125,7 +126,7 @@ public sealed class GrepTool(Workspace workspace) : ITool
         "matching line. Build output, hidden folders and binary files are skipped.",
         ToolBox.Schema(["pattern"],
             ("pattern", "string", "Regular expression to look for."),
-            ("path", "string", "Folder or file to search, relative to the workspace. Default: the whole workspace."),
+            ("path", "string", "Folder or file to search, relative to the workspace or absolute. Default: the whole workspace."),
             ("glob", "string", "Only search files whose names match this glob, e.g. \"*.cs\"."),
             ("ignore_case", "boolean", "Match upper and lower case alike. Default false.")));
 

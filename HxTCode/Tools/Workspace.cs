@@ -3,9 +3,17 @@ using System.Text.RegularExpressions;
 
 namespace HxTCode.Tools;
 
-public sealed class ToolException(string message) : Exception(message);
+public class ToolException(string message) : Exception(message);
 
-// The folder the tools may look into. Paths are relative to it; nothing outside it is reachable.
+// A path outside the workspace and the folders allowed so far. Folder is where it really is (links
+// followed): the folder to ask the user about.
+public sealed class OutsideException(string path, string folder) : ToolException($"{path} is outside the workspace.")
+{
+    public string Folder { get; } = folder;
+}
+
+// The folder the tools may look into, plus any the user allowed. Paths are relative to it (or
+// absolute); a link counts where it points, so one can't lead outside unasked.
 public sealed class Workspace
 {
     // Folders nobody wants searched: build output, packages, and hidden ones (.git, .vs...).
@@ -16,20 +24,71 @@ public sealed class Workspace
 
     public string Root { get; }
 
-    public Workspace(string root) => Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+    // Where the root and the allowed folders really are, links followed.
+    private readonly string realRoot;
+    private readonly List<string> allowed = [];
 
-    // The full path for `path` (relative or absolute), if it lies inside the workspace.
+    public Workspace(string root)
+    {
+        Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        realRoot = RealPath(Root);
+    }
+
+    // The full path for `path` (relative or absolute), if it really lies inside the workspace or an
+    // allowed folder.
     public string Resolve(string? path)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Root, path ?? "")));
-        if (!full.Equals(Root, PathCase) && !full.StartsWith(Root + Path.DirectorySeparatorChar, PathCase))
-            throw new ToolException($"{path} is outside the workspace.");
+        string real = RealPath(full);
+        bool inside = Within(real, realRoot);
+        lock (allowed)
+            inside |= allowed.Any(folder => Within(real, folder));
+        if (!inside)
+            throw new OutsideException(path ?? "", Directory.Exists(real) ? real : Path.GetDirectoryName(real) ?? real);
         return full;
     }
 
-    // "src/App.cs" for a full path inside the workspace; "." for the root itself.
+    // Lets the tools into `folder` and everything under it, until Forget.
+    public void Allow(string folder)
+    {
+        lock (allowed)
+            allowed.Add(RealPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))));
+    }
+
+    public void Forget(string folder)
+    {
+        lock (allowed)
+            allowed.Remove(RealPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))));
+    }
+
+    private static bool Within(string path, string folder) =>
+        path.Equals(folder, PathCase) || path.StartsWith(folder + Path.DirectorySeparatorChar, PathCase);
+
+    // `full` with every link on the way (symlink, junction) replaced by where it points.
+    internal static string RealPath(string full)
+    {
+        string root = Path.GetPathRoot(full) ?? "";
+        string current = root;
+        foreach (string part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)) {
+            current = Path.Combine(current, part);
+            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            try {
+                if (info.Exists && info.LinkTarget != null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+                    current = Path.TrimEndingDirectorySeparator(target.FullName);
+            }
+            // A link we can't follow (broken, no rights) stays as it is: then it's checked by its own path.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return current;
+    }
+
+    // "src/App.cs" for a full path inside the workspace, "." for the root itself; outside it, the
+    // full path (with '/').
     public string Relative(string full)
     {
+        if (!Within(full, Root))
+            return full.Replace('\\', '/');
         string relative = Path.GetRelativePath(Root, full).Replace('\\', '/');
         return relative.Length == 0 ? "." : relative;
     }

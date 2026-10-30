@@ -61,14 +61,14 @@ public class WorkspaceTests : IDisposable
     [InlineData("../secret.txt")]
     [InlineData("src/../../secret.txt")]
     public void PathsOutsideAreRefused(string path) =>
-        Assert.Throws<ToolException>(() => temp.Workspace.Resolve(path));
+        Assert.Throws<OutsideException>(() => temp.Workspace.Resolve(path));
 
     [Fact]
     public void AbsolutePathsOutsideAreRefused()
     {
-        Assert.Throws<ToolException>(() => temp.Workspace.Resolve(Path.GetTempPath()));
+        Assert.Throws<OutsideException>(() => temp.Workspace.Resolve(Path.GetTempPath()));
         // A sibling folder whose name starts with the root's name is still outside.
-        Assert.Throws<ToolException>(() => temp.Workspace.Resolve(temp.Root + "-other/x"));
+        Assert.Throws<OutsideException>(() => temp.Workspace.Resolve(temp.Root + "-other/x"));
     }
 
     [Fact]
@@ -329,5 +329,167 @@ public class ToolCallAssemblerTests
         calls.Feed(Pieces("[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}, null]"));
 
         Assert.Empty(calls.Build());
+    }
+}
+
+// Outside the project the tools ask first; links count where they point, not where they sit.
+public sealed class OutsideTests : IDisposable
+{
+    private readonly TempWorkspace temp = new TempWorkspace().With("a.txt", "inside\n");
+    private readonly TempWorkspace other = new TempWorkspace().With("notes/b.txt", "outside\n");
+
+    public void Dispose()
+    {
+        temp.Dispose();
+        other.Dispose();
+    }
+
+    private string Notes => Path.Combine(other.Root, "notes");
+
+    // A folder link: a junction on Windows (no admin needed), a symlink elsewhere.
+    private static void Link(string at, string target)
+    {
+        if (OperatingSystem.IsWindows()) {
+            using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{at}\" \"{target}\"") {
+                RedirectStandardOutput = true, UseShellExecute = false,
+            })!;
+            mklink.WaitForExit();
+        }
+        else
+            Directory.CreateSymbolicLink(at, target);
+        Assert.True(Directory.Exists(at));
+    }
+
+    [Fact]
+    public void OutsideNamesTheFolderToAllow()
+    {
+        var e = Assert.Throws<OutsideException>(() => temp.Workspace.Resolve(Path.Combine(Notes, "b.txt")));
+
+        Assert.Equal(Notes, e.Folder, ignoreCase: OperatingSystem.IsWindows());
+    }
+
+    [Fact]
+    public void AnAllowedFolderResolvesWithItsFullPath()
+    {
+        temp.Workspace.Allow(Notes);
+        string file = Path.Combine(Notes, "b.txt");
+
+        Assert.Equal(file, temp.Workspace.Resolve(file));
+        Assert.Equal(file.Replace('\\', '/'), temp.Workspace.Relative(file));
+        Assert.Throws<OutsideException>(() => temp.Workspace.Resolve(Path.Combine(other.Root, "x.txt")));
+    }
+
+    [Fact]
+    public void ALinkToOutsideIsOutside()
+    {
+        Link(Path.Combine(temp.Root, "link"), Notes);
+
+        var e = Assert.Throws<OutsideException>(() => temp.Workspace.Resolve("link/b.txt"));
+        Assert.Equal(Notes, e.Folder, ignoreCase: OperatingSystem.IsWindows());
+        Assert.Throws<OutsideException>(() => temp.Workspace.Resolve("link"));
+    }
+
+    [Fact]
+    public void ALinkThatStaysInsideIsFine()
+    {
+        temp.With("real/c.txt", "x");
+        Link(Path.Combine(temp.Root, "alias"), Path.Combine(temp.Root, "real"));
+
+        Assert.EndsWith("c.txt", temp.Workspace.Resolve("alias/c.txt"));
+    }
+
+    [Fact]
+    public void AProjectReachedThroughALinkIsStillInside()
+    {
+        string linked = other.Root + "-link";
+        Link(linked, temp.Root);
+        try {
+            var workspace = new Workspace(linked);
+            Assert.EndsWith("a.txt", workspace.Resolve("a.txt"));
+        }
+        finally {
+            Directory.Delete(linked);
+        }
+    }
+
+    private static ToolCall Read(string path) =>
+        new("c1", "read_file", new JsonObject { ["path"] = path }.ToJsonString());
+
+    [Fact]
+    public async Task WithoutAnyoneToAskItIsRefused()
+    {
+        ToolResult result = await ToolBox.ReadOnly(temp.Workspace).RunAsync(Read(Path.Combine(Notes, "b.txt")));
+
+        Assert.False(result.Ok);
+        Assert.Contains("outside", result.Text);
+    }
+
+    [Theory]
+    [InlineData(Approval.Deny, false, 2)]
+    [InlineData(Approval.Once, true, 2)]
+    [InlineData(Approval.Folder, true, 1)]
+    public async Task TheUserDecides(Approval answer, bool ok, int asksForTwo)
+    {
+        var tools = ToolBox.ReadOnly(temp.Workspace);
+        var asked = new List<string>();
+        tools.Ask = (folder, _) => {
+            asked.Add(folder);
+            return Task.FromResult(answer);
+        };
+        string file = Path.Combine(Notes, "b.txt");
+
+        ToolResult first = await tools.RunAsync(Read(file));
+        await tools.RunAsync(Read(file));
+
+        Assert.Equal(ok, first.Ok);
+        Assert.Equal(ok ? "1  outside\n" : "Error: The user did not allow reading " + Notes + ".", first.Text,
+            ignoreCase: OperatingSystem.IsWindows());
+        Assert.Equal(asksForTwo, asked.Count);
+        Assert.Equal(Notes, asked[0], ignoreCase: OperatingSystem.IsWindows());
+    }
+
+    [Fact]
+    public async Task GlobInTheParentListsItAndTheProject()
+    {
+        // The parent holds the project: files from both come back, each matched from the parent.
+        string parent = Path.Combine(other.Root, "parent");
+        string project = Path.Combine(parent, "project");
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(parent, "p.txt"), "");
+        File.WriteAllText(Path.Combine(project, "a.txt"), "");
+        var tools = ToolBox.ReadOnly(new Workspace(project));
+        tools.Ask = (_, _) => Task.FromResult(Approval.Folder);
+
+        ToolResult result = await tools.RunAsync(new ToolCall("c1", "glob", "{\"pattern\":\"*\",\"path\":\"..\"}"));
+        ToolResult top = await tools.RunAsync(new ToolCall("c2", "glob", "{\"pattern\":\"project/*\",\"path\":\"..\"}"));
+
+        Assert.True(result.Ok, result.Text);
+        Assert.Contains("p.txt", result.Text);
+        Assert.Contains("a.txt", result.Text);
+        Assert.Contains("a.txt", top.Text);
+        Assert.DoesNotContain("p.txt", top.Text);
+    }
+
+    [Fact]
+    public async Task InsideNeverAsks()
+    {
+        var tools = ToolBox.ReadOnly(temp.Workspace);
+        tools.Ask = (_, _) => throw new InvalidOperationException("asked");
+
+        Assert.True((await tools.RunAsync(Read("a.txt"))).Ok);
+    }
+
+    [Fact]
+    public async Task StoppingWhileAskingStops()
+    {
+        var tools = ToolBox.ReadOnly(temp.Workspace);
+        using var cancel = new CancellationTokenSource();
+        tools.Ask = async (_, token) => {
+            cancel.Cancel();
+            await Task.Delay(Timeout.Infinite, token);
+            return Approval.Folder;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tools.RunAsync(Read(Path.Combine(Notes, "b.txt")), cancel.Token));
     }
 }

@@ -14,17 +14,27 @@ public interface ITool
     ToolResult Run(JsonObject arguments, CancellationToken cancel);
 }
 
+// What the user says to a tool looking outside the workspace.
+public enum Approval { Deny, Once, Folder }
+
 // The tools the model may use, and the one place that runs them. A tool that fails answers with
 // the error as text, so the model can read it and try again.
-public sealed class ToolBox(IEnumerable<ITool> tools)
+public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = null)
 {
+    // Asks before looking twice at the same call, then gives up.
+    private const int MaxAsks = 3;
+
     private readonly Dictionary<string, ITool> byName = tools.ToDictionary(t => t.Spec.Name);
 
     public IReadOnlyList<ToolSpec> Specs => byName.Values.Select(t => t.Spec).ToList();
 
+    // Asks the user whether a tool may look into a folder outside the workspace. Without it, it may not.
+    // Folder allows it until the app closes.
+    public Func<string, CancellationToken, Task<Approval>>? Ask { get; set; }
+
     // Looking only: read files, find them by name, search inside them.
     public static ToolBox ReadOnly(Workspace workspace) =>
-        new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)]);
+        new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
 
     public string Title(ToolCall call)
     {
@@ -39,11 +49,29 @@ public sealed class ToolBox(IEnumerable<ITool> tools)
             return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", byName.Keys)}.");
         if (Arguments(call) is not { } arguments)
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
+        // Folders allowed for this call only.
+        var once = new List<string>();
         try {
-            return await Task.Run(() => tool.Run(arguments, cancel), cancel);
+            for (int asks = 0; ; ++asks) {
+                try {
+                    return await Task.Run(() => tool.Run(arguments, cancel), cancel);
+                }
+                catch (OutsideException e) when (Ask != null && workspace != null && asks < MaxAsks) {
+                    Approval answer = await Ask(e.Folder, cancel);
+                    if (answer == Approval.Deny)
+                        return Failed($"The user did not allow reading {e.Folder}.");
+                    workspace.Allow(e.Folder);
+                    if (answer == Approval.Once)
+                        once.Add(e.Folder);
+                }
+                catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
+                    return Failed(e.Message);
+                }
+            }
         }
-        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
-            return Failed(e.Message);
+        finally {
+            foreach (string folder in once)
+                workspace!.Forget(folder);
         }
     }
 

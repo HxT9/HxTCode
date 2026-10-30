@@ -64,6 +64,7 @@ internal sealed class ChatView
         this.workspace = workspace;
         shellFolder = workspace.Root;
         tools = ToolBox.ReadOnly(workspace);
+        tools.Ask = AskOutside;
         systemPrompt = SystemPrompt(workspace);
         session = NewSession(sessionId);
         foreach (string input in store.Inputs())
@@ -345,6 +346,8 @@ internal sealed class ChatView
     private static string SystemPrompt(Workspace workspace) =>
         "You are HxTCode, a coding assistant in a terminal. The user's project is in " + workspace.Root + ". " +
         "You can look at it with the tools read_file, glob and grep; paths are relative to that folder. " +
+        "To look outside it, just call the tool with an absolute path: HxTCode asks the user for you, " +
+        "so don't ask in your answer; if they say no, the tool tells you. " +
         "Look before you answer questions about the code, and say which files you looked at. " +
         "You can only read: you cannot change files or run commands. " +
         "The user can run shell commands themselves; you see those with their output.";
@@ -522,7 +525,32 @@ internal sealed class ChatView
             });
     }
 
-    private void OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick)
+    // A tool wants to look outside the project: the user picks in the list above the prompt.
+    // Closing it (Esc, a click elsewhere) says no; stopping the answer takes the question away.
+    private async Task<Approval> AskOutside(string folder, CancellationToken cancel)
+    {
+        var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int asked = 0;
+        string where = FolderLabel.Short(folder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 60);
+        tui.Post(() => asked = OpenPicker($"Read outside the project? {where}",
+            ["Allow once", "Allow this folder until HxTCode closes", "Deny"], 0,
+            index => answer.TrySetResult(index switch { 0 => Approval.Once, 1 => Approval.Folder, _ => Approval.Deny }),
+            () => answer.TrySetResult(Approval.Deny)));
+        await using CancellationTokenRegistration stop = cancel.Register(() => {
+            answer.TrySetCanceled(cancel);
+            tui.Post(() => {
+                if (asked == pickerId)
+                    ClosePicker();
+            });
+        });
+        return await answer.Task;
+    }
+
+    // Counts the pickers opened, so a late close only closes its own.
+    private int pickerId;
+
+    // `dismissed` runs when it closes without a pick.
+    private int OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
     {
         tui.ListClear(Picker);
         int count = 0;
@@ -538,25 +566,25 @@ internal sealed class ChatView
         onPick = index => {
             if (index >= 0 && index < count)
                 pick(index);
+            else
+                dismissed?.Invoke();
         };
+        return ++pickerId;
     }
 
     // Does what the picker is for with the row; -1 just closes.
     public void Pick(int index)
     {
         Action<int>? pick = onPick;
-        ClosePicker();
-        pick?.Invoke(index);
-    }
-
-    private void ClosePicker()
-    {
         if (!PickerOpen)
             return;
         onPick = null;
         tui.SetVisible(Picker, false);
         tui.Focus(Prompt);
+        pick?.Invoke(index);
     }
+
+    private void ClosePicker() => Pick(-1);
 
     // A new session; the old one stays saved.
     public void Clear()

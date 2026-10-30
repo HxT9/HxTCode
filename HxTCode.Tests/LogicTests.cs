@@ -402,6 +402,19 @@ public class FolderLabelTests
     private static readonly string Home = Path.Combine(Path.GetTempPath(), "home");
 
     [Fact]
+    public void ALongFolderKeepsItsEnd()
+    {
+        string folder = Path.Combine(Home, "a-very-long-folder-name", "and-another-one", "shtest");
+
+        string label = FolderLabel.Short(folder, Home, 30);
+
+        Assert.Equal(30, label.Length);
+        Assert.StartsWith("…", label);
+        Assert.EndsWith(Path.Combine("and-another-one", "shtest"), label);
+        Assert.Equal(Path.Combine("~", "x"), FolderLabel.Short(Path.Combine(Home, "x"), Home, 30));
+    }
+
+    [Fact]
     public void FolderUnderHomeStartsWithTilde()
     {
         string folder = Path.Combine(Home, "code", "app");
