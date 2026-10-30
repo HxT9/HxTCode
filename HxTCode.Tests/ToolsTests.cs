@@ -347,7 +347,7 @@ public sealed class OutsideTests : IDisposable
     private string Notes => Path.Combine(other.Root, "notes");
 
     // A folder link: a junction on Windows (no admin needed), a symlink elsewhere.
-    private static void Link(string at, string target)
+    internal static void Link(string at, string target)
     {
         if (OperatingSystem.IsWindows()) {
             using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{at}\" \"{target}\"") {
@@ -427,7 +427,7 @@ public sealed class OutsideTests : IDisposable
     [Theory]
     [InlineData(Approval.Deny, false, 2)]
     [InlineData(Approval.Once, true, 2)]
-    [InlineData(Approval.Folder, true, 1)]
+    [InlineData(Approval.Always, true, 1)]
     public async Task TheUserDecides(Approval answer, bool ok, int asksForTwo)
     {
         var tools = ToolBox.ReadOnly(temp.Workspace);
@@ -458,7 +458,7 @@ public sealed class OutsideTests : IDisposable
         File.WriteAllText(Path.Combine(parent, "p.txt"), "");
         File.WriteAllText(Path.Combine(project, "a.txt"), "");
         var tools = ToolBox.ReadOnly(new Workspace(project));
-        tools.Ask = (_, _) => Task.FromResult(Approval.Folder);
+        tools.Ask = (_, _) => Task.FromResult(Approval.Always);
 
         ToolResult result = await tools.RunAsync(new ToolCall("c1", "glob", "{\"pattern\":\"*\",\"path\":\"..\"}"));
         ToolResult top = await tools.RunAsync(new ToolCall("c2", "glob", "{\"pattern\":\"project/*\",\"path\":\"..\"}"));
@@ -487,7 +487,7 @@ public sealed class OutsideTests : IDisposable
         tools.Ask = async (_, token) => {
             cancel.Cancel();
             await Task.Delay(Timeout.Infinite, token);
-            return Approval.Folder;
+            return Approval.Always;
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => tools.RunAsync(Read(Path.Combine(Notes, "b.txt")), cancel.Token));

@@ -130,6 +130,13 @@ void Ui::setFocus(Panel* panel)
 {
     if (panel && !panel->focusable())
         return;
+    if (modal && isShown(modal)) {
+        bool inside = false;
+        for (Panel* p = panel; p && !inside; p = p->parent())
+            inside = p == modal;
+        if (!inside)
+            return;
+    }
     if (focused == panel)
         return;
     markDirty();

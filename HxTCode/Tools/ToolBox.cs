@@ -14,8 +14,9 @@ public interface ITool
     ToolResult Run(JsonObject arguments, CancellationToken cancel);
 }
 
-// What the user says to a tool looking outside the workspace.
-public enum Approval { Deny, Once, Folder }
+// What the user says to a tool looking outside the workspace (Always: that folder) or changing a
+// file (Always: every change). Always lasts until the app closes.
+public enum Approval { Deny, Once, Always }
 
 // The tools the model may use, and the one place that runs them. A tool that fails answers with
 // the error as text, so the model can read it and try again.
@@ -29,12 +30,22 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public IReadOnlyList<ToolSpec> Specs => byName.Values.Select(t => t.Spec).ToList();
 
     // Asks the user whether a tool may look into a folder outside the workspace. Without it, it may not.
-    // Folder allows it until the app closes.
     public Func<string, CancellationToken, Task<Approval>>? Ask { get; set; }
+
+    // Asks the user whether a change to a file may be made. Without it, none may.
+    public Func<Change, CancellationToken, Task<Approval>>? Confirm { get; set; }
+    // The user said yes to every change in the project, and to those in these folders outside it.
+    private volatile bool changesAllowed;
+    private readonly List<string> changeFolders = [];
 
     // Looking only: read files, find them by name, search inside them.
     public static ToolBox ReadOnly(Workspace workspace) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
+
+    // Looking, and changing files with the user's OK.
+    public static ToolBox Coding(Workspace workspace) =>
+        new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
+            new EditFileTool(workspace), new WriteFileTool(workspace)], workspace);
 
     public string Title(ToolCall call)
     {
@@ -49,6 +60,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", byName.Keys)}.");
         if (Arguments(call) is not { } arguments)
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
+        if (tool is IChangeTool changer)
+            return await ChangeAsync(changer, arguments, cancel);
         // Folders allowed for this call only.
         var once = new List<string>();
         try {
@@ -73,6 +86,39 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             foreach (string folder in once)
                 workspace!.Forget(folder);
         }
+    }
+
+    // Works the change out, shows it to the user, makes it if they say yes.
+    private async Task<ToolResult> ChangeAsync(IChangeTool tool, JsonObject arguments, CancellationToken cancel)
+    {
+        try {
+            Change change = await Task.Run(() => tool.Plan(arguments, cancel), cancel);
+            if (!Allowed(change)) {
+                if (Confirm == null)
+                    return Failed("Changing files needs the user's OK, and there is nobody to ask.");
+                Approval answer = await Confirm(change, cancel);
+                if (answer == Approval.Deny)
+                    return Failed($"The user did not allow this change to {change.Path}.");
+                if (answer == Approval.Always && change.Outside is { } folder)
+                    lock (changeFolders)
+                        changeFolders.Add(folder);
+                else if (answer == Approval.Always)
+                    changesAllowed = true;
+            }
+            change.Apply();
+            return new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true);
+        }
+        catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
+            return Failed(e.Message);
+        }
+    }
+
+    private bool Allowed(Change change)
+    {
+        if (change.Outside is not { } folder)
+            return changesAllowed;
+        lock (changeFolders)
+            return changeFolders.Any(allowed => Workspace.IsUnder(folder, allowed));
     }
 
     private static ToolResult Failed(string message) => new("Error: " + message, message, false);

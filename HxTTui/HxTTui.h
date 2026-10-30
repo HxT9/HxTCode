@@ -199,6 +199,8 @@ extern "C" {
 	HXTTUI_API void HxTTui_set_focusable(HxTTuiApp* app, long panel, int focusable);
 	HXTTUI_API void HxTTui_set_focus(HxTTuiApp* app, long panel);
 	HXTTUI_API long HxTTui_get_focus(HxTTuiApp* app);
+	// While `panel` is shown, the focus stays in it (a question waiting for its answer); 0 clears it.
+	HXTTUI_API void HxTTui_set_modal(HxTTuiApp* app, long panel);
 
 	// Text views, text boxes, text areas, spinner and progress labels, and the left side of status bars.
 	HXTTUI_API void HxTTui_set_text(HxTTuiApp* app, long panel, const char* text);

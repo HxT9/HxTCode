@@ -37,6 +37,7 @@ internal sealed class ChatView
     private readonly long mark;
     private readonly long gap;
     private readonly long promptBox;
+    private readonly long changeView;
     // The panels that make up the shaded prompt box (the stars go behind all of them).
     private readonly List<long> shaded = [];
     private bool shellMode;
@@ -63,8 +64,9 @@ internal sealed class ChatView
         this.store = store;
         this.workspace = workspace;
         shellFolder = workspace.Root;
-        tools = ToolBox.ReadOnly(workspace);
+        tools = ToolBox.Coding(workspace);
         tools.Ask = AskOutside;
+        tools.Confirm = ConfirmChange;
         systemPrompt = SystemPrompt(workspace);
         session = NewSession(sessionId);
         foreach (string input in store.Inputs())
@@ -93,6 +95,12 @@ internal sealed class ChatView
         tui.CompleterSubmits(commands, true);
         foreach (var command in Commands.All)
             tui.CompleterAdd(commands, command.Name, command.Description);
+
+        // A change the model wants to make, shown above the question about it.
+        changeView = tui.TextView(parent);
+        tui.SetBorder(changeView, true);
+        tui.SetFocusable(changeView, false);
+        tui.SetVisible(changeView, false);
 
         Picker = tui.List(parent);
         tui.SetBorder(Picker, true);
@@ -349,7 +357,10 @@ internal sealed class ChatView
         "To look outside it, just call the tool with an absolute path: HxTCode asks the user for you, " +
         "so don't ask in your answer; if they say no, the tool tells you. " +
         "Look before you answer questions about the code, and say which files you looked at. " +
-        "You can only read: you cannot change files or run commands. " +
+        "You can change files with edit_file (small changes) and write_file (new or whole files), in the project " +
+        "or, with an absolute path, outside it; " +
+        "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
+        "You cannot run commands. " +
         "The user can run shell commands themselves; you see those with their output.";
 
     public void Stop() => streaming?.Cancel();
@@ -525,17 +536,75 @@ internal sealed class ChatView
             });
     }
 
-    // A tool wants to look outside the project: the user picks in the list above the prompt.
+    // A tool wants to look outside the project: the folder shows above the question.
     // Closing it (Esc, a click elsewhere) says no; stopping the answer takes the question away.
-    private async Task<Approval> AskOutside(string folder, CancellationToken cancel)
+    private Task<Approval> AskOutside(string folder, CancellationToken cancel) =>
+        AskUser("Read outside the project?", ["Allow once", "Allow this folder until HxTCode closes", "Deny"], cancel,
+            () => ShowDetails("Folder", folder, []), HideDetails);
+
+    // The model wants to change a file: its full path and the diff show above the question.
+    private Task<Approval> ConfirmChange(Change change, CancellationToken cancel)
+    {
+        string full = Path.GetFullPath(Path.Combine(workspace.Root, change.Path));
+        (string Line, int Color)[] diff = change.Diff.TrimEnd('\n').Split('\n')
+            .Select(line => (line, line.StartsWith('+') ? UserColor : line.StartsWith('-') ? ErrorColor : ThinkingColor))
+            .ToArray();
+        return change.Outside != null
+            ? AskUser("Change a file outside the project?", ["Yes", "Yes, and allow changes in this folder until HxTCode closes", "No"],
+                cancel, () => ShowDetails(change.Summary, full, diff), HideDetails)
+            : AskUser("Make this change?", ["Yes", "Yes, and allow all changes until HxTCode closes", "No"],
+                cancel, () => ShowDetails(change.Summary, full, diff), HideDetails);
+    }
+
+    private const int DetailRows = 15;
+
+    // The box above a question: the full path in bold (wrapped when long), then `lines`.
+    private void ShowDetails(string title, string path, (string Line, int Color)[] lines)
+    {
+        tui.SetText(changeView, "");
+        tui.SetTitle(changeView, title);
+        tui.AppendStyled(changeView, path, Colors.Default, attrs: 1);
+        foreach (var (line, color) in lines)
+            tui.AppendStyled(changeView, "\n" + line, color);
+        // Rows the text takes at the screen's width, the path's wrapped lines included.
+        int width = Math.Max(10, ScreenWidth() - 2);
+        int rows = new[] { path }.Concat(lines.Select(l => l.Line)).Sum(line => Math.Max(1, (line.Length + width - 1) / width));
+        tui.SetSize(changeView, Math.Min(rows, DetailRows) + 2);
+        tui.SetVisible(changeView, true);
+    }
+
+    private void HideDetails() => tui.SetVisible(changeView, false);
+
+    private static int ScreenWidth()
+    {
+        try {
+            return Console.WindowWidth;
+        }
+        catch (IOException) {
+            return 80;
+        }
+    }
+
+    // Once, Always or Deny, as the three rows say. `shown` and `closed` go with the question.
+    private async Task<Approval> AskUser(string title, string[] rows, CancellationToken cancel, Action? shown = null, Action? closed = null)
     {
         var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
         int asked = 0;
-        string where = FolderLabel.Short(folder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 60);
-        tui.Post(() => asked = OpenPicker($"Read outside the project? {where}",
-            ["Allow once", "Allow this folder until HxTCode closes", "Deny"], 0,
-            index => answer.TrySetResult(index switch { 0 => Approval.Once, 1 => Approval.Folder, _ => Approval.Deny }),
-            () => answer.TrySetResult(Approval.Deny)));
+        tui.Post(() => {
+            shown?.Invoke();
+            asked = OpenPicker(title, rows, 0,
+                index => {
+                    closed?.Invoke();
+                    answer.TrySetResult(index switch { 0 => Approval.Once, 1 => Approval.Always, _ => Approval.Deny });
+                },
+                () => {
+                    closed?.Invoke();
+                    answer.TrySetResult(Approval.Deny);
+                });
+            PickerAsks = true;
+            // The focus stays in it, whatever is clicked.
+            tui.SetModal(Picker);
+        });
         await using CancellationTokenRegistration stop = cancel.Register(() => {
             answer.TrySetCanceled(cancel);
             tui.Post(() => {
@@ -563,6 +632,7 @@ internal sealed class ChatView
         tui.SetSize(Picker, Math.Min(count, HistoryRows) + 2);
         tui.SetVisible(Picker, true);
         tui.Focus(Picker);
+        PickerAsks = false;
         onPick = index => {
             if (index >= 0 && index < count)
                 pick(index);
@@ -579,12 +649,19 @@ internal sealed class ChatView
         if (!PickerOpen)
             return;
         onPick = null;
+        PickerAsks = false;
+        tui.SetModal(0);
         tui.SetVisible(Picker, false);
         tui.Focus(Prompt);
         pick?.Invoke(index);
     }
 
     private void ClosePicker() => Pick(-1);
+
+    // The picker holds a question that waits for its answer: a click elsewhere doesn't close it.
+    public bool PickerAsks { get; private set; }
+
+    public void FocusPicker() => tui.Focus(Picker);
 
     // A new session; the old one stays saved.
     public void Clear()

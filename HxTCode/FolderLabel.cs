@@ -15,11 +15,4 @@ public static class FolderLabel
             return "~" + folder[home.Length..];
         return folder;
     }
-
-    // At most `max` characters: a longer one keeps its end, the part that tells folders apart.
-    public static string Short(string folder, string home, int max)
-    {
-        string label = For(folder, home);
-        return label.Length <= max ? label : "…" + label[^(max - 1)..];
-    }
 }

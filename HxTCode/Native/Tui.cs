@@ -121,6 +121,8 @@ internal sealed unsafe class Tui : IDisposable
     public void SetTitle(long panel, string title) => NativeMethods.SetTitle(app, H(panel), title);
     public void SetVisible(long panel, bool visible) => NativeMethods.SetVisible(app, H(panel), visible ? 1 : 0);
     public void SetColors(long panel, int fg, int bg) => NativeMethods.SetColors(app, H(panel), fg, bg);
+    // 0 clears it.
+    public void SetModal(long panel) => NativeMethods.SetModal(app, H(panel));
     public void SetStars(long panel, bool stars) => NativeMethods.SetStars(app, H(panel), stars ? 1 : 0);
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);

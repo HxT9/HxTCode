@@ -341,6 +341,67 @@ namespace {
 
 // A fitted panel that shrinks: as tall as its content while there's room, and never pushing the
 // panels after it off screen (a chat log above its prompt).
+// A question that waits for its answer: while it's modal, the focus stays in it.
+TEST_CLASS(ModalTests)
+{
+    struct Screen {
+        Ui ui;
+        ListView* question;
+        TextArea* prompt;
+
+        Screen()
+        {
+            ui.resize(20, 6);
+            question = ui.create<ListView>(Ui::RootId);
+            question->fixedSize = 3;
+            question->addItem("yes");
+            question->addItem("no");
+            prompt = ui.create<TextArea>(Ui::RootId);
+            prompt->fixedSize = 1;
+            ui.render();
+            ui.setFocus(question);
+            ui.setModal(question);
+        }
+    };
+
+public:
+    TEST_METHOD(ClicksAndTabDontTakeTheFocusAway)
+    {
+        Screen s;
+        UiEvents out;
+        s.ui.dispatch(mouseEvent(MouseButton::Left, 2, 3), out);
+        s.ui.dispatch(mouseEvent(MouseButton::Left, 2, 3, MouseAction::Release), out);
+        Assert::IsTrue(s.ui.focus() == s.question);
+
+        s.ui.dispatch(keyEvent('\t'), out);
+        Assert::IsTrue(s.ui.focus() == s.question);
+
+        s.ui.setFocus(s.prompt);
+        Assert::IsTrue(s.ui.focus() == s.question);
+    }
+
+    TEST_METHOD(OnceHiddenItLetsGo)
+    {
+        Screen s;
+        s.question->visible = false;
+        s.ui.render();
+
+        // The prompt moved up into the question's place.
+        UiEvents out;
+        s.ui.dispatch(mouseEvent(MouseButton::Left, 2, 0), out);
+        Assert::IsTrue(s.ui.focus() == s.prompt);
+    }
+
+    TEST_METHOD(ClearedItLetsGo)
+    {
+        Screen s;
+        s.ui.setModal(nullptr);
+
+        s.ui.setFocus(s.prompt);
+        Assert::IsTrue(s.ui.focus() == s.prompt);
+    }
+};
+
 TEST_CLASS(ShrinkLayoutTests)
 {
     struct Chat {

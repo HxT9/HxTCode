@@ -48,6 +48,20 @@ public sealed class Workspace
         return full;
     }
 
+    // The full path for a file to change, and where it really is when that's outside the workspace
+    // itself (its folder, links followed; folders allowed for reading don't count), else null.
+    public (string Full, string? Outside) ResolveForChange(string path)
+    {
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Root, path)));
+        if (full.Equals(Root, PathCase))
+            throw new ToolException($"{path} is the project folder, not a file.");
+        string real = RealPath(full);
+        return (full, Within(real, realRoot) ? null : Path.GetDirectoryName(real) ?? real);
+    }
+
+    // True when `path` is `folder` or under it.
+    public static bool IsUnder(string path, string folder) => Within(path, folder);
+
     // Lets the tools into `folder` and everything under it, until Forget.
     public void Allow(string folder)
     {

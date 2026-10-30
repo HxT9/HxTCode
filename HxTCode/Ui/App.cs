@@ -166,11 +166,15 @@ internal sealed class App
                 chat.Pick(-1);
                 return;
             }
-            // Anything else (a click on the prompt...) closes it and goes on as usual.
-            if (e.Handle != chat.Picker)
-                chat.Pick(-1);
-            else
+            // Anything else (a click on the prompt...) closes it and goes on as usual; a question
+            // stays and takes the focus back, until it's answered (Esc says no).
+            if (e.Handle == chat.Picker)
                 return;
+            if (chat.PickerAsks) {
+                chat.FocusPicker();
+                return;
+            }
+            chat.Pick(-1);
         }
 
         if (e.Type == EventType.Submit && e.Handle == chat.Prompt)

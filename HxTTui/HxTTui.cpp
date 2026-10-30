@@ -419,6 +419,12 @@ void HxTTui_set_focus(HxTTuiApp* app, long panel) {
 	app->ui.setFocus(panel ? app->ui.find(panel) : nullptr);
 }
 
+void HxTTui_set_modal(HxTTuiApp* app, long panel) {
+	if (!app)
+		return;
+	app->ui.setModal(panel ? app->ui.find(panel) : nullptr);
+}
+
 long HxTTui_get_focus(HxTTuiApp* app) {
 	Panel* focused = app ? app->ui.focus() : nullptr;
 	return focused ? focused->id() : 0;

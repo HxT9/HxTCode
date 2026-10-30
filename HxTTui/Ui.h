@@ -37,6 +37,9 @@ public:
     void setFocus(Panel* panel);
     // Tab order is the tree's depth-first order.
     void focusNext(bool backwards = false);
+    // While `panel` (a question waiting for its answer) is set and shown, the focus stays in it or its
+    // children: clicks, Tab and setFocus elsewhere leave it where it is. nullptr clears it.
+    void setModal(Panel* panel) { modal = panel; }
     // Focuses the nearest focusable panel past the focused one in the arrow's direction. False when there is none.
     bool focusToward(int arrow);
 
@@ -99,6 +102,7 @@ private:
     std::unordered_map<long, Panel*> panels;
     long nextId = RootId + 1;
     Panel* focused = nullptr;
+    Panel* modal = nullptr;
     // Got the last mouse press: drags and the release go to it until then.
     Panel* captured = nullptr;
     // Focus the scroll views were last asked to reveal.
