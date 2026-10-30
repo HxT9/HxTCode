@@ -45,6 +45,9 @@ internal sealed class ChatView
     private readonly long gap;
     private readonly long promptBox;
     private readonly long changeView;
+    // The model's todo list, right above the prompt.
+    private readonly long todoView;
+    private readonly TodoWriteTool todos = new();
     // The panels that make up the shaded prompt box (the stars go behind all of them).
     private readonly List<long> shaded = [];
     private bool shellMode;
@@ -105,6 +108,8 @@ internal sealed class ChatView
         tools.Output = (id, piece) => tui.Post(() => live?.ToolOutput(id, piece));
         tools.ConfirmMcp = ConfirmMcp;
         tools.AskWeb = AskWeb;
+        tools.Add([todos]);
+        todos.Changed += list => tui.Post(() => ShowTodos(list, turnOver: false));
         systemPrompt = SystemPrompt(workspace, mcp.Servers.Count > 0);
         mcp.Changed += McpChanged;
         foreach (McpServer server in mcp.Servers)
@@ -131,6 +136,10 @@ internal sealed class ChatView
         tui.SetSize(Spinner, 1);
         tui.SetText(Spinner, "Processing... (Esc to stop)");
         tui.SetVisible(Spinner, false);
+
+        todoView = tui.TextView(parent);
+        tui.SetFocusable(todoView, false);
+        tui.SetVisible(todoView, false);
 
         // Pops up right above the prompt.
         long commands = tui.Completer(parent, '/', atStart: true);
@@ -226,6 +235,7 @@ internal sealed class ChatView
         shown = visible;
         tui.SetVisible(JobBar, visible && background.Count > 0);
         tui.SetVisible(Spinner, visible && Streaming);
+        ShowTodos(todos.Items, turnOver: !Streaming);
         if (visible)
             tui.Focus(Prompt);
     }
@@ -329,6 +339,8 @@ internal sealed class ChatView
                 streaming = null;
                 live = null;
                 cancel.Dispose();
+                if (talking == session)
+                    ShowTodos(todos.Items, turnOver: true);
                 RedrawIfRestyled();
                 EventsWaiting();
             });
@@ -447,6 +459,41 @@ internal sealed class ChatView
         tui.SetMarkdown(text, true);
         tui.SetFocusable(text, false);
         tui.AppendText(text, summary);
+    }
+
+    private const int TodoRows = 8;
+    private const int Strike = 1 << 5;
+
+    // The list while there is one; once the turn is over, a list with everything done goes away.
+    private void ShowTodos(IReadOnlyList<TodoItem> list, bool turnOver)
+    {
+        bool show = this.shown && list.Count > 0 && !(turnOver && TodoList.AllDone(list));
+        tui.SetVisible(todoView, show);
+        if (!show)
+            return;
+        var (shown, more) = TodoList.Window(list, TodoRows);
+        int width = Math.Max(10, ScreenWidth() - 1);
+        tui.SetText(todoView, "");
+        for (int i = 0; i < shown.Count; ++i) {
+            TodoItem item = shown[i];
+            string line = Shorten($" {TodoList.Mark(item.Status)} {item.Content}", width);
+            var (color, attrs) = item.Status switch {
+                TodoStatus.InProgress => (palette.Agent, 1),
+                TodoStatus.Completed => (palette.Dim, Dim | Strike),
+                _ => (Colors.Default, 0),
+            };
+            tui.AppendStyled(todoView, (i > 0 ? "\n" : "") + line, color, attrs);
+        }
+        if (more > 0)
+            tui.AppendStyled(todoView, $"\n   … {more} more", palette.Dim, Dim);
+        tui.SetSize(todoView, shown.Count + (more > 0 ? 1 : 0));
+    }
+
+    // A list from a saved session (or none), shown as it was when the turn ended.
+    private void RestoreTodos(IReadOnlyList<SessionEntry> saved)
+    {
+        todos.Items = TodoList.Last(saved);
+        ShowTodos(todos.Items, turnOver: true);
     }
 
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
@@ -791,6 +838,8 @@ internal sealed class ChatView
         "stop_command when you're done. " +
         "To react to a background job's output (errors of a dev server, a test watcher), watch it with monitor: the lines " +
         "you asked for come to you as messages starting with [monitor ...], even while you are idle; they are not from the user. " +
+        "For a task with several steps, write a todo list with todo_write first, then keep it up to date as you go: " +
+        "mark the step you start in_progress and each finished one completed right away. Skip it for simple questions. " +
         "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
         "domain and searching, so just call them. " +
         "The user can run shell commands themselves; you see those with their output." +
@@ -866,6 +915,7 @@ internal sealed class ChatView
         this.entries.Clear();
         this.entries.AddRange(entries);
         Replay(connection, entries);
+        RestoreTodos(entries);
         tui.Toast("Resumed", 1500);
     }
 
@@ -1077,6 +1127,7 @@ internal sealed class ChatView
         Save(() => store.AppendRewind(id, point.Index));
         ClearScreen();
         Replay(connection, entries);
+        RestoreTodos(entries);
         SetPrompt(point.Text);
     }
 
@@ -1368,6 +1419,7 @@ internal sealed class ChatView
         sessionId = SessionStore.NewId();
         session = NewSession(sessionId);
         entries.Clear();
+        RestoreTodos(entries);
         ShowUsage(ChatUsage.None);
     }
 
