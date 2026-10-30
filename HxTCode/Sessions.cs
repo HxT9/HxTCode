@@ -7,9 +7,13 @@ using HxTCode.Connections;
 namespace HxTCode;
 
 // A message as the session keeps it: what the model sees, plus what only the screen shows
-// (the thinking before an answer, how a tool run went).
+// (the thinking before an answer, how a tool run went, what the user typed when files went with it).
 public sealed record SessionEntry(ChatMessage Message, string? Thinking = null, int ThoughtSeconds = 0, ToolResult? Result = null,
-    ShellRun? Shell = null);
+    ShellRun? Shell = null, string? Typed = null)
+{
+    // The user's message as they typed it: without the files their @mentions attached.
+    public string Shown => Typed ?? Message.Content;
+}
 
 public sealed record SessionInfo(string Id, string Title, DateTime Updated, int Messages);
 
@@ -22,7 +26,7 @@ public sealed record RewindPoint(int Index, string Text)
         var points = new List<RewindPoint>();
         for (int i = 0; i < entries.Count; ++i)
             if (entries[i].Message.Role == ChatRole.User)
-                points.Add(new RewindPoint(i, entries[i].Shell is { } run ? "!" + run.Command : entries[i].Message.Content));
+                points.Add(new RewindPoint(i, entries[i].Shell is { } run ? "!" + run.Command : entries[i].Shown));
         return points;
     }
 }
@@ -126,7 +130,7 @@ public sealed class SessionStore
             var messages = Load(id);
             if (messages.Count == 0)
                 continue;
-            string title = messages.FirstOrDefault(e => e.Message.Role == ChatRole.User)?.Message.Content ?? "";
+            string title = messages.FirstOrDefault(e => e.Message.Role == ChatRole.User)?.Shown ?? "";
             sessions.Add(new SessionInfo(id, title.ReplaceLineEndings(" ").Trim(), File.GetLastWriteTime(PathOf(id)), messages.Count));
         }
         return sessions.OrderByDescending(s => s.Updated).ThenByDescending(s => s.Id, StringComparer.Ordinal).ToList();
@@ -245,6 +249,8 @@ public sealed class SessionStore
         }
         if (entry.Shell is { } run)
             json["shell"] = new JsonObject { ["command"] = run.Command, ["output"] = run.Output, ["exitCode"] = run.ExitCode, ["folder"] = run.Folder };
+        if (entry.Typed != null)
+            json["typed"] = entry.Typed;
         if (entry.Result is { } result) {
             json["summary"] = result.Summary;
             json["ok"] = result.Ok;
@@ -271,7 +277,8 @@ public sealed class SessionStore
                 ? new ShellRun(shell["command"]?.GetValue<string>() ?? "", shell["output"]?.GetValue<string>() ?? "", shell["exitCode"]?.GetValue<int>() ?? 0,
                     shell["folder"]?.GetValue<string>() ?? "")
                 : null;
-            return new SessionEntry(message, json["thinking"]?.GetValue<string>(), json["thoughtSeconds"]?.GetValue<int>() ?? 0, result, run);
+            return new SessionEntry(message, json["thinking"]?.GetValue<string>(), json["thoughtSeconds"]?.GetValue<int>() ?? 0, result, run,
+                json["typed"]?.GetValue<string>());
         }
         // A value of the wrong kind.
         catch (Exception e) when (e is InvalidOperationException or FormatException) {

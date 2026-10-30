@@ -43,6 +43,9 @@ internal sealed class ChatView
     // A list above the prompt to pick from: the history, the saved sessions.
     public long Picker { get; }
     public bool PickerOpen => onPick != null;
+    // The "@" file list, and the paths it picks from (listed again with each new "@").
+    public long MentionPicker { get; }
+    private IReadOnlyList<string> mentionPaths = [];
 
     public bool Streaming => streaming != null;
 
@@ -94,6 +97,8 @@ internal sealed class ChatView
         tui.CompleterSubmits(commands, true);
         foreach (var command in Commands.All)
             tui.CompleterAdd(commands, command.Name, command.Description);
+        // "@" in any word: the project's files and folders, refilled as the word changes.
+        MentionPicker = tui.Completer(parent, '@', atStart: false);
 
         // A change the model wants to make, shown above the question about it.
         changeView = tui.TextView(parent);
@@ -133,6 +138,7 @@ internal sealed class ChatView
         Prompt = Shade(tui.TextArea(PromptRow));
         tui.SetSize(Prompt, 0, 1);
         tui.CompleterAttach(commands, Prompt);
+        tui.CompleterAttach(MentionPicker, Prompt);
 
         Welcome();
     }
@@ -187,7 +193,7 @@ internal sealed class ChatView
             return;
         }
 
-        Add(tui.Message(Log, "you", palette.User), prompt);
+        long you = Add(tui.Message(Log, "you", palette.User), prompt);
         long message = Add(tui.Message(Log, ModelName(connection), palette.Agent), "");
         var reply = new ReplyStream(new TuiReplyView(tui, message, palette));
         tui.SetText(Spinner, Processing(null));
@@ -200,7 +206,9 @@ internal sealed class ChatView
         _ = Task.Run(async () => {
             string? error = null;
             try {
-                await foreach (ChatChunk chunk in talking.SendAsync(connection, prompt, cancel.Token))
+                Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
+                tui.Post(() => ShowAttached(you, attached.Paths));
+                await foreach (ChatChunk chunk in talking.SendAsync(connection, attached.ForModel, cancel.Token, prompt))
                     tui.Post(() => reply.Add(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
@@ -282,6 +290,23 @@ internal sealed class ChatView
             return;
         shellFolder = next.Folder;
         ShellFolderChanged?.Invoke();
+    }
+
+    // A gray line per path an @mention attached, under the user's message.
+    private void ShowAttached(long message, IReadOnlyList<(string Path, string Summary)> paths)
+    {
+        foreach (var (path, summary) in paths)
+            tui.AppendStyled(message, $"\n@{path} · {summary}", palette.Dim, Dim);
+    }
+
+    // The word after "@" changed: the paths that fit it. A fresh "@" lists the project again.
+    public void FillMentions(string query)
+    {
+        if (query.Length == 0 || mentionPaths.Count == 0)
+            mentionPaths = Mentions.Listing(workspace);
+        tui.CompleterClear(MentionPicker);
+        foreach (string path in Mentions.Candidates(mentionPaths, query))
+            tui.CompleterAdd(MentionPicker, path);
     }
 
     // "$ command" and, below it, the output (the returned text view).
@@ -386,6 +411,7 @@ internal sealed class ChatView
         "You can change files with edit_file (small changes), write_file (new or whole files) and delete_file, in the project " +
         "or, with an absolute path, outside it; " +
         "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
+        "When the user mentions a file or folder as @path, its content (or listing) comes attached below their message. " +
         "You cannot run commands. " +
         "The user can run shell commands themselves; you see those with their output.";
 
@@ -491,7 +517,9 @@ internal sealed class ChatView
                 reply = null;
                 break;
             case ChatRole.User:
-                Add(tui.Message(Log, "you", palette.User), m.Content);
+                long you = Add(tui.Message(Log, "you", palette.User), entry.Shown);
+                if (entry.Typed != null)
+                    ShowAttached(you, Mentions.Summaries(m.Content));
                 reply = null;
                 break;
             case ChatRole.Assistant:
@@ -784,7 +812,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", palette.Dim, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
+        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
     }
 
     private long Add(long message, string text)

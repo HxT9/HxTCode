@@ -171,6 +171,7 @@ internal sealed unsafe class Tui : IDisposable
     public void CompleterAttach(long completer, long textArea) => NativeMethods.CompleterAttach(app, H(completer), H(textArea));
     public void CompleterAdd(long completer, string label, string? description = null) =>
         NativeMethods.CompleterAdd(app, H(completer), label, description);
+    public void CompleterClear(long completer) => NativeMethods.CompleterClear(app, H(completer));
     public void CompleterSubmits(long completer, bool enabled) => NativeMethods.CompleterSetSubmit(app, H(completer), enabled ? 1 : 0);
 
     public void Toast(string text, int durationMs = 3000, int color = Colors.Default) => NativeMethods.Toast(app, text, durationMs, color);

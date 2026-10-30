@@ -59,9 +59,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     // Streams the answer to `prompt`, tool calls and their results included. The prompt and whatever
     // came of it (even a partial answer, when stopped) join the history; a failed request leaves the
-    // history as it was. The model's thinking is shown, never sent back.
+    // history as it was. The model's thinking is shown, never sent back. `typed` is what the user typed
+    // when the prompt holds more (the files their @mentions attached); the screen shows that.
     public async IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt,
-        [EnumeratorCancellation] CancellationToken cancel = default)
+        [EnumeratorCancellation] CancellationToken cancel = default, string? typed = null)
     {
         var turn = new List<ChatMessage> { new(ChatRole.User, prompt) };
         var answer = new StringBuilder();
@@ -76,7 +77,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         {
             var extra = shown.GetValueOrDefault(i);
             return new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
-                string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result);
+                string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result,
+                Typed: i == 0 && typed != prompt ? typed : null);
         }
         // The request running's stats, counted in Usage once it ends.
         ChatStats? live = null;

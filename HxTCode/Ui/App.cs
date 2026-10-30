@@ -140,6 +140,10 @@ internal sealed class App
             chat.PromptChanged(e.Text ?? "");
             return;
         }
+        if (e.Type == EventType.Query && e.Handle == chat.MentionPicker) {
+            chat.FillMentions(e.Text ?? "");
+            return;
+        }
         if (e.Type == EventType.Copy) {
             tui.Toast("Copied", 1500);
             return;
