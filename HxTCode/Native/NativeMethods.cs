@@ -4,7 +4,7 @@ namespace HxTCode.Native;
 
 internal enum EventType
 {
-    Key, Mouse, Resize, Close, Submit, Select, Activate, Paste, Copy, Toggle, Cancel, Link, Query,
+    Key, Mouse, Resize, Close, Submit, Select, Activate, Paste, Copy, Toggle, Cancel, Link, Query, Change,
 }
 
 internal static class Keys
@@ -18,6 +18,7 @@ internal static class Keys
 internal static class Colors
 {
     public const int Default = -1;
+    public const int Blue = 0x5FAFFF;
 }
 
 // Mirrors HxTTuiEvent. `long` in C is 32 bits on Windows and 64 on Linux, hence CLong.
@@ -201,4 +202,7 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_status_set_right", StringMarshalling = StringMarshalling.Utf8)]
     public static partial void StatusSetRight(nint app, CLong bar, string text);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_status_set_left_color")]
+    public static partial void StatusSetLeftColor(nint app, CLong bar, int color);
 }

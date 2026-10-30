@@ -1105,12 +1105,17 @@ void TextArea::draw(Painter& painter, bool focused) const
 
 bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
 {
-    if (completerKey(event, out))
+    std::u32string before = content;
+    if (completerKey(event, out)) {
+        if (content != before)
+            changed(out);
         return true;
-    std::u32string before = completersQuiet ? content : std::u32string();
+    }
     bool used = editKey(event, out);
-    if (completersQuiet && content != before)
+    if (content != before) {
         completersQuiet = false;
+        changed(out);
+    }
     updateCompleters(&out);
     return used;
 }
@@ -1172,8 +1177,16 @@ bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
 {
     insertText(content, caret, anchor, sanitize(utf8));
     completersQuiet = false;
+    changed(out);
     updateCompleters(&out);
     return true;
+}
+
+void TextArea::changed(UiEvents& out) const
+{
+    UiEvent e = widgetEvent(UiEvent::Kind::Change, id());
+    e.text = Utf8::encode(content);
+    out.push_back(std::move(e));
 }
 
 bool TextArea::onMouse(const TerminalEvent& event, UiEvents& out)

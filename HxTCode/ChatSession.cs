@@ -31,6 +31,14 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         messages.AddRange(saved);
     }
 
+    // A command the user ran with "!": the model sees it with the next prompt.
+    public void AddShell(ShellRun run)
+    {
+        var message = new ChatMessage(ChatRole.User, Shell.ForModel(run));
+        messages.Add(message);
+        Added?.Invoke(new SessionEntry(message, Shell: run));
+    }
+
     // Streams the answer to `prompt`, tool calls and their results included. The prompt and whatever
     // came of it (even a partial answer, when stopped) join the history; a failed request leaves the
     // history as it was. The model's thinking is shown, never sent back.
@@ -135,8 +143,13 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         var request = new List<ChatMessage>(messages.Count + turn.Count + 1);
         if (!string.IsNullOrEmpty(systemPrompt))
             request.Add(new ChatMessage(ChatRole.System, systemPrompt));
-        request.AddRange(messages);
-        request.AddRange(turn);
+        // Shell runs are user messages of their own; chat templates want user and assistant to take turns.
+        foreach (ChatMessage m in messages.Concat(turn)) {
+            if (m.Role == ChatRole.User && request is [.., { Role: ChatRole.User } last] && last.ToolCalls == null)
+                request[^1] = last with { Content = last.Content + "\n\n" + m.Content };
+            else
+                request.Add(m);
+        }
         return request;
     }
 }

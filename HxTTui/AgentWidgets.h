@@ -68,6 +68,8 @@ public:
 
     void setLeft(std::string_view utf8);
     void setRight(std::string_view utf8);
+    // DefaultColor: the bar's own color.
+    void setLeftColor(Color color) { leftColor = color; }
     const std::u32string& left() const { return leftText; }
     const std::u32string& right() const { return rightText; }
 
@@ -86,6 +88,7 @@ public:
 private:
     std::u32string leftText;
     std::u32string rightText;
+    Color leftColor = DefaultColor;
     int64_t usedTokens = 0;
     int64_t tokenLimit = 0;
 };

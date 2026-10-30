@@ -163,4 +163,5 @@ internal sealed unsafe class Tui : IDisposable
 
     public void Toast(string text, int durationMs = 3000, int color = Colors.Default) => NativeMethods.Toast(app, text, durationMs, color);
     public void StatusRight(long bar, string text) => NativeMethods.StatusSetRight(app, H(bar), text);
+    public void StatusLeftColor(long bar, int color) => NativeMethods.StatusSetLeftColor(app, H(bar), color);
 }

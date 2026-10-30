@@ -219,6 +219,18 @@ public:
         Assert::AreEqual(Theme::DiffRemoved, red.style(barX, 0).fg);
     }
 
+    TEST_METHOD(LeftColorPaintsOnlyTheLeftText)
+    {
+        StatusBar bar(2);
+        bar.setLeft("model");
+        bar.setRight("quit");
+        bar.setLeftColor(0x5FAFFF);
+        Drawn d(bar, 20, 1);
+        Assert::AreEqual<Color>(0x5FAFFF, d.style(0, 0).fg);
+        Assert::AreEqual<Color>(0x5FAFFF, d.style(4, 0).fg);
+        Assert::AreEqual(DefaultColor, d.style(19, 0).fg);
+    }
+
     TEST_METHOD(LeftTextIsCutFirst)
     {
         StatusBar bar(2);

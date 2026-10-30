@@ -11,6 +11,7 @@ internal sealed class App
     private readonly ChatView chat;
     private readonly SettingsView settingsView;
     private readonly long status;
+    private readonly long folder;
     private bool inSettings;
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
@@ -28,8 +29,15 @@ internal sealed class App
         status = tui.Status(root);
         tui.SetSize(status, 1);
         tui.SetColors(status, 0x808080, Colors.Default);
+        tui.StatusLeftColor(status, Colors.Blue);
         tui.StatusRight(status, "Ctrl+C twice: quit");
         ShowStatus();
+
+        folder = tui.Status(root);
+        tui.SetSize(folder, 1);
+        tui.SetColors(folder, 0x808080, Colors.Default);
+        ShowFolder();
+        chat.ShellFolderChanged += ShowFolder;
 
         tui.Event += OnEvent;
         ShowChat();
@@ -51,6 +59,10 @@ internal sealed class App
         settingsView.Show(true);
     }
 
+    // Where "!" commands run.
+    private void ShowFolder() =>
+        tui.SetText(folder, " " + FolderLabel.For(chat.ShellFolder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+
     private void ShowStatus()
     {
         string text = settings.Connection is IOpenAiConnection c
@@ -63,6 +75,10 @@ internal sealed class App
     {
         // Ctrl+C with something selected copies it (the library does that); without, it stops
         // an answer, or quits when pressed twice.
+        if (e.Type == EventType.Change && e.Handle == chat.Prompt) {
+            chat.PromptChanged(e.Text ?? "");
+            return;
+        }
         if (e.Type == EventType.Copy) {
             tui.Toast("Copied", 1500);
             return;
@@ -131,6 +147,10 @@ internal sealed class App
     private void Submit(string text)
     {
         chat.Remember(text);
+        if (Shell.Command(text) is { } command) {
+            chat.RunShell(command);
+            return;
+        }
         switch (Commands.Parse(text)) {
         case Command.Settings:
             ShowSettings();

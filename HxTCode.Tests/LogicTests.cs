@@ -396,3 +396,38 @@ public class InputHistoryTests
         Assert.Equal("three", history.Older(""));
     }
 }
+
+public class FolderLabelTests
+{
+    private static readonly string Home = Path.Combine(Path.GetTempPath(), "home");
+
+    [Fact]
+    public void FolderUnderHomeStartsWithTilde()
+    {
+        string folder = Path.Combine(Home, "code", "app");
+
+        Assert.Equal(Path.Combine("~", "code", "app"), FolderLabel.For(folder, Home));
+    }
+
+    [Fact]
+    public void HomeItselfIsTilde()
+    {
+        Assert.Equal("~", FolderLabel.For(Home, Home));
+    }
+
+    [Fact]
+    public void FolderElsewhereStaysFull()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "homework");
+
+        Assert.Equal(folder, FolderLabel.For(folder, Home));
+    }
+
+    [Fact]
+    public void NoHomeKeepsThePath()
+    {
+        string folder = Path.Combine(Home, "code");
+
+        Assert.Equal(folder, FolderLabel.For(folder, ""));
+    }
+}

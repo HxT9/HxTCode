@@ -131,7 +131,9 @@ public:
 
         Assert::IsTrue(area.onPaste("one\r\ntwo\tx", out));
 
-        Assert::AreEqual<size_t>(0, out.size());
+        // Only the text changed: no submit.
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(UiEvent::Kind::Change == out[0].kind);
         Assert::AreEqual(std::string("[one\ntwo    x]"), area.text());
         Assert::AreEqual(13, area.cursorPos());
     }
@@ -155,7 +157,9 @@ public:
         UiEvents out;
         ui.dispatch(pasteEvent("x\ny"), out);
 
-        Assert::AreEqual<size_t>(0, out.size());
+        // The widget took it: no paste event for the app, only the change.
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(UiEvent::Kind::Change == out[0].kind);
         Assert::AreEqual(std::string("x\ny"), area->text());
         Assert::IsTrue(ui.isDirty());
     }

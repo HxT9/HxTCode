@@ -30,7 +30,9 @@ struct UiEvent {
         Link,
         // Text area with a completer: the word being completed changed, `text` holds it without the
         // trigger and `source` is the completer, so the app can refill its items.
-        Query
+        Query,
+        // Text area: typing or a paste changed the text, `text` holds it (setText doesn't raise it).
+        Change
     };
 
     Kind kind = Kind::Terminal;
@@ -307,6 +309,7 @@ private:
     int anchor = -1;
     mutable int scrollY = 0;
     std::vector<Completer*> completers;
+    void changed(UiEvents& out) const;
     // Text set from outside (a prompt from the history) doesn't pop the completers up until it's edited.
     bool completersQuiet = false;
 };

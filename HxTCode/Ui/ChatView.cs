@@ -10,11 +10,15 @@ internal sealed class ChatView
     private const int UserColor = 0x87D787;
     private const int AgentColor = 0x5FAFFF;
     private const int ErrorColor = 0xFF5F5F;
+    private const int ShellColor = 0xD7AF5F;
 
     private readonly Tui tui;
     private readonly ToolBox tools;
     private readonly string systemPrompt;
     private readonly SessionStore store;
+    private readonly Workspace workspace;
+    // Where the next "!" command runs: a cd sticks while it stays in the project.
+    private string shellFolder;
     // The conversation on screen and the file it's saved in.
     private ChatSession session;
     private string sessionId = SessionStore.NewId();
@@ -28,16 +32,24 @@ internal sealed class ChatView
     public long Spinner { get; }
     public long PromptRow { get; }
     public long Prompt { get; }
+    // "> " before the prompt, "# " while it holds a shell command (then the text is green too).
+    private readonly long mark;
+    private bool shellMode;
     // A list above the prompt to pick from: the history, the saved sessions.
     public long Picker { get; }
     public bool PickerOpen => onPick != null;
 
     public bool Streaming => streaming != null;
 
+    public string ShellFolder => shellFolder;
+    public event Action? ShellFolderChanged;
+
     public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store)
     {
         this.tui = tui;
         this.store = store;
+        this.workspace = workspace;
+        shellFolder = workspace.Root;
         tools = ToolBox.ReadOnly(workspace);
         systemPrompt = SystemPrompt(workspace);
         session = NewSession(sessionId);
@@ -66,7 +78,7 @@ internal sealed class ChatView
 
         PromptRow = tui.Panel(parent, row: true);
         tui.SetSize(PromptRow, NativeMethods.SizeFit);
-        long mark = tui.TextView(PromptRow);
+        mark = tui.TextView(PromptRow);
         tui.SetSize(mark, 2);
         tui.SetFocusable(mark, false);
         tui.AppendStyled(mark, ">", AgentColor, attrs: 1);
@@ -123,6 +135,88 @@ internal sealed class ChatView
                 cancel.Dispose();
             });
         });
+    }
+
+    // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
+    public void RunShell(string command)
+    {
+        if (Streaming) {
+            tui.Toast("Still busy. Esc stops it.");
+            return;
+        }
+        if (command.Length == 0) {
+            tui.Toast("Type a command after the !");
+            return;
+        }
+
+        MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
+        long output = ShellMessage(command);
+        string folder = shellFolder;
+        tui.SetText(Spinner, "Running... (Esc to stop)");
+        tui.SetVisible(Spinner, true);
+
+        var cancel = new CancellationTokenSource();
+        streaming = cancel;
+        ChatSession running = session;
+        _ = Task.Run(async () => {
+            ShellRun? run = null;
+            string? error = null;
+            try {
+                run = await Shell.RunAsync(command, folder, piece => tui.Post(() => AppendOutput(output, piece)), cancel.Token);
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
+                error = "(stopped)";
+            }
+            catch (Exception e) {
+                error = e.Message;
+            }
+            tui.Post(() => {
+                if (run != null) {
+                    running.AddShell(run);
+                    ShowExitCode(output, run.ExitCode);
+                    MoveShell(Shell.NextFolder(folder, run.EndedIn, workspace), output);
+                }
+                else
+                    tui.AppendStyled(output, "\n" + error, ErrorColor);
+                tui.SetVisible(Spinner, false);
+                tui.SetText(Spinner, "Processing... (Esc to stop)");
+                streaming = null;
+                cancel.Dispose();
+            });
+        });
+    }
+
+    // `note` (the command's output) says so when the folder had to go back to the project's.
+    private void MoveShell((string Folder, bool Reset) next, long? note)
+    {
+        if (next.Reset && note is { } text)
+            tui.AppendStyled(text, $"\nBack in the project folder: {workspace.Root}", ThinkingColor, Dim);
+        if (next.Folder == shellFolder)
+            return;
+        shellFolder = next.Folder;
+        ShellFolderChanged?.Invoke();
+    }
+
+    // "$ command" and, below it, the output (the returned text view).
+    private long ShellMessage(string command)
+    {
+        long message = Add(tui.Message(Log, "shell", ShellColor), "");
+        long text = tui.TextView(message);
+        tui.SetFocusable(text, false);
+        tui.AppendStyled(text, "$ " + command, ShellColor, attrs: 1);
+        return text;
+    }
+
+    private void AppendOutput(long text, string piece)
+    {
+        if (piece.TrimEnd('\n') is { Length: > 0 } lines)
+            tui.AppendStyled(text, "\n" + lines, ThinkingColor);
+    }
+
+    private void ShowExitCode(long text, int exitCode)
+    {
+        if (exitCode != 0)
+            tui.AppendStyled(text, $"\nexit code {exitCode}", ErrorColor);
     }
 
     private const int Italic = 1 << 3;
@@ -201,7 +295,8 @@ internal sealed class ChatView
         "You are HxTCode, a coding assistant in a terminal. The user's project is in " + workspace.Root + ". " +
         "You can look at it with the tools read_file, glob and grep; paths are relative to that folder. " +
         "Look before you answer questions about the code, and say which files you looked at. " +
-        "You can only read: you cannot change files or run commands.";
+        "You can only read: you cannot change files or run commands. " +
+        "The user can run shell commands themselves; you see those with their output.";
 
     public void Stop() => streaming?.Cancel();
 
@@ -266,6 +361,12 @@ internal sealed class ChatView
         foreach (SessionEntry entry in entries) {
             ChatMessage m = entry.Message;
             switch (m.Role) {
+            case ChatRole.User when entry.Shell is { } run:
+                long output = ShellMessage(run.Command);
+                AppendOutput(output, run.Output);
+                ShowExitCode(output, run.ExitCode);
+                reply = null;
+                break;
             case ChatRole.User:
                 Add(tui.Message(Log, "you", UserColor), m.Content);
                 reply = null;
@@ -293,7 +394,22 @@ internal sealed class ChatView
 
     public string PromptText => tui.GetText(Prompt);
 
-    public void SetPrompt(string text) => tui.SetText(Prompt, text);
+    public void SetPrompt(string text)
+    {
+        tui.SetText(Prompt, text);
+        PromptChanged(text);
+    }
+
+    public void PromptChanged(string text)
+    {
+        bool shell = Shell.Command(text) != null;
+        if (shell == shellMode)
+            return;
+        shellMode = shell;
+        tui.SetText(mark, "");
+        tui.AppendStyled(mark, shell ? "#" : ">", shell ? UserColor : AgentColor, attrs: 1);
+        tui.SetColors(Prompt, shell ? UserColor : Colors.Default, Colors.Default);
+    }
 
     // Everything sent from the prompt, commands too. Saved with the session, so it's there next time.
     public void Remember(string text)
@@ -410,7 +526,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", 0x808080, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session.");
+        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command.");
     }
 
     private long Add(long message, string text)

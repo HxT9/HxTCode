@@ -8,7 +8,8 @@ namespace HxTCode;
 
 // A message as the session keeps it: what the model sees, plus what only the screen shows
 // (the thinking before an answer, how a tool run went).
-public sealed record SessionEntry(ChatMessage Message, string? Thinking = null, int ThoughtSeconds = 0, ToolResult? Result = null);
+public sealed record SessionEntry(ChatMessage Message, string? Thinking = null, int ThoughtSeconds = 0, ToolResult? Result = null,
+    ShellRun? Shell = null);
 
 public sealed record SessionInfo(string Id, string Title, DateTime Updated, int Messages);
 
@@ -139,6 +140,8 @@ public sealed class SessionStore
             json["thinking"] = entry.Thinking;
             json["thoughtSeconds"] = entry.ThoughtSeconds;
         }
+        if (entry.Shell is { } run)
+            json["shell"] = new JsonObject { ["command"] = run.Command, ["output"] = run.Output, ["exitCode"] = run.ExitCode, ["folder"] = run.Folder };
         if (entry.Result is { } result) {
             json["summary"] = result.Summary;
             json["ok"] = result.Ok;
@@ -161,7 +164,11 @@ public sealed class SessionStore
             ToolResult? result = json["ok"] is { } ok
                 ? new ToolResult(content, json["summary"]?.GetValue<string>() ?? "", ok.GetValue<bool>())
                 : null;
-            return new SessionEntry(message, json["thinking"]?.GetValue<string>(), json["thoughtSeconds"]?.GetValue<int>() ?? 0, result);
+            ShellRun? run = json["shell"] is JsonObject shell
+                ? new ShellRun(shell["command"]?.GetValue<string>() ?? "", shell["output"]?.GetValue<string>() ?? "", shell["exitCode"]?.GetValue<int>() ?? 0,
+                    shell["folder"]?.GetValue<string>() ?? "")
+                : null;
+            return new SessionEntry(message, json["thinking"]?.GetValue<string>(), json["thoughtSeconds"]?.GetValue<int>() ?? 0, result, run);
         }
         // A value of the wrong kind.
         catch (Exception e) when (e is InvalidOperationException or FormatException) {

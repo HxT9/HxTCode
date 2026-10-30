@@ -229,5 +229,8 @@ void StatusBar::draw(Painter& painter, bool focused) const
     }
     p.text(x, y, tokens, style);
 
-    p.text(inner.x, y, Unicode::fit(leftText, std::max(0, inner.width - total - 1)), style);
+    Style left = style;
+    if (leftColor != DefaultColor)
+        left.fg = leftColor;
+    p.text(inner.x, y, Unicode::fit(leftText, std::max(0, inner.width - total - 1)), left);
 }

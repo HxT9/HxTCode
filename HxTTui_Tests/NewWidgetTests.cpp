@@ -102,8 +102,11 @@ public:
         type(area, "cd");
         Assert::AreEqual(std::string("ab\ncd"), area.text());
 
+        out.clear();
         area.onKey(keyEvent('\r'), out);
-        Assert::AreEqual<size_t>(1, out.size());
+        Assert::AreEqual(1, static_cast<int>(std::count_if(out.begin(), out.end(),
+            [](const UiEvent& e) { return e.kind == UiEvent::Kind::Submit; })));
+        Assert::IsTrue(UiEvent::Kind::Submit == out[0].kind);
         Assert::AreEqual(std::string("ab\ncd"), out[0].text);
         Assert::AreEqual(std::string(), area.text());
     }
@@ -128,6 +131,43 @@ public:
 
         Assert::IsTrue(area.onKey(keyEvent(Key::Down), out));
         Assert::AreEqual(7, area.cursorPos());
+    }
+
+    TEST_METHOD(EditsRaiseChangeWithTheText)
+    {
+        TextArea area(5);
+        area.layout({ 0, 0, 20, 3 });
+        UiEvents out;
+        auto changes = [&] {
+            std::vector<std::string> texts;
+            for (const UiEvent& e : out)
+                if (e.kind == UiEvent::Kind::Change && e.source == area.id())
+                    texts.push_back(e.text);
+            out.clear();
+            return texts;
+        };
+
+        area.onKey(keyEvent('!'), out);
+        area.onKey(keyEvent('a'), out);
+        Assert::IsTrue(std::vector<std::string>{ "!", "!a" } == changes());
+
+        area.onKey(keyEvent(Key::Left), out);
+        Assert::IsTrue(changes().empty());
+
+        area.onPaste("b", out);
+        Assert::IsTrue(std::vector<std::string>{ "!ba" } == changes());
+
+        area.onKey(keyEvent('\r'), out);
+        Assert::IsTrue(std::vector<std::string>{ "" } == changes());
+    }
+
+    TEST_METHOD(TextSetFromOutsideRaisesNoChange)
+    {
+        TextArea area(5);
+        UiEvents out;
+        area.setText("!dir");
+        area.onKey(keyEvent(Key::End), out);
+        Assert::IsTrue(out.empty());
     }
 
     TEST_METHOD(UpOnFirstLineIsLeftToTheApp)

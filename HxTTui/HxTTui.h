@@ -39,7 +39,9 @@ extern "C" {
 		HXTTUI_EVENT_LINK,
 		// The word a completer completes changed: `handle` is the completer, `text` the word without
 		// its trigger. Refill the completer here if its entries depend on it.
-		HXTTUI_EVENT_QUERY
+		HXTTUI_EVENT_QUERY,
+		// Typing or a paste changed a text area: `text` holds its content. HxTTui_set_text doesn't raise it.
+		HXTTUI_EVENT_CHANGE
 	} HxTTuiEventType;
 
 	typedef enum {
@@ -343,6 +345,8 @@ extern "C" {
 	// Status bar: one row, text on the left (also HxTTui_set_text), text and a token meter on the right.
 	HXTTUI_API long HxTTui_status_create(HxTTuiApp* app, long parent);
 	HXTTUI_API void HxTTui_status_set_right(HxTTuiApp* app, long bar, const char* text);
+	// The left text's color (0xRRGGBB); HXTTUI_COLOR_DEFAULT takes the bar's (HxTTui_set_colors).
+	HXTTUI_API void HxTTui_status_set_left_color(HxTTuiApp* app, long bar, int color);
 	// Context use: "12.3k / 200k (6%)" with a bar that turns yellow past 50% and red past 80%.
 	// `limit` 0 shows only the count; both 0 hide it.
 	HXTTUI_API void HxTTui_status_set_tokens(HxTTuiApp* app, long bar, long long used, long long limit);

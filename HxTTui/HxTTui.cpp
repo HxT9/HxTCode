@@ -78,6 +78,10 @@ namespace {
 			event.type = HXTTUI_EVENT_QUERY;
 			event.text = source.text.c_str();
 			return event;
+		case UiEvent::Kind::Change:
+			event.type = HXTTUI_EVENT_CHANGE;
+			event.text = source.text.c_str();
+			return event;
 		case UiEvent::Kind::Terminal:
 			break;
 		}
@@ -805,6 +809,13 @@ long HxTTui_status_create(HxTTuiApp* app, long parent) {
 void HxTTui_status_set_right(HxTTuiApp* app, long bar, const char* text) {
 	if (StatusBar* status = findAs<StatusBar>(app, bar)) {
 		status->setRight(text ? text : "");
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_status_set_left_color(HxTTuiApp* app, long bar, int color) {
+	if (StatusBar* status = findAs<StatusBar>(app, bar)) {
+		status->setLeftColor(color);
 		app->ui.markDirty();
 	}
 }
