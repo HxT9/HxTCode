@@ -18,6 +18,16 @@ public interface ITool
 // A tool that only looks: plan mode keeps it.
 public interface IReadOnlyTool : ITool;
 
+// A tool that takes a while and talks to the model itself (a subagent). Several run at once.
+public interface IAsyncTool : ITool
+{
+    Task<ToolResult> RunAsync(JsonObject arguments, ToolRun run, CancellationToken cancel);
+}
+
+// What a long tool gets from the chat that runs it: the model's connection, where to say how it's going,
+// and who hears of the files it changes (for checkpoints).
+public sealed record ToolRun(IConnection Connection, Action<string> Progress, Action<string, byte[]?>? Changed = null);
+
 // What the user says to a tool looking outside the workspace (Always: that folder) or changing a
 // file (Always: every change) or running an MCP tool (Always: that tool). Always lasts until the app closes.
 public enum Approval { Deny, Once, Always }
@@ -36,10 +46,33 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public IReadOnlyList<ToolSpec> Specs
     {
         get {
+            if (parent != null)
+                return parent.Specs.Where(spec => only!.Contains(spec.Name)).ToList();
             lock (byName)
                 return byName.Values.Where(Offered).Select(t => t.Spec).ToList();
         }
     }
+
+    // A subagent's toolbox: it runs its tools (those in `only`) through `parent`, so what the user said yes
+    // to, the mode and plan mode hold for both, and the questions say which subagent asks.
+    private ToolBox? parent;
+    private HashSet<string>? only;
+    private string? agent;
+    private Action<string, byte[]?>? agentChanged;
+
+    // The subagent asking while a question runs (null: the main conversation).
+    private static readonly AsyncLocal<string?> asking = new();
+    public static string? Asking => asking.Value;
+
+    // One question at a time, even when subagents ask together.
+    private readonly SemaphoreSlim turn = new(1, 1);
+
+    // Some of these tools for the subagent `agent`; `changed` hears of the files it changes.
+    public ToolBox Subset(IEnumerable<string> names, string agent, Action<string, byte[]?>? changed = null) =>
+        new([], workspace, web) { parent = this, only = names.ToHashSet(), agent = agent, agentChanged = changed };
+
+    // Runs alongside the other calls of the same answer, instead of after them.
+    public bool RunsAlongside(ToolCall call) => Find(call.Name) is IAsyncTool;
 
     // More tools (an MCP server's, once it's connected); a name already there keeps its tool.
     public void Add(IEnumerable<ITool> more)
@@ -59,6 +92,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     private ITool? Find(string name)
     {
+        if (parent != null)
+            return only!.Contains(name) ? parent.Find(name) : null;
         lock (byName)
             return byName.GetValueOrDefault(name);
     }
@@ -138,6 +173,14 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         return new ToolBox(tools, workspace, web);
     }
 
+    // Looking and changing files with the user's OK, and handing work to subagents.
+    public static ToolBox WithAgents(Workspace workspace)
+    {
+        ToolBox box = Coding(workspace);
+        box.Add([new AgentTool(box, workspace.Root)]);
+        return box;
+    }
+
     private bool Offered(ITool tool) => planMode ? tool is IReadOnlyTool or ExitPlanModeTool : tool is not ExitPlanModeTool;
 
     public string Title(ToolCall call)
@@ -148,11 +191,16 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     }
 
     // `changed` hears of each file a change was made to, with the file's bytes from before (null: there
-    // was none), so it can be put back later.
-    public async Task<ToolResult> RunAsync(ToolCall call, CancellationToken cancel = default, Action<string, byte[]?>? changed = null)
+    // was none), so it can be put back later. `run` is for long tools (subagents): without it they can't run.
+    public async Task<ToolResult> RunAsync(ToolCall call, CancellationToken cancel = default, Action<string, byte[]?>? changed = null,
+        ToolRun? run = null)
     {
         if (Find(call.Name) is not { } tool)
             return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", Specs.Select(s => s.Name))}.");
+        if (parent != null) {
+            asking.Value = agent;
+            return await parent.RunAsync(call, cancel, agentChanged ?? changed, run);
+        }
         if (Arguments(call) is not { } arguments)
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
         if (!Offered(tool))
@@ -169,6 +217,16 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return await MonitorAsync(monitor, arguments, cancel);
         if (tool is McpTool mcp)
             return await McpAsync(mcp, arguments, cancel);
+        if (tool is IAsyncTool slow) {
+            if (run == null)
+                return Failed($"{call.Name} can't run here.");
+            try {
+                return await slow.RunAsync(arguments, run, cancel);
+            }
+            catch (ToolException e) {
+                return Failed(e.Message);
+            }
+        }
         // Folders and web uses allowed for this call only, and what the mode allowed on its own (for the card).
         var once = new List<string>();
         string? note = null;
@@ -180,30 +238,40 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 }
                 catch (OutsideException e) when (workspace != null && asks < MaxAsks) {
                     var request = new PermissionRequest(PermissionKind.Read, tool.Spec.Name, $"{tool.Title(arguments)}\nFolder: {e.Folder}");
-                    var (answer, allowedBy) = await PermitAsync(request, Ask is { } ask ? c => ask(e.Folder, c) : null, cancel);
+                    var (answer, allowedBy) = await PermitAsync(request, Ask is { } ask ? c => ask(e.Folder, c) : null, cancel,
+                        keep: answer => {
+                            if (answer == Approval.Always)
+                                workspace.Allow(e.Folder);
+                        });
                     if (answer == null)
                         return Failed(e.Message);
                     if (answer == Approval.Deny)
                         return Failed($"The user did not allow reading {e.Folder}.");
                     note ??= allowedBy;
-                    workspace.Allow(e.Folder);
-                    if (answer == Approval.Once)
+                    if (answer == Approval.Once) {
+                        workspace.Allow(e.Folder);
                         once.Add(e.Folder);
+                    }
                 }
                 catch (WebAskException e) when (web != null && asks < MaxAsks) {
                     // Fetching and searching only read, so the Allow modes count them as reads.
                     var request = new PermissionRequest(PermissionKind.Read, tool.Spec.Name,
                         e.Ask.Search ? $"Search the web ({e.Ask.Target}) for: {e.Ask.Detail}" : $"Fetch {e.Ask.Detail}");
-                    var (answer, allowedBy) = await PermitAsync(request, AskWeb is { } askWeb ? c => askWeb(e.Ask, c) : null, cancel);
+                    var (answer, allowedBy) = await PermitAsync(request, AskWeb is { } askWeb ? c => askWeb(e.Ask, c) : null, cancel,
+                        keep: answer => {
+                            if (answer == Approval.Always)
+                                web.Allow(e.Ask);
+                        });
                     if (answer == null)
                         return Failed(e.Message);
                     if (answer == Approval.Deny)
                         return Failed(e.Ask.Search ? "The user did not allow searching the web."
                             : $"The user did not allow fetching from {e.Ask.Target}.");
                     note ??= allowedBy;
-                    web.Allow(e.Ask);
-                    if (answer == Approval.Once)
+                    if (answer == Approval.Once) {
+                        web.Allow(e.Ask);
                         onceWeb.Add(e.Ask);
+                    }
                 }
                 catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
                     return Failed(e.Message);
@@ -226,17 +294,19 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             string? note = null;
             if (!Allowed(change)) {
                 var request = new PermissionRequest(PermissionKind.Write, tool.Spec.Name, Details(change));
-                var (answer, allowedBy) = await PermitAsync(request, Confirm is { } confirm ? c => confirm(change, c) : null, cancel);
+                var (answer, allowedBy) = await PermitAsync(request, Confirm is { } confirm ? c => confirm(change, c) : null, cancel,
+                    () => Allowed(change), answer => {
+                        if (answer == Approval.Always && change.Outside is { } folder)
+                            lock (changeFolders)
+                                changeFolders.Add(folder);
+                        else if (answer == Approval.Always)
+                            changesAllowed = true;
+                    });
                 note = allowedBy;
                 if (answer == null)
                     return Failed("Changing files needs the user's OK, and there is nobody to ask.");
                 if (answer == Approval.Deny)
                     return Failed($"The user did not allow this change to {change.Path}.");
-                if (answer == Approval.Always && change.Outside is { } folder)
-                    lock (changeFolders)
-                        changeFolders.Add(folder);
-                else if (answer == Approval.Always)
-                    changesAllowed = true;
             }
             byte[]? before = changed != null && change.Full != null ? Checkpoints.Snapshot(change.Full) : null;
             change.Apply();
@@ -306,14 +376,19 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         if (!allowed) {
             var request = new PermissionRequest(PermissionKind.Mcp, tool.Spec.Name,
                 $"MCP server {tool.Server.Name}, tool {tool.Info.Name}\nArguments: {arguments.ToJsonString()}");
-            (Approval? answer, note) = await PermitAsync(request, ConfirmMcp is { } confirm ? c => confirm(tool, arguments, c) : null, cancel);
+            (Approval? answer, note) = await PermitAsync(request, ConfirmMcp is { } confirm ? c => confirm(tool, arguments, c) : null, cancel,
+                () => {
+                    lock (mcpAllowed)
+                        return mcpAllowed.Contains(tool.Spec.Name);
+                }, answer => {
+                    if (answer == Approval.Always)
+                        lock (mcpAllowed)
+                            mcpAllowed.Add(tool.Spec.Name);
+                });
             if (answer == null)
                 return Failed("MCP tools need the user's OK, and there is nobody to ask.");
             if (answer == Approval.Deny)
                 return Failed($"The user did not allow {tool.Spec.Name} to run.");
-            if (answer == Approval.Always)
-                lock (mcpAllowed)
-                    mcpAllowed.Add(tool.Spec.Name);
         }
         try {
             return Noted(await tool.CallAsync(arguments, cancel), note);
@@ -333,13 +408,15 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         var request = new PermissionRequest(PermissionKind.Command, tool,
             $"{(plan.Background ? "Run in the background" : "Run")}: {plan.Command}\nFolder: {plan.Folder}");
         var ask = new CommandAsk(plan.Command, plan.Folder, prefixes, plan.Background);
-        var (answer, note) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel);
+        var (answer, note) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel,
+            () => Commands.Allows(plan.Command), answer => {
+                if (answer == Approval.Always)
+                    Commands.Allow(prefixes);
+            });
         if (answer == null)
             return (Failed("Running commands needs the user's OK, and there is nobody to ask."), null);
         if (answer == Approval.Deny)
             return (Failed("The user did not allow running this command."), null);
-        if (answer == Approval.Always)
-            Commands.Allow(prefixes);
         return (null, note);
     }
 
@@ -363,13 +440,29 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     // The one gate for anything that needs the user's OK (reads outside, changes; commands and MCP
     // tools go through here too): the mode may allow it on its own (the note says how, for the tool
-    // card), else `ask` asks the user. A null answer: there is nobody to ask.
+    // card), else `ask` asks the user. A null answer: there is nobody to ask. Questions go one at a
+    // time (subagents ask too): once it's this one's turn, `settled` true means an answer before it
+    // allowed it already; `keep` saves a yes before the next question may look.
     public async Task<(Approval? Answer, string? Note)> PermitAsync(PermissionRequest request,
-        Func<CancellationToken, Task<Approval>>? ask, CancellationToken cancel)
+        Func<CancellationToken, Task<Approval>>? ask, CancellationToken cancel, Func<bool>? settled = null,
+        Action<Approval>? keep = null)
     {
         if (await Policy.AutoAllowAsync(request, cancel) is { } note)
             return (Approval.Once, note);
-        return ask == null ? (null, null) : (await ask(cancel), null);
+        if (ask == null)
+            return (null, null);
+        await turn.WaitAsync(cancel);
+        try {
+            if (settled?.Invoke() == true)
+                return (Approval.Once, null);
+            Approval answer = await ask(cancel);
+            if (answer != Approval.Deny)
+                keep?.Invoke(answer);
+            return (answer, null);
+        }
+        finally {
+            turn.Release();
+        }
     }
 
     // The card's summary says when the mode allowed the call without asking.

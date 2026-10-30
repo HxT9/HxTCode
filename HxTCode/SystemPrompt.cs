@@ -45,6 +45,10 @@ public static class SystemPrompt
         "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
         "domain and searching, so just call them. " +
         CustomCommands.ForModel(Home.CommandsFolder(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))) + " " +
+        "With the agent tool you can hand a task to a subagent: use it for broad searches over many files " +
+        "(type \"explore\") or for independent pieces of work (type \"general\"), and call it several times in one " +
+        "answer to run them at the same time. A subagent knows only the prompt you give it, so put in everything it needs; " +
+        "you get back only its final answer. For a quick look at a file you know, use the tools yourself. " +
         "When the user turns on plan mode, you only look around and then show a plan with exit_plan_mode. " +
         "The user can run shell commands themselves; you see those with their output." +
         (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +

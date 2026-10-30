@@ -118,6 +118,7 @@ internal sealed class ChatView
         jobs.Ended += OnJobEnded;
         memories = MemoryStore.For(store);
         tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search, memories);
+        tools.Add([new AgentTool(tools, workspace.Root)]);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
@@ -905,6 +906,13 @@ internal sealed class ChatView
 
         private const int LiveChars = 20_000;
 
+        // A subagent's card says what it's doing in its title; it stays folded.
+        public void ToolStatus(ToolCall call, string status)
+        {
+            if (tools.TryGetValue(call.Id, out Card? card))
+                tui.SetTitle(card.View, $"… {card.Title} · {status}");
+        }
+
         private static string Preview(string text)
         {
             string[] lines = text.TrimEnd('\n').Split('\n');
@@ -1528,6 +1536,9 @@ internal sealed class ChatView
     {
         answers ??= [Approval.Once, Approval.Always, Approval.Deny];
         var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // A subagent asking says so.
+        if (ToolBox.Asking is { } agent)
+            title = $"Agent \"{agent}\" asks: {title}";
         int asked = 0;
         tui.Post(() => {
             shown?.Invoke();

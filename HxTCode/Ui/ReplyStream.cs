@@ -15,6 +15,8 @@ internal interface IReplyView
     // A card for a tool the model asked for, then filled in once the tool has run.
     void BeginTool(ToolCall call, string title);
     void EndTool(ToolCall call, ToolResult result);
+    // How a long tool (a subagent) is getting on, while it runs.
+    void ToolStatus(ToolCall call, string status);
 }
 
 // Turns a streamed reply into pieces in the order they came: every thinking phase gets its own box,
@@ -33,6 +35,11 @@ internal sealed class ReplyStream(IReplyView view, TimeProvider? time = null)
 
     public void Add(ChatChunk chunk)
     {
+        if (chunk is { Kind: ChunkKind.ToolStatus, Call: { } running }) {
+            // Subagents report while other things show: it doesn't end the piece being filled.
+            view.ToolStatus(running, chunk.Text);
+            return;
+        }
         if (chunk.Call is { } call && chunk.Kind is ChunkKind.ToolCall or ChunkKind.ToolResult) {
             Close();
             if (chunk.Kind == ChunkKind.ToolCall)

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading.Channels;
+using System.Threading.Channels;
 using HxTCode.Connections;
 using HxTCode.Tools;
 
@@ -264,12 +266,13 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     yield return ChatChunk.Answer(limit);
                     break;
                 }
-                foreach (ToolCall call in calls) {
-                    ToolResult result = await tools.RunAsync(call, cancel, checkpoints != null ? Changed : null);
-                    turn.Add(new ChatMessage(ChatRole.Tool, result.Text, ToolCallId: call.Id));
-                    shown[turn.Count - 1] = (null, 0, result);
-                    Draft?.Invoke(Entry(turn.Count - 1));
-                    yield return ChatChunk.ToolDone(call, result);
+                await foreach (ChatChunk done in RunTools(connection, calls, checkpoints != null ? Changed : null, cancel)) {
+                    if (done is { Kind: ChunkKind.ToolResult, Call: { } call, Result: { } result }) {
+                        turn.Add(new ChatMessage(ChatRole.Tool, result.Text, ToolCallId: call.Id));
+                        shown[turn.Count - 1] = (null, 0, result);
+                        Draft?.Invoke(Entry(turn.Count - 1));
+                    }
+                    yield return done;
                 }
             }
             keep = true;
@@ -352,6 +355,39 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         UsageChanged?.Invoke(Usage);
         Added?.Invoke(entry);
         return text;
+    }
+
+    // Runs one answer's tool calls: subagents all at once from the start, the other tools one by one
+    // in order meanwhile. Gives each result as it's done, and how the subagents are getting on.
+    // `changed` hears of each file changed, by the subagents too.
+    private async IAsyncEnumerable<ChatChunk> RunTools(IConnection connection, List<ToolCall> calls,
+        Action<string, byte[]?>? changed, [EnumeratorCancellation] CancellationToken cancel)
+    {
+        var events = Channel.CreateUnbounded<ChatChunk>();
+        ToolRun Run(ToolCall call) => new(connection, text => events.Writer.TryWrite(ChatChunk.Status(call, text)), changed);
+        Task alongside = Task.WhenAll(calls.Where(tools!.RunsAlongside).Select(async call => {
+            ToolResult result = await tools.RunAsync(call, cancel, changed, Run(call));
+            events.Writer.TryWrite(ChatChunk.ToolDone(call, result));
+        }).ToList());
+        _ = alongside.ContinueWith(done => {
+            _ = done.Exception;
+            events.Writer.TryComplete();
+        }, TaskScheduler.Default);
+
+        foreach (ToolCall call in calls.Where(c => !tools.RunsAlongside(c))) {
+            Task<ToolResult> running = tools.RunAsync(call, cancel, changed, Run(call));
+            // Passes on what the subagents say while this one runs.
+            while (!running.IsCompleted && !alongside.IsCompleted && !cancel.IsCancellationRequested) {
+                await Task.WhenAny(running, events.Reader.WaitToReadAsync(cancel).AsTask());
+                while (events.Reader.TryRead(out ChatChunk news))
+                    yield return news;
+            }
+            yield return ChatChunk.ToolDone(call, await running);
+        }
+        await foreach (ChatChunk news in events.Reader.ReadAllAsync(cancel))
+            yield return news;
+        // A subagent stopped by the user throws here.
+        await alongside;
     }
 
     // Every tool call needs an answer, or the server refuses the next request.

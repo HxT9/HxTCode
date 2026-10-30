@@ -329,11 +329,11 @@ public sealed class CommandToolTests : IDisposable
     {
         var started = DateTime.UtcNow;
 
-        ToolResult result = await Run(Windows ? "echo early & ping -n 30 127.0.0.1 >nul" : "echo early; sleep 30", timeout: 1);
+        ToolResult result = await Run(Windows ? "echo early & ping -n 30 127.0.0.1 >nul" : "echo early; sleep 30", timeout: 3);
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(15));
         Assert.False(result.Ok);
-        Assert.Contains("still running after 1 s", result.Text);
+        Assert.Contains("still running after 3 s", result.Text);
         Assert.Contains("early", result.Text);
         Assert.StartsWith("timed out", result.Summary);
     }

@@ -18,6 +18,7 @@ public class ReplyStreamTests
         public void AppendNote(string text, int color, int attrs) => Calls.Add("note:" + text);
         public void BeginTool(ToolCall call, string title) => Calls.Add($"tool{{{call.Id}:{title}");
         public void EndTool(ToolCall call, ToolResult result) => Calls.Add($"}}{call.Id}:{result.Summary}");
+        public void ToolStatus(ToolCall call, string status) => Calls.Add($"~{call.Id}:{status}");
     }
 
     private sealed class ManualTime : TimeProvider
@@ -157,5 +158,20 @@ public class ReplyStreamTests
         stream.Add(ChatChunk.Answer("Found it."));
 
         Assert.Equal(["text{", "a:Let me look.", "tool{c1:glob", "text{", "a:Found it."], view.Calls);
+    }
+
+    [Fact]
+    public void ASubagentsStatusGoesToItsCardAndEndsNoPiece()
+    {
+        var stream = Stream();
+        var call = new ToolCall("c1", "agent", "{}");
+
+        stream.Add(ChatChunk.Answer("Sending a helper."));
+        stream.Add(ChatChunk.ToolUse(call, "Explore agent: find X"));
+        stream.Add(ChatChunk.Status(call, "Read a.cs · 1 tool use · 0 tokens · 1s"));
+        stream.Add(ChatChunk.ToolDone(call, new ToolResult("found", "1 tool use", true)));
+
+        Assert.Equal(["text{", "a:Sending a helper.", "tool{c1:Explore agent: find X", "~c1:Read a.cs · 1 tool use · 0 tokens · 1s",
+            "}c1:1 tool use"], view.Calls);
     }
 }
