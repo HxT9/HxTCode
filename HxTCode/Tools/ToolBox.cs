@@ -45,7 +45,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // Looking, and changing files with the user's OK.
     public static ToolBox Coding(Workspace workspace) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
-            new EditFileTool(workspace), new WriteFileTool(workspace)], workspace);
+            new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace)], workspace);
 
     public string Title(ToolCall call)
     {
@@ -106,7 +106,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                     changesAllowed = true;
             }
             change.Apply();
-            return new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true);
+            return change.Deletes ? new ToolResult($"Deleted {change.Path}.", "deleted", true)
+                : new ToolResult($"Changed {change.Path}:\n{change.Diff}", change.Summary, true);
         }
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
             return Failed(e.Message);

@@ -6,8 +6,8 @@ namespace HxTCode.Tools;
 
 // A change to one file, worked out but not made yet: the user sees the diff, then Apply makes it.
 // Apply refuses when the file changed in the meantime. Outside is the file's real folder when it's
-// outside the project (then it's always asked about, by folder).
-public sealed record Change(string Path, string Diff, Action Apply, string? Outside = null)
+// outside the project (then it's always asked about, by folder). Deletes: the change removes the file.
+public sealed record Change(string Path, string Diff, Action Apply, string? Outside = null, bool Deletes = false)
 {
     public string Summary => LineDiff.Summary(Diff);
 }
@@ -42,6 +42,13 @@ internal static class TextFile
     {
         text = text.Replace("\r\n", "\n");
         return like.Contains("\r\n") ? text.Replace("\n", "\r\n") : text;
+    }
+
+    // Apply's check, for any file: it still has the bytes the plan was made from.
+    public static void Unchanged(string full, string path, byte[] before)
+    {
+        if (!File.Exists(full) || !File.ReadAllBytes(full).AsSpan().SequenceEqual(before))
+            throw new ToolException($"{path} changed while waiting for the user's OK. Look at it again and redo the change.");
     }
 
     // Apply's check: the file still holds what the plan was made from.
@@ -155,5 +162,36 @@ public sealed class WriteFileTool(Workspace workspace) : IChangeTool
             TextFile.Unchanged(full, path, before);
             TextFile.Write(full, after, bom);
         }, outside);
+    }
+}
+
+// Deletes one file (never a folder).
+public sealed class DeleteFileTool(Workspace workspace) : IChangeTool
+{
+    public ToolSpec Spec { get; } = new("delete_file",
+        "Delete one file. Folders are not deleted. The user sees what goes and approves it.",
+        ToolBox.Schema(["path"],
+            ("path", "string", "File path, relative to the workspace, or absolute.")));
+
+    public string Title(JsonObject arguments) => "Delete " + (ToolBox.Text(arguments, "path") ?? "?");
+
+    public ToolResult Run(JsonObject arguments, CancellationToken cancel) =>
+        throw new ToolException("delete_file needs the user's OK.");
+
+    public Change Plan(JsonObject arguments, CancellationToken cancel)
+    {
+        string path = ToolBox.Required(arguments, "path");
+        var (full, outside) = workspace.ResolveForChange(path);
+        if (Directory.Exists(full))
+            throw new ToolException($"{path} is a folder. Only files are deleted.");
+        if (!File.Exists(full))
+            throw new ToolException($"{path} does not exist.");
+        byte[] before = File.ReadAllBytes(full);
+        string diff = Workspace.IsText(full) ? LineDiff.Of(TextFile.Read(full).Text, "")
+            : $"(binary file, {before.Length} bytes)\n";
+        return new Change(workspace.Relative(full), diff, () => {
+            TextFile.Unchanged(full, path, before);
+            File.Delete(full);
+        }, outside, Deletes: true);
     }
 }

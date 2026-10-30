@@ -357,7 +357,7 @@ internal sealed class ChatView
         "To look outside it, just call the tool with an absolute path: HxTCode asks the user for you, " +
         "so don't ask in your answer; if they say no, the tool tells you. " +
         "Look before you answer questions about the code, and say which files you looked at. " +
-        "You can change files with edit_file (small changes) and write_file (new or whole files), in the project " +
+        "You can change files with edit_file (small changes), write_file (new or whole files) and delete_file, in the project " +
         "or, with an absolute path, outside it; " +
         "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
         "You cannot run commands. " +
@@ -590,11 +590,18 @@ internal sealed class ChatView
         (string Line, int Color)[] diff = change.Diff.TrimEnd('\n').Split('\n')
             .Select(line => (line, line.StartsWith('+') ? UserColor : line.StartsWith('-') ? ErrorColor : ThinkingColor))
             .ToArray();
+        string title = change.Deletes ? "Delete · " + change.Summary : change.Summary;
+        string question = (change.Deletes, change.Outside != null) switch {
+            (true, true) => "Delete a file outside the project?",
+            (true, false) => "Delete this file?",
+            (false, true) => "Change a file outside the project?",
+            _ => "Make this change?",
+        };
         return change.Outside != null
-            ? AskUser("Change a file outside the project?", ["Yes", "Yes, and allow changes in this folder until HxTCode closes", "No"],
-                cancel, () => ShowDetails(change.Summary, full, diff), HideDetails)
-            : AskUser("Make this change?", ["Yes", "Yes, and allow all changes until HxTCode closes", "No"],
-                cancel, () => ShowDetails(change.Summary, full, diff), HideDetails);
+            ? AskUser(question, ["Yes", "Yes, and allow changes in this folder until HxTCode closes", "No"],
+                cancel, () => ShowDetails(title, full, diff), HideDetails)
+            : AskUser(question, ["Yes", "Yes, and allow all changes until HxTCode closes", "No"],
+                cancel, () => ShowDetails(title, full, diff), HideDetails);
     }
 
     private const int DetailRows = 15;

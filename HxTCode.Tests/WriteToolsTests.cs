@@ -67,6 +67,9 @@ public sealed class WriteToolsTests : IDisposable
             ["path"] = path, ["old_text"] = oldText, ["new_text"] = newText, ["replace_all"] = all,
         }.ToJsonString()));
 
+    private Task<ToolResult> Delete(string path) =>
+        tools.RunAsync(new ToolCall("c1", "delete_file", new JsonObject { ["path"] = path }.ToJsonString()));
+
     private Task<ToolResult> Write(string path, string content) =>
         tools.RunAsync(new ToolCall("c1", "write_file", new JsonObject { ["path"] = path, ["content"] = content }.ToJsonString()));
 
@@ -251,6 +254,96 @@ public sealed class WriteToolsTests : IDisposable
 
         Assert.Equal(3, asked.Count);
         Assert.True(File.Exists(Path.Combine(other.Root, "sub", "y.txt")));
+    }
+
+    [Fact]
+    public async Task ADeleteShowsWhatGoesThenDeletes()
+    {
+        ToolResult result = await Delete("a.txt");
+
+        Assert.True(result.Ok, result.Text);
+        Assert.False(File.Exists(A));
+        Change change = Assert.Single(asked);
+        Assert.True(change.Deletes);
+        Assert.Contains("- one\n- two\n- three\n", change.Diff);
+        Assert.Contains("Deleted a.txt", result.Text);
+    }
+
+    [Fact]
+    public async Task ADeniedDeleteKeepsTheFile()
+    {
+        answer = Approval.Deny;
+
+        ToolResult result = await Delete("a.txt");
+
+        Assert.False(result.Ok);
+        Assert.True(File.Exists(A));
+    }
+
+    [Fact]
+    public async Task AFolderIsNotDeleted()
+    {
+        Directory.CreateDirectory(Path.Combine(temp.Root, "src"));
+
+        ToolResult result = await Delete("src");
+
+        Assert.False(result.Ok);
+        Assert.Contains("is a folder", result.Text);
+        Assert.True(Directory.Exists(Path.Combine(temp.Root, "src")));
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public async Task AMissingFileIsExplained()
+    {
+        ToolResult result = await Delete("nope.txt");
+
+        Assert.False(result.Ok);
+        Assert.Contains("does not exist", result.Text);
+        Assert.Empty(asked);
+    }
+
+    [Fact]
+    public async Task ABinaryFileCanBeDeleted()
+    {
+        temp.WithBytes("pic.png", [0x89, 0x50, 0x00, 0x01]);
+
+        ToolResult result = await Delete("pic.png");
+
+        Assert.True(result.Ok, result.Text);
+        Assert.False(File.Exists(Path.Combine(temp.Root, "pic.png")));
+        Assert.Contains("binary file, 4 bytes", Assert.Single(asked).Diff);
+    }
+
+    [Fact]
+    public async Task AFileChangedWhileAskingIsNotDeleted()
+    {
+        tools.Confirm = (_, _) => {
+            File.WriteAllText(A, "someone else\n");
+            return Task.FromResult(Approval.Once);
+        };
+
+        ToolResult result = await Delete("a.txt");
+
+        Assert.False(result.Ok);
+        Assert.Equal("someone else\n", File.ReadAllText(A));
+    }
+
+    [Fact]
+    public async Task ADeleteOutsideTheProjectIsAskedByFolder()
+    {
+        using var other = new TempWorkspace();
+        string file = Path.Combine(other.Root, "x.txt");
+        File.WriteAllText(file, "x");
+        answer = Approval.Always;
+        await Edit("a.txt", "one", "1");
+        answer = Approval.Once;
+
+        ToolResult result = await Delete(file);
+
+        Assert.True(result.Ok, result.Text);
+        Assert.False(File.Exists(file));
+        Assert.Equal(other.Root, asked[1].Outside, ignoreCase: OperatingSystem.IsWindows());
     }
 
     [Fact]
