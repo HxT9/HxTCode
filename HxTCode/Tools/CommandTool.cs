@@ -5,15 +5,16 @@ using HxTCode.Connections;
 namespace HxTCode.Tools;
 
 // A command the model wants to run, worked out but not started: the user is asked about it first.
-public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout);
+public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout, bool Background = false);
 
 // What the user is asked: the command, where it runs, and the prefixes "don't ask again" would allow
 // (none when some part of it can't be allowed that way).
 public sealed record CommandAsk(string Command, string Folder, IReadOnlyList<string> Prefixes);
 
 // Runs a shell command for the model, the same way "!" runs one for the user, in the folder "!"
-// commands run in. Each one is approved by the user, unless they allowed its prefix.
-public sealed class CommandTool(Func<string> folder) : ITool
+// commands run in. Each one is approved by the user, unless they allowed its prefix. With `jobs`, it
+// can also start one in the background.
+public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(10);
@@ -21,12 +22,20 @@ public sealed class CommandTool(Func<string> folder) : ITool
     public ToolSpec Spec { get; } = new("run_command",
         $"Run a shell command ({(OperatingSystem.IsWindows() ? "cmd.exe" : "sh")}) in the project folder, e.g. a build or the tests. " +
         "stdout and stderr come back together with the exit code; long output keeps its start and end. " +
-        "The command can't read input: don't run anything that waits for it. The user approves each command.",
-        ToolBox.Schema(["command"],
-            ("command", "string", "The command line to run."),
-            ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}.")));
+        "The command can't read input: don't run anything that waits for it. The user approves each command." +
+        (jobs != null ? " For something that keeps running (a server, an app, a watcher) set background: it returns at once " +
+            "with a job id; read its output with command_output, stop it with stop_command." : ""),
+        jobs != null
+            ? ToolBox.Schema(["command"],
+                ("command", "string", "The command line to run."),
+                ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}. Not for background."),
+                ("background", "boolean", "Run it in the background and return at once with a job id. Default false."))
+            : ToolBox.Schema(["command"],
+                ("command", "string", "The command line to run."),
+                ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}.")));
 
-    public string Title(JsonObject arguments) => "Run " + Shorten(ToolBox.Text(arguments, "command") ?? "?");
+    public string Title(JsonObject arguments) =>
+        (ToolBox.Flag(arguments, "background") ? "Start " : "Run ") + Shorten(ToolBox.Text(arguments, "command") ?? "?");
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel) =>
         throw new ToolException("run_command needs the user's OK.");
@@ -36,7 +45,18 @@ public sealed class CommandTool(Func<string> folder) : ITool
         string command = ToolBox.Required(arguments, "command").Trim();
         int seconds = ToolBox.Number(arguments, "timeout") ?? (int)DefaultTimeout.TotalSeconds;
         var timeout = TimeSpan.FromSeconds(Math.Clamp(seconds, 1, (int)MaxTimeout.TotalSeconds));
-        return new CommandPlan(command, folder(), timeout);
+        bool background = ToolBox.Flag(arguments, "background");
+        if (background && jobs == null)
+            throw new ToolException("Commands can't run in the background here.");
+        return new CommandPlan(command, folder(), timeout, background);
+    }
+
+    // Starts it in the background: the model gets the job id at once.
+    public ToolResult Start(CommandPlan plan)
+    {
+        Job job = jobs!.Start(plan.Command, plan.Folder);
+        return new ToolResult($"Started job {job.Id} in the background. Read its output with command_output (id {job.Id}); " +
+            "stop it with stop_command.", $"job {job.Id}", true);
     }
 
     // Runs it; `output` gets the output as it comes. Running out of time stops it, and what it said

@@ -23,6 +23,16 @@ public static class Shell
         return trimmed.StartsWith('!') ? trimmed[1..].Trim() : null;
     }
 
+    // "command &" (one & at the end): the command, to run in the background; else null.
+    public static string? Background(string command)
+    {
+        string trimmed = command.Trim();
+        if (!trimmed.EndsWith('&') || trimmed.EndsWith("&&") || trimmed.EndsWith("^&"))
+            return null;
+        string rest = trimmed[..^1].TrimEnd();
+        return rest.Length > 0 ? rest : null;
+    }
+
     // Where the next command runs: where this one ended, unless that's outside the project or gone
     // (then the project folder, and Reset says so).
     public static (string Folder, bool Reset) NextFolder(string current, string? endedIn, Workspace workspace)
@@ -56,8 +66,9 @@ public static class Shell
     // Runs `command` with stdin closed, stdout and stderr together. `output` gets each line as it
     // comes (on a thread pool thread, one at a time), all of it; what's returned keeps the start and
     // the end when it's long. Stopping kills the command and everything it started.
+    // `started` gets the shell's process once it runs.
     public static async Task<ShellRun> RunAsync(string command, string folder, Action<string>? output = null,
-        CancellationToken cancel = default)
+        CancellationToken cancel = default, Action<Process>? started = null)
     {
         var start = new ProcessStartInfo {
             WorkingDirectory = folder,
@@ -106,6 +117,8 @@ public static class Shell
         process.ErrorDataReceived += (_, e) => Got(e.Data);
         try {
             process.Start();
+            // started first: its job (if any) takes the group's job in, as Windows nests them only that way.
+            started?.Invoke(process);
             grouped = group.Add(process);
             process.StandardInput.Close();
             process.BeginOutputReadLine();

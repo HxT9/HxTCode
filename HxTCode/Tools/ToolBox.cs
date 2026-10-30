@@ -49,11 +49,19 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public static ToolBox ReadOnly(Workspace workspace) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
 
-    // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK.
-    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null) =>
-        new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
+    // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK;
+    // with `jobs`, in the background too.
+    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null)
+    {
+        var tools = new List<ITool> {
+            new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
             new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace),
-            new CommandTool(folder ?? (() => workspace.Root))], workspace);
+            new CommandTool(folder ?? (() => workspace.Root), jobs),
+        };
+        if (jobs != null)
+            tools.AddRange([new CommandOutputTool(jobs), new StopCommandTool(jobs)]);
+        return new ToolBox(tools, workspace);
+    }
 
     public string Title(ToolCall call)
     {
@@ -145,6 +153,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 Commands.Allow(prefixes);
         }
         try {
+            if (plan.Background)
+                return tool.Start(plan);
             return await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel);
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {

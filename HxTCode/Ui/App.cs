@@ -22,13 +22,17 @@ internal sealed class App
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
     private readonly LongTurns turns = new();
 
-    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, bool continueLast)
+    private readonly Jobs jobs;
+
+    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast)
     {
         this.tui = tui;
         this.settings = settings;
+        this.jobs = jobs;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root, workspace, sessions);
+        chat = new ChatView(tui, root, workspace, sessions, jobs);
+        jobs.Changed += () => tui.Post(ShowStatus);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
@@ -114,7 +118,11 @@ internal sealed class App
             ? $" {(c.Model.Length > 0 ? c.Model : "no model")} @ {c.Url}"
             : $" {settings.Connection.DisplayType}";
         tui.SetText(status, model);
-        tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
+        // Background commands still running (/jobs lists them), then the context.
+        int running = jobs.Running;
+        string[] right = [running > 0 ? $"{running} running" : "",
+            settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : ""];
+        tui.StatusRight(status, string.Join(" · ", right.Where(r => r.Length > 0)));
         tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
     }
 
@@ -252,6 +260,9 @@ internal sealed class App
             break;
         case Command.Resume:
             chat.OpenSessions(settings.Connection);
+            break;
+        case Command.Jobs:
+            chat.OpenJobs();
             break;
         case Command.Quit:
             tui.Stop();

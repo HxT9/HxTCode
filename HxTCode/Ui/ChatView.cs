@@ -66,13 +66,17 @@ internal sealed class ChatView
     public event Action? TurnStarted;
     public event Action<TurnEnd>? TurnEnded;
 
-    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store)
+    // Commands running in the background.
+    private readonly Jobs jobs;
+
+    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs)
     {
         this.tui = tui;
         this.store = store;
         this.workspace = workspace;
+        this.jobs = jobs;
         shellFolder = workspace.Root;
-        tools = ToolBox.Coding(workspace, () => shellFolder);
+        tools = ToolBox.Coding(workspace, () => shellFolder, jobs);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
@@ -254,6 +258,10 @@ internal sealed class ChatView
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
     public void RunShell(string command)
     {
+        if (Shell.Background(command) is { } background) {
+            StartJob(background);
+            return;
+        }
         if (Streaming) {
             tui.Toast("Still busy. Esc stops it.");
             return;
@@ -303,6 +311,48 @@ internal sealed class ChatView
             });
         });
     }
+
+    // "!command &": runs in the background, as a job (/jobs shows it). The model isn't told.
+    private void StartJob(string command)
+    {
+        MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
+        long output = ShellMessage(command + " &");
+        Job job = jobs.Start(command, shellFolder);
+        tui.AppendStyled(output, $"\nStarted in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
+    }
+
+    // The background commands, newest first; picking one shows its output and can stop it.
+    public void OpenJobs()
+    {
+        var all = jobs.All.Reverse().ToList();
+        if (all.Count == 0) {
+            tui.Toast("No commands in the background");
+            return;
+        }
+        OpenPicker("Jobs · Enter: show · Esc: close",
+            all.Select(j => $"{j.Id}  {(j.Running ? "●" : "○")} {j.State,-24}  {Shorten(j.Command.ReplaceLineEndings(" "), 60)}"),
+            0, index => ShowJob(all[index]));
+    }
+
+    private void ShowJob(Job job)
+    {
+        (string, int)[] lines = [("$ " + job.Command.ReplaceLineEndings(" "), palette.Shell),
+            .. job.Tail(JobLines).Select(line => (line, palette.Dim)),
+            .. job.LogPath != null ? new[] { ("All of it: " + Path.GetFullPath(job.LogPath), palette.Shell) } : []];
+        ShowDetails($"Job {job.Id} · {job.State}", job.Folder, lines);
+        string[] rows = job.Running ? ["Back to the list", "Stop it", "Close"] : ["Back to the list", "Close"];
+        OpenPicker($"Job {job.Id} · Enter: pick · Esc: close", rows, 0, index => {
+            HideDetails();
+            if (index == 0)
+                OpenJobs();
+            else if (job.Running && index == 1) {
+                job.Stop();
+                tui.Toast($"Stopped job {job.Id}", 1500);
+            }
+        }, HideDetails);
+    }
+
+    private const int JobLines = 12;
 
     // `note` (the command's output) says so when the folder had to go back to the project's.
     private void MoveShell((string Folder, bool Reset) next, long? note)
@@ -480,6 +530,8 @@ internal sealed class ChatView
         "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
         "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +
         "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +
+        "Run servers, apps and watchers with background: then read their output with command_output and stop them with " +
+        "stop_command when you're done. " +
         "The user can run shell commands themselves; you see those with their output.";
 
     public void Stop() => streaming?.Cancel();
