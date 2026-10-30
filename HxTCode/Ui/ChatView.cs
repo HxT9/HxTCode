@@ -366,10 +366,19 @@ internal sealed class ChatView
     public void Stop() => streaming?.Cancel();
 
     // Each session saves into its own file, even when a stopped answer lands after a switch.
+    // The session on screen, entry by entry, for going back (Esc).
+    private readonly List<SessionEntry> entries = [];
+
     private ChatSession NewSession(string id)
     {
         var created = new ChatSession(tools, systemPrompt);
-        created.Added += entry => Save(() => store.Append(id, entry));
+        created.Added += entry => {
+            Save(() => store.Append(id, entry));
+            tui.Post(() => {
+                if (created == session)
+                    entries.Add(entry);
+            });
+        };
         created.Draft += entry => Save(() => store.AppendDraft(id, entry));
         created.DraftText += text => Save(() => store.AppendDraftText(id, text));
         created.Dropped += () => Save(() => store.AppendDropped(id));
@@ -413,6 +422,8 @@ internal sealed class ChatView
         session = NewSession(id);
         ShowUsage(ChatUsage.None);
         session.Load(entries.Select(e => e.Message));
+        this.entries.Clear();
+        this.entries.AddRange(entries);
         Replay(connection, entries);
         tui.Toast("Resumed", 1500);
     }
@@ -521,6 +532,36 @@ internal sealed class ChatView
     }
 
     private const int HistoryRows = 10;
+
+    // Esc: the user's messages, to go back to before one of them.
+    public void OpenRewind(IConnection connection)
+    {
+        IReadOnlyList<RewindPoint> points = RewindPoint.From(entries);
+        if (points.Count == 0) {
+            tui.Toast("Nothing to go back to yet");
+            return;
+        }
+        OpenPicker("Go back to · type: filter · Enter: pick · Esc: close", points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")),
+            points.Count - 1, index => OpenPicker("Go back to before this message? What came after it is dropped.",
+                ["Yes, go back", "No"], 0, answer => {
+                    if (answer == 0)
+                        Rewind(connection, points[index]);
+                }));
+    }
+
+    // The conversation as it was before the message, which goes back in the prompt to be sent again.
+    private void Rewind(IConnection connection, RewindPoint point)
+    {
+        if (Streaming)
+            return;
+        entries.RemoveRange(point.Index, entries.Count - point.Index);
+        session.Rewind(point.Index);
+        string id = sessionId;
+        Save(() => store.AppendRewind(id, point.Index));
+        ClearScreen();
+        Replay(connection, entries);
+        SetPrompt(point.Text);
+    }
 
     public void OpenHistory()
     {
@@ -670,6 +711,7 @@ internal sealed class ChatView
         ClearScreen();
         sessionId = SessionStore.NewId();
         session = NewSession(sessionId);
+        entries.Clear();
         ShowUsage(ChatUsage.None);
     }
 
@@ -704,7 +746,7 @@ internal sealed class ChatView
         tui.AppendStyled(logo, " Code", 0x808080, attrs: 1);
         items.Add(logo);
 
-        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command.");
+        Add(tui.Message(Log, "HxTCode", AgentColor), "Type a message and press **Enter**. Type `/` for commands, `/resume` for a saved session, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before.");
     }
 
     private long Add(long message, string text)

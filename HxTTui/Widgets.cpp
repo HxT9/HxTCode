@@ -1124,10 +1124,12 @@ bool TextArea::moveVertical(int delta, bool extend)
 
     int target = row + delta;
     if (target < 0 || target >= static_cast<int>(lines.size())) {
-        // Past the first/last row Shift selects to the very edge; plain arrows go to the app.
-        if (!extend)
+        // Past the first/last row Shift selects to the very edge; plain arrows go to the app, and so
+        // does Shift once the caret is at the edge (nothing more to select).
+        int edge = delta < 0 ? 0 : static_cast<int>(content.size());
+        if (!extend || caret == edge)
             return false;
-        moveCaret(caret, anchor, delta < 0 ? 0 : static_cast<int>(content.size()), true);
+        moveCaret(caret, anchor, edge, true);
         return true;
     }
 

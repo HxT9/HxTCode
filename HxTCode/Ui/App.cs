@@ -179,6 +179,8 @@ internal sealed class App
 
         if (e.Type == EventType.Submit && e.Handle == chat.Prompt)
             Submit(e.Text ?? "");
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up && (e.Modifiers & Keys.Shift) != 0)
+            chat.OpenHistory();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up)
             chat.HistoryOlder();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down)
@@ -187,13 +189,14 @@ internal sealed class App
             Escape();
     }
 
-    // Esc stops an answer; else twice clears the prompt; on an empty prompt it opens the history.
+    // Esc stops an answer; else twice clears the prompt; on an empty prompt it opens the list to go
+    // back to before one of the user's messages.
     private void Escape()
     {
         if (chat.Streaming)
             chat.Stop();
         else if (chat.PromptText.Length == 0)
-            chat.OpenHistory();
+            chat.OpenRewind(settings.Connection);
         else if (clearPrompt.Press())
             chat.SetPrompt("");
         else

@@ -13,6 +13,8 @@ internal static class Keys
     public const int Esc = 0x1B;
     public const int Up = 0x110000;
     public const int Down = 0x110001;
+    // In UiEvent.Modifiers.
+    public const int Shift = 1;
 }
 
 internal static class Colors

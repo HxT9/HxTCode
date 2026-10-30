@@ -35,6 +35,13 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     public void Clear() => messages.Clear();
 
+    // Keeps the first `count` messages: back to before one of the user's.
+    public void Rewind(int count)
+    {
+        if (count >= 0 && count < messages.Count)
+            messages.RemoveRange(count, messages.Count - count);
+    }
+
     // Starts over from a saved conversation.
     public void Load(IEnumerable<ChatMessage> saved)
     {

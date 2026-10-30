@@ -345,3 +345,51 @@ public sealed class SessionDraftTests : IDisposable
         Assert.Equal(1, dropped);
     }
 }
+
+// Esc: back to before one of the user's messages. The file says so, so it sticks.
+public sealed class RewindTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+
+    public void Dispose() => temp.Dispose();
+
+    private static SessionEntry Say(ChatRole role, string text) => new(new ChatMessage(role, text));
+
+    [Fact]
+    public void ARewoundSessionLoadsWithoutWhatCameAfter()
+    {
+        var store = new SessionStore(temp.Root, temp.Root);
+        foreach (var entry in new[] { Say(ChatRole.User, "one"), Say(ChatRole.Assistant, "1"), Say(ChatRole.User, "two"), Say(ChatRole.Assistant, "2") })
+            store.Append("s1", entry);
+
+        store.AppendRewind("s1", 2);
+        store.Append("s1", Say(ChatRole.User, "deux"));
+
+        Assert.Equal(["one", "1", "deux"], store.Load("s1").Select(e => e.Message.Content));
+    }
+
+    [Fact]
+    public void ThePointsAreTheUsersMessagesAndCommands()
+    {
+        SessionEntry[] entries = [
+            Say(ChatRole.User, "hi\nthere"), Say(ChatRole.Assistant, "hello"),
+            new(new ChatMessage(ChatRole.User, "I ran..."), Shell: new ShellRun("dir", "", 0)),
+            Say(ChatRole.User, "and?"), Say(ChatRole.Assistant, "ok"),
+        ];
+
+        Assert.Equal([new RewindPoint(0, "hi\nthere"), new RewindPoint(2, "!dir"), new RewindPoint(3, "and?")], RewindPoint.From(entries));
+    }
+
+    [Fact]
+    public async Task TheSessionGoesOnFromThere()
+    {
+        var session = new ChatSession();
+        session.Load([new(ChatRole.User, "one"), new(ChatRole.Assistant, "1"), new(ChatRole.User, "two"), new(ChatRole.Assistant, "2")]);
+        var connection = new FakeConnection("ok");
+
+        session.Rewind(2);
+        await foreach (ChatChunk _ in session.SendAsync(connection, "deux")) { }
+
+        Assert.Equal(["one", "1", "deux"], connection.Calls[0].Select(m => m.Content));
+    }
+}

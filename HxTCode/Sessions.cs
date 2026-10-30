@@ -13,10 +13,25 @@ public sealed record SessionEntry(ChatMessage Message, string? Thinking = null, 
 
 public sealed record SessionInfo(string Id, string Title, DateTime Updated, int Messages);
 
+// A message of the user's to go back to (Esc): its index among the session's entries, and the text
+// to put back in the prompt ("!command" for a shell run).
+public sealed record RewindPoint(int Index, string Text)
+{
+    public static IReadOnlyList<RewindPoint> From(IReadOnlyList<SessionEntry> entries)
+    {
+        var points = new List<RewindPoint>();
+        for (int i = 0; i < entries.Count; ++i)
+            if (entries[i].Message.Role == ChatRole.User)
+                points.Add(new RewindPoint(i, entries[i].Shell is { } run ? "!" + run.Command : entries[i].Message.Content));
+        return points;
+    }
+}
+
 // Saved conversations, one folder per project folder: <root>/projects/<key>/<id>.jsonl.
 // Each line is one record: {"input": ...} for what was typed in the prompt (commands too), or a message.
 // A running turn adds {"draft": message} and {"draftText": piece of the answer} lines, which count
 // only when the app closed before the turn ended (with its messages, or {"dropped": true}).
+// {"rewind": n} keeps only the first n messages (the user went back to before one of theirs).
 // Lines are only ever appended, so a crash loses at most the line being written.
 public sealed class SessionStore
 {
@@ -68,6 +83,8 @@ public sealed class SessionStore
     public void AppendDraft(string id, SessionEntry entry) => Append(id, new JsonObject { ["draft"] = ToJson(entry) }, endsDraft: true);
 
     public void AppendDropped(string id) => Append(id, new JsonObject { ["dropped"] = true }, endsDraft: true);
+
+    public void AppendRewind(string id, int keep) => Append(id, new JsonObject { ["rewind"] = keep }, endsDraft: true);
 
     public void AppendDraftText(string id, string text)
     {
@@ -132,6 +149,12 @@ public sealed class SessionStore
             else if (line["dropped"] != null) {
                 draft.Clear();
                 draftText.Clear();
+            }
+            else if (line["rewind"] is JsonValue rewind && rewind.TryGetValue(out int keep)) {
+                draft.Clear();
+                draftText.Clear();
+                if (keep >= 0 && keep < entries.Count)
+                    entries.RemoveRange(keep, entries.Count - keep);
             }
             else if (FromJson(line) is { } message) {
                 draft.Clear();

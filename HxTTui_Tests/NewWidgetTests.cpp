@@ -92,6 +92,21 @@ public:
 TEST_CLASS(TextAreaTests)
 {
 public:
+    // Shift+Up with nothing more to select goes to the app (which may give it a meaning).
+    TEST_METHOD(ShiftUpPastTheSelectionGoesToTheApp)
+    {
+        TextArea empty(1);
+        empty.layout({ 0, 0, 20, 1 });
+        UiEvents out;
+        Assert::IsFalse(empty.onKey(keyEvent(Key::Up, Modifier::Shift), out));
+
+        TextArea area(2);
+        area.layout({ 0, 0, 20, 1 });
+        area.setText("abc");
+        Assert::IsTrue(area.onKey(keyEvent(Key::Up, Modifier::Shift), out));
+        Assert::IsFalse(area.onKey(keyEvent(Key::Up, Modifier::Shift), out));
+    }
+
     TEST_METHOD(ShiftEnterInsertsNewlineAndEnterSubmits)
     {
         TextArea area(5);
