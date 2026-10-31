@@ -49,6 +49,23 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         messages.AddRange(saved);
     }
 
+    // Events (a monitor saw output) waiting to join the conversation: at the next step of a running
+    // turn, or as a turn of their own (SendEventsAsync).
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> inbox = new();
+
+    public bool HasEvents => !inbox.IsEmpty;
+
+    // Events kept waiting at most; older ones go.
+    public const int MaxWaitingEvents = 20;
+
+    // Any thread.
+    public void Notify(string text)
+    {
+        inbox.Enqueue(text);
+        while (inbox.Count > MaxWaitingEvents)
+            inbox.TryDequeue(out _);
+    }
+
     // A command the user ran with "!": the model sees it with the next prompt.
     public void AddShell(ShellRun run)
     {
@@ -61,10 +78,25 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // came of it (even a partial answer, when stopped) join the history; a failed request leaves the
     // history as it was. The model's thinking is shown, never sent back. `typed` is what the user typed
     // when the prompt holds more (the files their @mentions attached); the screen shows that.
-    public async IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt,
+    // Events waiting come in at the start of each step (each shown as an Event chunk).
+    public IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt, CancellationToken cancel = default,
+        string? typed = null) =>
+        TurnAsync(connection, prompt, cancel, typed);
+
+    // A turn that starts from the events waiting (nothing happens when there are none).
+    public IAsyncEnumerable<ChatChunk> SendEventsAsync(IConnection connection, CancellationToken cancel = default) =>
+        TurnAsync(connection, null, cancel);
+
+    private async IAsyncEnumerable<ChatChunk> TurnAsync(IConnection connection, string? prompt,
         [EnumeratorCancellation] CancellationToken cancel = default, string? typed = null)
     {
-        var turn = new List<ChatMessage> { new(ChatRole.User, prompt) };
+        var turn = new List<ChatMessage>();
+        // The turn's messages that are events.
+        var events = new HashSet<int>();
+        if (prompt != null)
+            turn.Add(new ChatMessage(ChatRole.User, prompt));
+        else if (inbox.IsEmpty)
+            yield break;
         var answer = new StringBuilder();
         var calls = new List<ToolCall>();
         // What the screen showed with each message of the turn, by its index in it.
@@ -78,7 +110,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             var extra = shown.GetValueOrDefault(i);
             return new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
                 string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result,
-                Typed: i == 0 && typed != prompt ? typed : null);
+                Typed: i == 0 && prompt != null && typed != prompt ? typed : null, Event: events.Contains(i));
         }
         // The request running's stats, counted in Usage once it ends.
         ChatStats? live = null;
@@ -91,9 +123,17 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             UsageChanged?.Invoke(Usage);
         }
         bool keep = false;
-        Draft?.Invoke(Entry(0));
+        if (prompt != null)
+            Draft?.Invoke(Entry(0));
         try {
             for (int step = 0; ; ++step) {
+                // Events that came meanwhile join the turn before the model goes on.
+                while (inbox.TryDequeue(out string? happened)) {
+                    turn.Add(new ChatMessage(ChatRole.User, happened));
+                    events.Add(turn.Count - 1);
+                    Draft?.Invoke(Entry(turn.Count - 1));
+                    yield return ChatChunk.Happened(happened);
+                }
                 answer.Clear();
                 calls.Clear();
                 thinking.Clear();
@@ -163,7 +203,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     Answered();
                 }
                 AnswerUnrun(turn, "Not run: stopped by the user.");
-                keep = turn.Count > 1;
+                // Events are kept even when the model never got to them.
+                keep = turn.Count > 1 || events.Count > 0;
             }
             if (keep) {
                 messages.AddRange(turn);

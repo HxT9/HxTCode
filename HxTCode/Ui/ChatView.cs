@@ -76,7 +76,8 @@ internal sealed class ChatView
         this.workspace = workspace;
         this.jobs = jobs;
         shellFolder = workspace.Root;
-        tools = ToolBox.Coding(workspace, () => shellFolder, jobs);
+        monitors = new Monitors(OnMonitorEvent);
+        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
@@ -204,12 +205,39 @@ internal sealed class ChatView
             tui.Toast("Still answering. Esc stops it.");
             return;
         }
-
+        paused = false;
         long you = Add(tui.Message(Log, "you", palette.User), prompt);
-        long message = Add(tui.Message(Log, ModelName(connection), palette.Agent), "");
-        var view = new TuiReplyView(tui, message, palette);
-        live = view;
-        var reply = new ReplyStream(view);
+        Turn(connection, prompt, you);
+    }
+
+    // The model's turn: for the prompt (the user's message `you`), or (null) for the events waiting.
+    // Events that come in during it show as their own messages, and the answer goes on below them.
+    private void Turn(IConnection connection, string? prompt, long you = 0)
+    {
+        // Made when the answer's first piece comes (at once for a prompt).
+        TuiReplyView? view = null;
+        ReplyStream? reply = null;
+        ReplyStream Reply()
+        {
+            if (reply == null) {
+                view = new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), palette.Agent), ""), palette);
+                live = view;
+                reply = new ReplyStream(view);
+            }
+            return reply;
+        }
+        void Show(ChatChunk chunk)
+        {
+            if (chunk.Kind != ChunkKind.Event) {
+                Reply().Add(chunk);
+                return;
+            }
+            reply?.Finish();
+            reply = null;
+            ShowEvent(chunk.Text);
+        }
+        if (prompt != null)
+            Reply();
         tui.SetText(Spinner, Processing(null));
         lastSpeed = null;
         tui.SetVisible(Spinner, true);
@@ -222,16 +250,22 @@ internal sealed class ChatView
             string? error = null;
             bool stopped = false;
             try {
-                Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
-                tui.Post(() => ShowAttached(you, attached.Paths));
-                await foreach (ChatChunk chunk in talking.SendAsync(connection, attached.ForModel, cancel.Token, prompt))
-                    tui.Post(() => reply.Add(chunk));
+                IAsyncEnumerable<ChatChunk> chunks;
+                if (prompt != null) {
+                    Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
+                    tui.Post(() => ShowAttached(you, attached.Paths));
+                    chunks = talking.SendAsync(connection, attached.ForModel, cancel.Token, prompt);
+                }
+                else
+                    chunks = talking.SendEventsAsync(connection, cancel.Token);
+                await foreach (ChatChunk chunk in chunks)
+                    tui.Post(() => Show(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
                 stopped = true;
                 tui.Post(() => {
-                    view.StopTools();
-                    reply.Note("\n(stopped)", palette.Error, Dim);
+                    view?.StopTools();
+                    Reply().Note("\n(stopped)", palette.Error, Dim);
                 });
             }
             catch (Exception e) {
@@ -241,18 +275,56 @@ internal sealed class ChatView
                 if (!stopped)
                     TurnEnded?.Invoke(error != null ? TurnEnd.Failed : TurnEnd.Answered);
                 if (error != null)
-                    reply.Note("\n" + error, palette.Error, 0);
-                if (ShowSpeed && lastSpeed != null)
+                    Reply().Note("\n" + error, palette.Error, 0);
+                if (ShowSpeed && lastSpeed != null && reply != null)
                     reply.Note("\n" + UsageText.Speed(lastSpeed), palette.Dim, Dim);
-                reply.Finish();
+                reply?.Finish();
                 tui.SetVisible(Spinner, false);
                 streaming = null;
-                if (live == view)
-                    live = null;
+                live = null;
                 cancel.Dispose();
                 RedrawIfRestyled();
+                EventsWaiting();
             });
         });
+    }
+
+    // Monitors: their events join the conversation. With the model idle, they start a turn; while it
+    // works, they join at its next step. After the user stopped an answer, they wait for the next prompt.
+    private readonly Monitors monitors;
+    private bool paused;
+    public Monitors Monitors => monitors;
+    // Where turns started by events go.
+    public Func<IConnection>? Connection { get; set; }
+
+    private void OnMonitorEvent(OutputMonitor monitor, string text) => tui.Post(() => {
+        session.Notify(text);
+        EventsWaiting();
+    });
+
+    private void EventsWaiting()
+    {
+        if (Streaming || !session.HasEvents || Connection == null)
+            return;
+        if (paused) {
+            tui.Toast("A monitor has news: it goes with your next message (/jobs stops monitors)", 3000);
+            return;
+        }
+        Turn(Connection(), null);
+    }
+
+    // An event as its own message: the first line (which monitor) in bold, then the lines it saw.
+    private void ShowEvent(string text)
+    {
+        long message = Add(tui.Message(Log, "monitor", palette.Shell), "");
+        long body = tui.TextView(message);
+        tui.SetFocusable(body, false);
+        string[] lines = text.Split('\n');
+        tui.AppendStyled(body, lines[0], palette.Shell, attrs: 1);
+        foreach (string line in lines.Skip(1).Take(PreviewLines))
+            tui.AppendStyled(body, "\n" + line, palette.Dim);
+        if (lines.Length - 1 > PreviewLines)
+            tui.AppendStyled(body, $"\n… {lines.Length - 1 - PreviewLines} more lines", palette.Dim, Dim);
     }
 
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
@@ -308,6 +380,7 @@ internal sealed class ChatView
                 streaming = null;
                 cancel.Dispose();
                 RedrawIfRestyled();
+                EventsWaiting();
             });
         });
     }
@@ -321,17 +394,25 @@ internal sealed class ChatView
         tui.AppendStyled(output, $"\nStarted in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
     }
 
-    // The background commands, newest first; picking one shows its output and can stop it.
+    // The background commands and the monitors watching them, newest first (active monitors on top);
+    // picking one shows it and can stop it.
     public void OpenJobs()
     {
+        var watching = monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
         var all = jobs.All.Reverse().ToList();
         if (all.Count == 0) {
             tui.Toast("No commands in the background");
             return;
         }
-        OpenPicker("Jobs · Enter: show · Esc: close",
-            all.Select(j => $"{j.Id}  {(j.Running ? "●" : "○")} {j.State,-24}  {Shorten(j.Command.ReplaceLineEndings(" "), 60)}"),
-            0, index => ShowJob(all[index]));
+        var rows = watching.Select(m => $"m{m.Id} {(m.Active ? "●" : "○")} {(m.Active ? "watching" : "ended"),-24}  " +
+                $"job {m.Job.Id}{(m.Filter != null ? $" /{m.Filter}/" : ", every line")} · {ReadFileTool.Plural(m.Events, "event")}")
+            .Concat(all.Select(j => $"{j.Id,-3}{(j.Running ? "●" : "○")} {j.State,-24}  {Shorten(j.Command.ReplaceLineEndings(" "), 60)}"));
+        OpenPicker("Monitors and jobs · Enter: show · Esc: close", rows, 0, index => {
+            if (index < watching.Count)
+                ShowMonitor(watching[index]);
+            else
+                ShowJob(all[index - watching.Count]);
+        });
     }
 
     private void ShowJob(Job job)
@@ -340,15 +421,36 @@ internal sealed class ChatView
             .. job.Tail(JobLines).Select(line => (line, palette.Dim)),
             .. job.LogPath != null ? new[] { ("All of it: " + Path.GetFullPath(job.LogPath), palette.Shell) } : []];
         ShowDetails($"Job {job.Id} · {job.State}", job.Folder, lines);
-        string[] rows = job.Running ? ["Back to the list", "Stop it", "Close"] : ["Back to the list", "Close"];
-        OpenPicker($"Job {job.Id} · Enter: pick · Esc: close", rows, 0, index => {
+        ShowStoppable($"Job {job.Id}", job.Running, () => {
+            job.Stop();
+            tui.Toast($"Stopped job {job.Id}", 1500);
+        });
+    }
+
+    private void ShowMonitor(OutputMonitor monitor)
+    {
+        ShowDetails($"Monitor {monitor.Id} · {(monitor.Active ? "watching" : "ended")} · {ReadFileTool.Plural(monitor.Events, "event")}",
+            monitor.Job.Folder, [
+                ($"Job {monitor.Job.Id} ({monitor.Job.State}): $ {monitor.Job.Command.ReplaceLineEndings(" ")}", palette.Shell),
+                (monitor.Filter != null ? $"Lines matching /{monitor.Filter}/ go to the model." : "Every line goes to the model.", palette.Dim),
+                ("Stopping it leaves the job running.", palette.Dim),
+            ]);
+        ShowStoppable($"Monitor {monitor.Id}", monitor.Active, () => {
+            monitor.Stop();
+            tui.Toast($"Stopped monitor {monitor.Id}", 1500);
+        });
+    }
+
+    // Under the details: back to the list, stop it (while it runs), close.
+    private void ShowStoppable(string what, bool running, Action stop)
+    {
+        string[] rows = running ? ["Back to the list", "Stop it", "Close"] : ["Back to the list", "Close"];
+        OpenPicker($"{what} · Enter: pick · Esc: close", rows, 0, index => {
             HideDetails();
             if (index == 0)
                 OpenJobs();
-            else if (job.Running && index == 1) {
-                job.Stop();
-                tui.Toast($"Stopped job {job.Id}", 1500);
-            }
+            else if (running && index == 1)
+                stop();
         }, HideDetails);
     }
 
@@ -532,9 +634,18 @@ internal sealed class ChatView
         "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +
         "Run servers, apps and watchers with background: then read their output with command_output and stop them with " +
         "stop_command when you're done. " +
+        "To react to a background job's output (errors of a dev server, a test watcher), watch it with monitor: the lines " +
+        "you asked for come to you as messages starting with [monitor ...], even while you are idle; they are not from the user. " +
         "The user can run shell commands themselves; you see those with their output.";
 
-    public void Stop() => streaming?.Cancel();
+    // Monitor events then wait for the user's next message, so they don't start the model again at once.
+    public void Stop()
+    {
+        if (streaming == null)
+            return;
+        paused = true;
+        streaming.Cancel();
+    }
 
     // Each session saves into its own file, even when a stopped answer lands after a switch.
     // The session on screen, entry by entry, for going back (Esc).
@@ -629,6 +740,10 @@ internal sealed class ChatView
         foreach (SessionEntry entry in entries) {
             ChatMessage m = entry.Message;
             switch (m.Role) {
+            case ChatRole.User when entry.Event:
+                ShowEvent(m.Content);
+                reply = null;
+                break;
             case ChatRole.User when entry.Shell is { } run:
                 long output = ShellMessage(run.Command);
                 AppendOutput(output, run.Output);

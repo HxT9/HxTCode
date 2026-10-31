@@ -50,16 +50,19 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
 
     // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK;
-    // with `jobs`, in the background too.
-    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null)
+    // with `jobs`, in the background too, and with `monitors` watching their output.
+    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null, Monitors? monitors = null)
     {
+        folder ??= () => workspace.Root;
         var tools = new List<ITool> {
             new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
             new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace),
-            new CommandTool(folder ?? (() => workspace.Root), jobs),
+            new CommandTool(folder, jobs),
         };
         if (jobs != null)
             tools.AddRange([new CommandOutputTool(jobs), new StopCommandTool(jobs)]);
+        if (jobs != null && monitors != null)
+            tools.AddRange([new MonitorTool(folder, jobs, monitors), new StopMonitorTool(monitors)]);
         return new ToolBox(tools, workspace);
     }
 
@@ -80,6 +83,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return await ChangeAsync(changer, arguments, cancel);
         if (tool is CommandTool command)
             return await CommandAsync(command, call.Id, arguments, cancel);
+        if (tool is MonitorTool monitor)
+            return await MonitorAsync(monitor, arguments, cancel);
         // Folders allowed for this call only.
         var once = new List<string>();
         try {
@@ -142,22 +147,44 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         catch (ToolException e) {
             return Failed(e.Message);
         }
-        if (!Commands.Allows(plan.Command)) {
-            if (ConfirmCommand == null)
-                return Failed("Running commands needs the user's OK, and there is nobody to ask.");
-            IReadOnlyList<string> prefixes = Commands.Missing(plan.Command) ?? [];
-            Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes), cancel);
-            if (answer == Approval.Deny)
-                return Failed("The user did not allow running this command.");
-            if (answer == Approval.Always)
-                Commands.Allow(prefixes);
-        }
+        if (await ApproveAsync(plan, cancel) is { } refused)
+            return refused;
         try {
             if (plan.Background)
                 return tool.Start(plan);
             return await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel);
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
+            return Failed(e.Message);
+        }
+    }
+
+    // Null when the command may run (allowed before, or the user said yes); else why not.
+    private async Task<ToolResult?> ApproveAsync(CommandPlan plan, CancellationToken cancel)
+    {
+        if (Commands.Allows(plan.Command))
+            return null;
+        if (ConfirmCommand == null)
+            return Failed("Running commands needs the user's OK, and there is nobody to ask.");
+        IReadOnlyList<string> prefixes = Commands.Missing(plan.Command) ?? [];
+        Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes), cancel);
+        if (answer == Approval.Deny)
+            return Failed("The user did not allow running this command.");
+        if (answer == Approval.Always)
+            Commands.Allow(prefixes);
+        return null;
+    }
+
+    // Watches a job, or a command it starts first (asked about like any command).
+    private async Task<ToolResult> MonitorAsync(MonitorTool tool, JsonObject arguments, CancellationToken cancel)
+    {
+        try {
+            MonitorPlan plan = tool.Plan(arguments);
+            if (plan.Command is { } command && await ApproveAsync(command, cancel) is { } refused)
+                return refused;
+            return tool.Start(plan);
+        }
+        catch (ToolException e) {
             return Failed(e.Message);
         }
     }

@@ -21,8 +21,9 @@ public sealed record ToolSpec(string Name, string Description, JsonObject Parame
 // answer's, and how fast each went (0 when it doesn't say).
 public sealed record ChatStats(int PromptTokens, int CachedTokens, int OutputTokens, double PromptPerSecond = 0, double OutputPerSecond = 0);
 
-// Answer text, the model thinking out loud, a tool call, what a tool answered, or the request's stats.
-public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats }
+// Answer text, the model thinking out loud, a tool call, what a tool answered, the request's stats,
+// or an event that joined the turn.
+public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats, Event }
 
 // For a tool call, Text is a short title ("Read App.cs"); for a tool result, it is the tool's text.
 public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? Call = null, ToolResult? Result = null, ChatStats? Stats = null)
@@ -32,6 +33,8 @@ public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? C
     public static ChatChunk Thought(string text) => new(ChunkKind.Reasoning, text);
     public static ChatChunk ToolUse(ToolCall call, string title = "") => new(ChunkKind.ToolCall, title, call);
     public static ChatChunk ToolDone(ToolCall call, ToolResult result) => new(ChunkKind.ToolResult, result.Text, call, result);
+    // Something that happened (a monitor saw output), joining the conversation as a message.
+    public static ChatChunk Happened(string text) => new(ChunkKind.Event, text);
 }
 
 // Where the model lives. Settings keep one; the chat talks to it.

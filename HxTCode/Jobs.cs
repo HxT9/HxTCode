@@ -219,7 +219,8 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
 
     public int Running => All.Count(j => j.Running);
 
-    public Job Start(string command, string folder)
+    // `before` gets the job before it starts, to listen to all of its output.
+    public Job Start(string command, string folder, Action<Job>? before = null)
     {
         Job job;
         lock (all) {
@@ -229,6 +230,7 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
             all.Add(job);
         }
         job.Ended += _ => Changed?.Invoke();
+        before?.Invoke(job);
         job.Start();
         Changed?.Invoke();
         return job;

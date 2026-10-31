@@ -33,6 +33,9 @@ internal sealed class App
         long root = tui.Root;
         chat = new ChatView(tui, root, workspace, sessions, jobs);
         jobs.Changed += () => tui.Post(ShowStatus);
+        chat.Monitors.Changed += () => tui.Post(ShowStatus);
+        // Monitor events start turns on their own, with the connection of the moment.
+        chat.Connection = () => settings.Connection;
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
@@ -119,8 +122,9 @@ internal sealed class App
             : $" {settings.Connection.DisplayType}";
         tui.SetText(status, model);
         // Background commands still running (/jobs lists them), then the context.
-        int running = jobs.Running;
+        int running = jobs.Running, watching = chat.Monitors.Active;
         string[] right = [running > 0 ? $"{running} running" : "",
+            watching > 0 ? ReadFileTool.Plural(watching, "monitor") : "",
             settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : ""];
         tui.StatusRight(status, string.Join(" · ", right.Where(r => r.Length > 0)));
         tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
