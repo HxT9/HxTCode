@@ -26,6 +26,8 @@ internal sealed class SettingsView
     private readonly long ui;
     private readonly long uiOptions;
     private readonly long uiButtons;
+    private readonly long notify;
+    private readonly long notifyAfter;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -91,7 +93,19 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Cancel");
 
         (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Labels, multi: false);
-        (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
+        long notifyChoice = 0, notifySeconds = 0;
+        (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true, panel => {
+            notifyChoice = tui.Choice(panel);
+            tui.SetBorder(notifyChoice, true);
+            tui.SetTitle(notifyChoice, "When a long answer is done or a question waits");
+            tui.SetSize(notifyChoice, NativeMethods.SizeFit);
+            foreach (string name in NotifyModes.Names)
+                tui.ChoiceAdd(notifyChoice, name);
+            notifySeconds = tui.TextBox(panel);
+            tui.SetBorder(notifySeconds, true);
+            tui.SetTitle(notifySeconds, "Long means more than (seconds)");
+        });
+        (notify, notifyAfter) = (notifyChoice, notifySeconds);
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -110,8 +124,8 @@ internal sealed class SettingsView
         tui.AppendStyled(hint, Hint, palette.Dim);
     }
 
-    // A framed section: one choice, then Save and Cancel.
-    private (long Panel, long Choice, long Buttons) ChoiceSection(string title, string[] names, bool multi)
+    // A framed section: one choice, what `more` adds, then Save and Cancel.
+    private (long Panel, long Choice, long Buttons) ChoiceSection(string title, string[] names, bool multi, Action<long>? more = null)
     {
         long panel = tui.Panel(root);
         tui.SetBorder(panel, true);
@@ -122,6 +136,7 @@ internal sealed class SettingsView
         tui.SetSize(choice, NativeMethods.SizeFit);
         foreach (string name in names)
             tui.ChoiceAdd(choice, name);
+        more?.Invoke(panel);
 
         long buttons = tui.Buttons(panel);
         tui.SetSize(buttons, 1);
@@ -162,7 +177,14 @@ internal sealed class SettingsView
                 Open(ui, uiOptions);
                 for (int i = 0; i < UiOptions.Names.Length; ++i)
                     tui.ChoiceCheck(uiOptions, i, settings.Ui.Get(i));
+                tui.ChoiceCheck(notify, (int)settings.Ui.Notify);
+                tui.SetText(notifyAfter, settings.Ui.NotifyAfterSeconds.ToString());
             }
+            return true;
+        }
+        if (e.Type == EventType.Submit && e.Handle == notifyAfter) {
+            // The box empties itself on Enter: put the number back.
+            tui.SetText(notifyAfter, e.Text ?? "");
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
@@ -224,6 +246,10 @@ internal sealed class SettingsView
     {
         for (int i = 0; i < UiOptions.Names.Length; ++i)
             settings.Ui.Set(i, tui.ChoiceChecked(uiOptions, i));
+        for (int i = 0; i < NotifyModes.Names.Length; ++i)
+            if (tui.ChoiceChecked(notify, i))
+                settings.Ui.Notify = (NotifyMode)i;
+        settings.Ui.NotifyAfterSeconds = NotifyModes.Seconds(tui.GetText(notifyAfter), settings.Ui.NotifyAfterSeconds);
         Write();
     }
 

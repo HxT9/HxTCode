@@ -19,9 +19,10 @@ namespace {
     // How long a lone ESC waits for the rest of a sequence before it counts as the Esc key.
     constexpr int EscapeTimeoutMs = 30;
 
-    // Alternate screen, mouse (clicks, drags, SGR encoding with no 223-column limit), bracketed paste.
-    constexpr const char* EnterSequence = "\x1b[?1049h\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h";
-    constexpr const char* LeaveSequence = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+    // Alternate screen, mouse (clicks, drags, SGR encoding with no 223-column limit), bracketed paste,
+    // focus reports.
+    constexpr const char* EnterSequence = "\x1b[?1049h\x1b[2J\x1b[H\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1004h";
+    constexpr const char* LeaveSequence = "\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
 
     constexpr int handledSignals[] = { SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT };
     struct sigaction previousActions[std::size(handledSignals)];

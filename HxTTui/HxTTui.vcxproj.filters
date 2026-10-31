@@ -39,6 +39,9 @@
     <ClInclude Include="InputParser.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Notify.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="Unicode.h">
       <Filter>Header Files</Filter>
     </ClInclude>

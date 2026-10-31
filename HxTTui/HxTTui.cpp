@@ -3,6 +3,7 @@
 #include "HxTTui.h"
 #include "AgentWidgets.h"
 #include "Components.h"
+#include "Notify.h"
 #include "TerminalFactory.h"
 #include "Ui.h"
 #include "Utf8.h"
@@ -20,6 +21,8 @@
 static_assert(int{ HXTTUI_KEY_UP } == int{ Key::Up } && int{ HXTTUI_KEY_F12 } == int{ Key::F12 }, "HxTTuiKey out of sync with Key");
 static_assert(int{ HXTTUI_MOUSE_WHEEL_DOWN } == int{ MouseButton::WheelDown }, "HxTTuiMouseButton out of sync with MouseButton");
 static_assert(int{ HXTTUI_MOD_CTRL } == int{ Modifier::Ctrl }, "HxTTuiModifier out of sync with Modifier");
+static_assert(int{ HXTTUI_NOTIFY_BELL } == int{ Notify::Bell } && int{ HXTTUI_NOTIFY_SYSTEM } == int{ Notify::System },
+	"HxTTuiNotify out of sync with Notify");
 static_assert(HXTTUI_SIZE_FIT == Panel::FitContent, "HXTTUI_SIZE_FIT out of sync with Panel::FitContent");
 static_assert(HXTTUI_COLOR_DEFAULT == DefaultColor, "HXTTUI_COLOR_DEFAULT out of sync with DefaultColor");
 static_assert(int{ HXTTUI_ATTR_BOLD } == int{ Attr::Bold } && int{ HXTTUI_ATTR_UNDERLINE } == int{ Attr::Underline }
@@ -100,6 +103,10 @@ namespace {
 			event.type = HXTTUI_EVENT_PASTE;
 			event.text = terminal.text.c_str();
 			break;
+		case TerminalEventType::Focus:
+			event.type = HXTTUI_EVENT_FOCUS;
+			event.index = terminal.key;
+			return event;
 		}
 		event.mouse_action = static_cast<HxTTuiMouseAction>(terminal.mouse);
 		event.key = terminal.key;
@@ -287,6 +294,18 @@ void HxTTui_get_size(HxTTuiApp* app, int* width, int* height) {
 void HxTTui_set_clipboard(HxTTuiApp* app, const char* text) {
 	if (app && text)
 		app->terminal->setClipboard(text);
+}
+
+void HxTTui_notify(HxTTuiApp* app, const char* title, const char* body, int flags) {
+	if (!app)
+		return;
+
+	// Between frames (this runs on the loop's thread), so it never lands inside one.
+	std::string out = Notify::sequence(title ? title : "", body ? body : "", flags);
+	if (!out.empty())
+		app->terminal->writeOutput(out);
+	if (flags & HXTTUI_NOTIFY_SYSTEM)
+		app->terminal->flash();
 }
 
 long HxTTui_root(HxTTuiApp* app) {

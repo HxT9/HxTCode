@@ -327,7 +327,30 @@ void TerminalWindows::translate(const INPUT_RECORD& record)
     case WINDOW_BUFFER_SIZE_EVENT:
         checkResize();
         break;
+    case FOCUS_EVENT:
+        pending.push_back(focusEvent(record.Event.FocusEvent));
+        break;
     }
+}
+
+TerminalEvent TerminalWindows::focusEvent(const FOCUS_EVENT_RECORD& focus)
+{
+    TerminalEvent event{ TerminalEventType::Focus };
+    event.key = focus.bSetFocus ? 1 : 0;
+    return event;
+}
+
+void TerminalWindows::flash()
+{
+    // The console's window; under Windows Terminal a hidden stand-in, where this does nothing harmful.
+    HWND window = GetConsoleWindow();
+    if (!window)
+        return;
+    FLASHWINFO info{ sizeof(info) };
+    info.hwnd = window;
+    // Flash the taskbar button until the window comes to the front.
+    info.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+    FlashWindowEx(&info);
 }
 
 void TerminalWindows::translateKey(const KEY_EVENT_RECORD& key)

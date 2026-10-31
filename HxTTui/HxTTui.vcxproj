@@ -169,6 +169,7 @@
     <ClInclude Include="Components.h" />
     <ClInclude Include="Clipboard.h" />
     <ClInclude Include="InputParser.h" />
+    <ClInclude Include="Notify.h" />
     <ClInclude Include="Unicode.h" />
     <ClInclude Include="Markdown.h" />
     <ClInclude Include="Widgets.h" />

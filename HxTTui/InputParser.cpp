@@ -240,6 +240,14 @@ size_t InputParser::parseCsi(std::deque<TerminalEvent>& out, bool final)
         return used;
     }
 
+    // Focus reports (asked for with ESC[?1004h): ESC[I in, ESC[O out.
+    if (params.empty() && (finalByte == 'I' || finalByte == 'O')) {
+        TerminalEvent focus{ TerminalEventType::Focus };
+        focus.key = finalByte == 'I' ? 1 : 0;
+        out.push_back(focus);
+        return used;
+    }
+
     if (int code = letterKey(finalByte))
         out.push_back(key(code, modifiersFromParam(values, 1)));
     return used;

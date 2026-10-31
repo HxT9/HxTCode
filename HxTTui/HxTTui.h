@@ -41,7 +41,10 @@ extern "C" {
 		// its trigger. Refill the completer here if its entries depend on it.
 		HXTTUI_EVENT_QUERY,
 		// Typing or a paste changed a text area: `text` holds its content. HxTTui_set_text doesn't raise it.
-		HXTTUI_EVENT_CHANGE
+		HXTTUI_EVENT_CHANGE,
+		// The terminal window got (`index` 1) or lost (`index` 0) the focus. Only from terminals that
+		// report it (the Windows console, Windows Terminal, and others that know focus reports, ESC[?1004h).
+		HXTTUI_EVENT_FOCUS
 	} HxTTuiEventType;
 
 	typedef enum {
@@ -203,6 +206,18 @@ extern "C" {
 
 	// Puts UTF-8 text on the system clipboard (Win32 clipboard on Windows, OSC 52 through the terminal elsewhere).
 	HXTTUI_API void HxTTui_set_clipboard(HxTTuiApp* app, const char* text);
+
+	typedef enum {
+		// The terminal bell (BEL).
+		HXTTUI_NOTIFY_BELL = 1 << 0,
+		// A desktop notification where the terminal shows one (OSC 9 and OSC 777), and on Windows the
+		// window flashes in the taskbar until it's focused.
+		HXTTUI_NOTIFY_SYSTEM = 1 << 1
+	} HxTTuiNotify;
+
+	// Tells the user something is done while they look elsewhere. `flags` combines HxTTuiNotify;
+	// `title` and `body` (UTF-8) are for the desktop notification.
+	HXTTUI_API void HxTTui_notify(HxTTuiApp* app, const char* title, const char* body, int flags);
 
 	// Panels. Everything below must be called from the thread running HxTTui_run (or before it starts).
 	// Creation returns the new panel's handle, 0 if `parent` doesn't exist.

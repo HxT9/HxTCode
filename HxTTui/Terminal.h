@@ -14,7 +14,9 @@ enum class TerminalEventType {
     // readEvent's timeout ran out with no input.
     Tick,
     // Pasted text, newlines as \n, in `text`.
-    Paste
+    Paste,
+    // The terminal window got (`key` 1) or lost (`key` 0) the focus.
+    Focus
 };
 
 // Non-character keys live above the Unicode range so they never clash with a code point.
@@ -100,6 +102,10 @@ public:
     virtual void setClipboard(const std::string& utf8) = 0;
     // The clipboard's text as UTF-8 with '\n' line breaks, empty when there is none or it can't be read.
     virtual std::string getClipboard() { return {}; }
+
+    // Draws the user's eye to the window from elsewhere (Windows: flashes it in the taskbar until it's
+    // focused). Nothing where there's no way to.
+    virtual void flash() {}
 
     // True once readEvent failed for good (the console is gone), as opposed to waking up after interrupt().
     bool failed() const { return broken; }

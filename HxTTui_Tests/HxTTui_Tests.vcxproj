@@ -109,6 +109,7 @@
     <ClCompile Include="..\HxTTui\HxTTui.cpp" />
     <ClCompile Include="..\HxTTui\TerminalFactory.cpp" />
     <ClCompile Include="RunLoopTests.cpp" />
+    <ClCompile Include="NotifyTests.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="TestHelpers.h" />

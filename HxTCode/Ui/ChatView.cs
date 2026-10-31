@@ -59,6 +59,10 @@ internal sealed class ChatView
     // The running answer's last speeds, shown under it once it's done.
     private ChatStats? lastSpeed;
     public event Action? ShellFolderChanged;
+    // The model (or a "!" command) starts working for the user, and stops: done, failed, or with a
+    // question for them. A stop with Esc raises no end: the user is right there.
+    public event Action? TurnStarted;
+    public event Action<TurnEnd>? TurnEnded;
 
     public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store)
     {
@@ -202,9 +206,11 @@ internal sealed class ChatView
 
         var cancel = new CancellationTokenSource();
         streaming = cancel;
+        TurnStarted?.Invoke();
         ChatSession talking = session;
         _ = Task.Run(async () => {
             string? error = null;
+            bool stopped = false;
             try {
                 Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
                 tui.Post(() => ShowAttached(you, attached.Paths));
@@ -212,12 +218,15 @@ internal sealed class ChatView
                     tui.Post(() => reply.Add(chunk));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
+                stopped = true;
                 tui.Post(() => reply.Note("\n(stopped)", palette.Error, Dim));
             }
             catch (Exception e) {
                 error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
             }
             tui.Post(() => {
+                if (!stopped)
+                    TurnEnded?.Invoke(error != null ? TurnEnd.Failed : TurnEnd.Answered);
                 if (error != null)
                     reply.Note("\n" + error, palette.Error, 0);
                 if (ShowSpeed && lastSpeed != null)
@@ -251,6 +260,7 @@ internal sealed class ChatView
 
         var cancel = new CancellationTokenSource();
         streaming = cancel;
+        TurnStarted?.Invoke();
         ChatSession running = session;
         _ = Task.Run(async () => {
             ShellRun? run = null;
@@ -266,6 +276,7 @@ internal sealed class ChatView
             }
             tui.Post(() => {
                 if (run != null) {
+                    TurnEnded?.Invoke(TurnEnd.CommandDone);
                     running.AddShell(run);
                     ShowExitCode(output, run.ExitCode);
                     MoveShell(Shell.NextFolder(folder, run.EndedIn, workspace), output);
@@ -699,13 +710,17 @@ internal sealed class ChatView
         int asked = 0;
         tui.Post(() => {
             shown?.Invoke();
+            // The model waits on the user now; once they answer, it works again.
+            TurnEnded?.Invoke(TurnEnd.Asking);
             asked = OpenPicker(title, rows, 0,
                 index => {
                     closed?.Invoke();
+                    TurnStarted?.Invoke();
                     answer.TrySetResult(index switch { 0 => Approval.Once, 1 => Approval.Always, _ => Approval.Deny });
                 },
                 () => {
                     closed?.Invoke();
+                    TurnStarted?.Invoke();
                     answer.TrySetResult(Approval.Deny);
                 });
             PickerAsks = true;

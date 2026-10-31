@@ -175,6 +175,8 @@ internal sealed unsafe class Tui : IDisposable
     public void CompleterSubmits(long completer, bool enabled) => NativeMethods.CompleterSetSubmit(app, H(completer), enabled ? 1 : 0);
 
     public void Toast(string text, int durationMs = 3000, int color = Colors.Default) => NativeMethods.Toast(app, text, durationMs, color);
+    // The bell, and a desktop notification (plus a flashing taskbar button on Windows) for System.
+    public void Notify(string title, string body, NotifyFlags flags) => NativeMethods.Notify(app, title, body, (int)flags);
     public void StatusRight(long bar, string text) => NativeMethods.StatusSetRight(app, H(bar), text);
     public void StatusLeftColor(long bar, int color) => NativeMethods.StatusSetLeftColor(app, H(bar), color);
 }

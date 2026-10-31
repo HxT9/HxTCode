@@ -20,6 +20,7 @@ internal sealed class App
     private bool inSettings;
     private readonly DoubleTap quit = new(TimeSpan.FromSeconds(2));
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
+    private readonly LongTurns turns = new();
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, bool continueLast)
     {
@@ -39,6 +40,8 @@ internal sealed class App
             AskContext();
             ShowStatus();
         };
+        chat.TurnStarted += turns.Start;
+        chat.TurnEnded += Notify;
 
         // Between the chat and the status lines, so those stay at the bottom.
         filler = tui.Panel(root);
@@ -132,8 +135,25 @@ internal sealed class App
         });
     }
 
+    // A long turn is over: a note on screen, and the bell (and a system notification) when the user
+    // looks elsewhere.
+    private void Notify(TurnEnd end)
+    {
+        if (turns.End(settings.Ui.Notify, TimeSpan.FromSeconds(settings.Ui.NotifyAfterSeconds)) is not { } turn)
+            return;
+        string text = LongTurns.Text(end, turn.Took);
+        tui.Toast(text, 5000, end == TurnEnd.Failed ? UiStyles.PaletteOf(settings.Style).Error : Colors.Default);
+        if (turn.Alert)
+            tui.Notify("HxTCode", text, settings.Ui.Notify == NotifyMode.BellAndSystem
+                ? NotifyFlags.Bell | NotifyFlags.System : NotifyFlags.Bell);
+    }
+
     private void OnEvent(UiEvent e)
     {
+        if (e.Type == EventType.Focus) {
+            turns.Focus(e.Index == 1);
+            return;
+        }
         // Ctrl+C with something selected copies it (the library does that); without, it stops
         // an answer, or quits when pressed twice.
         if (e.Type == EventType.Change && e.Handle == chat.Prompt) {

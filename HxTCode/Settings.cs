@@ -8,6 +8,21 @@ namespace HxTCode;
 [JsonConverter(typeof(JsonStringEnumConverter<UiStyle>))]
 public enum UiStyle { Classic, StarryNight, Ocean, Forest, Mono, Daylight, Paper, Snowfall, DigitalRain, Fireflies, Aurora }
 
+// Off: nothing. Bell: the terminal bell. BellAndSystem: the bell, a desktop notification where the
+// terminal shows them, and on Windows a flashing taskbar button.
+[JsonConverter(typeof(JsonStringEnumConverter<NotifyMode>))]
+public enum NotifyMode { Off, Bell, BellAndSystem }
+
+public static class NotifyModes
+{
+    // In the order of the enum, as /settings lists them.
+    public static readonly string[] Names = ["Off", "Bell", "Bell + system notification"];
+
+    // The seconds typed in /settings; `keep` when it isn't a number of seconds (0 is: every turn).
+    public static int Seconds(string text, int keep) =>
+        int.TryParse(text.Trim().TrimEnd('s'), out int seconds) && seconds >= 0 ? Math.Min(seconds, 24 * 3600) : keep;
+}
+
 // What the screen shows besides the chat.
 public sealed class UiOptions
 {
@@ -20,6 +35,10 @@ public sealed class UiOptions
     public bool ShowSpeed { get; set; } = true;
     public bool ShowContext { get; set; } = true;
     public bool ShowTokens { get; set; } = true;
+
+    // How HxTCode tells the user that a long answer is done (or waits on a question), and how long is long.
+    public NotifyMode Notify { get; set; } = NotifyMode.BellAndSystem;
+    public int NotifyAfterSeconds { get; set; } = LongTurns.DefaultSeconds;
 
     public bool Get(int index) => index switch {
         0 => ShowFolder,

@@ -435,6 +435,7 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
     }
 
     case TerminalEventType::Quit:
+    case TerminalEventType::Focus:
         break;
 
     case TerminalEventType::Tick:

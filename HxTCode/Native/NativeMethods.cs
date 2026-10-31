@@ -5,7 +5,13 @@ namespace HxTCode.Native;
 internal enum EventType
 {
     Key, Mouse, Resize, Close, Submit, Select, Activate, Paste, Copy, Toggle, Cancel, Link, Query, Change,
+    // Index 1: the terminal window got the focus, 0: lost it.
+    Focus,
 }
+
+// Mirrors HxTTuiNotify.
+[Flags]
+internal enum NotifyFlags { None = 0, Bell = 1, System = 2 }
 
 internal static class Keys
 {
@@ -212,6 +218,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_toast", StringMarshalling = StringMarshalling.Utf8)]
     public static partial void Toast(nint app, string text, int durationMs, int color);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_notify", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void Notify(nint app, string title, string body, int flags);
 
     [LibraryImport(Lib, EntryPoint = "HxTTui_status_create")]
     public static partial CLong StatusCreate(nint app, CLong parent);
