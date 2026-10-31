@@ -15,6 +15,9 @@ public interface ITool
     ToolResult Run(JsonObject arguments, CancellationToken cancel);
 }
 
+// A tool that only looks: plan mode keeps it.
+public interface IReadOnlyTool : ITool;
+
 // What the user says to a tool looking outside the workspace (Always: that folder) or changing a
 // file (Always: every change) or running an MCP tool (Always: that tool). Always lasts until the app closes.
 public enum Approval { Deny, Once, Always }
@@ -29,11 +32,12 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // Locked: MCP servers add their tools while a chat may be reading them.
     private readonly Dictionary<string, ITool> byName = tools.ToDictionary(t => t.Spec.Name);
 
+    // The tools offered now: in plan mode only those that look, and exit_plan_mode only then.
     public IReadOnlyList<ToolSpec> Specs
     {
         get {
             lock (byName)
-                return byName.Values.Select(t => t.Spec).ToList();
+                return byName.Values.Where(Offered).Select(t => t.Spec).ToList();
         }
     }
 
@@ -61,6 +65,24 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
 
     // The mode (Shift+Tab) that may allow requests without asking the user.
     public PermissionPolicy Policy { get; } = new();
+
+    // Plan mode: the model looks around and shows a plan before it may change anything.
+    // Changed fires on the thread that switched it (the plan's yes ends it from a tool run).
+    public bool PlanMode {
+        get => planMode;
+        set {
+            if (planMode == value)
+                return;
+            planMode = value;
+            PlanModeChanged?.Invoke();
+        }
+    }
+    private volatile bool planMode;
+    public event Action? PlanModeChanged;
+
+    // Asks the user about the model's plan: Once starts it, Always starts it and allows every
+    // change in the project, Deny keeps planning. Without it, plan mode can't end from the model.
+    public Func<string, CancellationToken, Task<Approval>>? ApprovePlan { get; set; }
 
     // Asks the user whether a tool may look into a folder outside the workspace. Without it, it may not.
     public Func<string, CancellationToken, Task<Approval>>? Ask { get; set; }
@@ -98,7 +120,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         var tools = new List<ITool> {
             new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace),
             new EditFileTool(workspace), new WriteFileTool(workspace), new DeleteFileTool(workspace),
-            new CommandTool(folder, jobs),
+            new CommandTool(folder, jobs), new ExitPlanModeTool(),
         };
         if (jobs != null)
             tools.AddRange([new CommandOutputTool(jobs), new StopCommandTool(jobs)]);
@@ -110,6 +132,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         tools.AddRange([new WebFetchTool(web), new WebSearchTool(web, search)]);
         return new ToolBox(tools, workspace, web);
     }
+
+    private bool Offered(ITool tool) => planMode ? tool is IReadOnlyTool or ExitPlanModeTool : tool is not ExitPlanModeTool;
 
     public string Title(ToolCall call)
     {
@@ -124,6 +148,12 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return Failed($"There is no tool named {call.Name}. Tools: {string.Join(", ", Specs.Select(s => s.Name))}.");
         if (Arguments(call) is not { } arguments)
             return Failed($"The arguments are not a JSON object: {call.Arguments}");
+        if (!Offered(tool))
+            return Failed(planMode
+                ? $"Plan mode is on: {call.Name} can't be used until the user approves your plan. Only look around now, then show the plan with exit_plan_mode."
+                : "Plan mode is off, so there is no plan to show: just go on with the work.");
+        if (tool is ExitPlanModeTool)
+            return await ExitPlanAsync(arguments, cancel);
         if (tool is IChangeTool changer)
             return await ChangeAsync(changer, arguments, cancel);
         if (tool is CommandTool command)
@@ -208,6 +238,29 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
             return Failed(e.Message);
         }
+    }
+
+    // Shows the plan to the user; a yes ends plan mode.
+    private async Task<ToolResult> ExitPlanAsync(JsonObject arguments, CancellationToken cancel)
+    {
+        string plan;
+        try {
+            plan = Required(arguments, "plan");
+        }
+        catch (ToolException e) {
+            return Failed(e.Message);
+        }
+        if (ApprovePlan == null)
+            return Failed("There is nobody to show the plan to.");
+        Approval answer = await ApprovePlan(plan, cancel);
+        if (answer == Approval.Deny)
+            return new ToolResult("The user wants to keep planning. Stop here and wait for their message: " +
+                "they may say what to change. You are still in plan mode.\n\nThe plan:\n" + plan, "keep planning", true);
+        if (answer == Approval.Always)
+            changesAllowed = true;
+        PlanMode = false;
+        return new ToolResult("The user approved the plan. Plan mode is off: you can now change files. " +
+            "Go ahead with the plan, step by step.\n\nThe plan:\n" + plan, answer == Approval.Always ? "approved, all changes allowed" : "approved", true);
     }
 
     // Asks about the command, unless its prefixes were allowed, then runs it.

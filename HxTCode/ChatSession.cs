@@ -280,8 +280,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     private List<ChatMessage> Request(List<ChatMessage> turn)
     {
         var request = new List<ChatMessage>(messages.Count + turn.Count + 1);
-        if (!string.IsNullOrEmpty(systemPrompt))
-            request.Add(new ChatMessage(ChatRole.System, systemPrompt));
+        if (PlanMode.SystemPrompt(systemPrompt, tools?.PlanMode == true) is { Length: > 0 } system)
+            request.Add(new ChatMessage(ChatRole.System, system));
         // Shell runs are user messages of their own; chat templates want user and assistant to take turns.
         foreach (ChatMessage m in messages.Concat(turn)) {
             if (m.Role == ChatRole.User && request is [.., { Role: ChatRole.User } last] && last.ToolCalls == null)

@@ -48,6 +48,8 @@ internal sealed class ChatView
     // The model's todo list, right above the prompt.
     private readonly long todoView;
     private readonly TodoWriteTool todos = new();
+    // The model's plan, above the question whether to start it.
+    private readonly long planView;
     // The panels that make up the shaded prompt box (the stars go behind all of them).
     private readonly List<long> shaded = [];
     private bool shellMode;
@@ -86,6 +88,15 @@ internal sealed class ChatView
     public event Action? TurnStarted;
     public event Action<TurnEnd>? TurnEnded;
 
+    // Plan mode: the model may only look, and shows a plan to approve before it changes anything.
+    // A switch of its own, so a mode cycle can set it too.
+    public bool PlanMode {
+        get => tools.PlanMode;
+        set => tools.PlanMode = value;
+    }
+    // On the UI thread, also when the model's plan was approved.
+    public event Action? PlanModeChanged;
+
     // Commands running in the background.
     private readonly Jobs jobs;
 
@@ -110,6 +121,8 @@ internal sealed class ChatView
         tools.AskWeb = AskWeb;
         tools.Add([todos]);
         todos.Changed += list => tui.Post(() => ShowTodos(list, turnOver: false));
+        tools.ApprovePlan = ApprovePlan;
+        tools.PlanModeChanged += () => tui.Post(() => PlanModeChanged?.Invoke());
         systemPrompt = SystemPrompt(workspace, mcp.Servers.Count > 0);
         mcp.Changed += McpChanged;
         foreach (McpServer server in mcp.Servers)
@@ -154,6 +167,13 @@ internal sealed class ChatView
         tui.SetBorder(changeView, true);
         tui.SetFocusable(changeView, false);
         tui.SetVisible(changeView, false);
+
+        planView = tui.TextView(parent);
+        tui.SetBorder(planView, true);
+        tui.SetTitle(planView, "Plan");
+        tui.SetMarkdown(planView, true);
+        tui.SetFocusable(planView, false);
+        tui.SetVisible(planView, false);
 
         Picker = tui.List(parent);
         tui.SetBorder(Picker, true);
@@ -842,6 +862,7 @@ internal sealed class ChatView
         "mark the step you start in_progress and each finished one completed right away. Skip it for simple questions. " +
         "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
         "domain and searching, so just call them. " +
+        "When the user turns on plan mode, you only look around and then show a plan with exit_plan_mode. " +
         "The user can run shell commands themselves; you see those with their output." +
         (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +
             "The user approves each call, so just make it." : "");
@@ -1298,6 +1319,23 @@ internal sealed class ChatView
     }
 
     private const int DetailRows = 15;
+    // Rows the plan may take: the screen but for the question under it and the prompt.
+    private static int PlanRows => Math.Max(8, ScreenHeight() - 14);
+
+    // The model's plan in plan mode: start it (Once), start it and allow every change (Always),
+    // or keep planning (Deny, also Esc): then the prompt is free to say what to change.
+    private Task<Approval> ApprovePlan(string plan, CancellationToken cancel) =>
+        AskUser("Start with this plan?", ["Yes, start", "Yes, and allow all changes until HxTCode closes", "No, keep planning"],
+            cancel, () => ShowPlan(plan), () => tui.SetVisible(planView, false));
+
+    private void ShowPlan(string plan)
+    {
+        tui.SetText(planView, plan.Trim());
+        int width = Math.Max(10, ScreenWidth() - 2);
+        int rows = plan.Trim().Split('\n').Sum(line => Math.Max(1, (line.Length + width - 1) / width));
+        tui.SetSize(planView, Math.Min(rows, PlanRows) + 2);
+        tui.SetVisible(planView, true);
+    }
 
     // The box above a question: the full path in bold (wrapped when long), then `lines`.
     private void ShowDetails(string title, string path, (string Line, int Color)[] lines)
@@ -1315,6 +1353,16 @@ internal sealed class ChatView
     }
 
     private void HideDetails() => tui.SetVisible(changeView, false);
+
+    private static int ScreenHeight()
+    {
+        try {
+            return Console.WindowHeight;
+        }
+        catch (IOException) {
+            return 24;
+        }
+    }
 
     private static int ScreenWidth()
     {

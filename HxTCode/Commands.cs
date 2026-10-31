@@ -1,6 +1,6 @@
 namespace HxTCode;
 
-public enum Command { None, Settings, Clear, Resume, Jobs, Compact, Mcp, Quit, Unknown }
+public enum Command { None, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Quit, Unknown }
 
 public static class Commands
 {
@@ -11,6 +11,7 @@ public static class Commands
         ("jobs", "Commands running in the background", Command.Jobs),
         ("compact", "Summarize the conversation to free context (/compact focus...)", Command.Compact),
         ("mcp", "MCP servers: tools, reconnect, disable (/mcp reload: read the config again)", Command.Mcp),
+        ("plan", "Plan mode on/off: look around and plan first, change nothing", Command.Plan),
         ("quit", "Leave (Ctrl+C)", Command.Quit),
     ];
 

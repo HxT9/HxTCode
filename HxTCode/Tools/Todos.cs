@@ -119,7 +119,7 @@ public static class TodoList
 }
 
 // Replaces the todo list. Items holds the latest one; Changed fires (on the tool's thread) when it does.
-public sealed class TodoWriteTool : ITool
+public sealed class TodoWriteTool : IReadOnlyTool
 {
     public ToolSpec Spec { get; } = new(TodoList.ToolName,
         "Keep a todo list for a task with several steps; the user sees it. Send the whole list every time " +

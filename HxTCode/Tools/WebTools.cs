@@ -5,7 +5,7 @@ using HxTCode.Connections;
 namespace HxTCode.Tools;
 
 // Gets a web page as readable text. The first fetch from each domain asks the user.
-public sealed class WebFetchTool(WebAccess access) : ITool
+public sealed class WebFetchTool(WebAccess access) : IReadOnlyTool
 {
     public const int DefaultChars = 20_000;
     public const int MostChars = 100_000;
@@ -65,7 +65,7 @@ public sealed class WebFetchTool(WebAccess access) : ITool
 }
 
 // Searches the web with the provider set in /settings. The first search asks the user.
-public sealed class WebSearchTool(WebAccess access, Func<ISearchProvider> provider) : ITool
+public sealed class WebSearchTool(WebAccess access, Func<ISearchProvider> provider) : IReadOnlyTool
 {
     public const int DefaultResults = 8;
     public const int MostResults = 20;

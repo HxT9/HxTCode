@@ -6,7 +6,7 @@ using HxTCode.Connections;
 namespace HxTCode.Tools;
 
 // Reads a text file, with line numbers, a window of lines at a time.
-public sealed class ReadFileTool(Workspace workspace) : ITool
+public sealed class ReadFileTool(Workspace workspace) : IReadOnlyTool
 {
     public const int DefaultLimit = 400;
     public const int MaxLineLength = 500;
@@ -65,7 +65,7 @@ public sealed class ReadFileTool(Workspace workspace) : ITool
 }
 
 // Finds files by name pattern.
-public sealed class GlobTool(Workspace workspace) : ITool
+public sealed class GlobTool(Workspace workspace) : IReadOnlyTool
 {
     public const int MaxFiles = 200;
 
@@ -116,7 +116,7 @@ public sealed class GlobTool(Workspace workspace) : ITool
 }
 
 // Searches inside files for a regex.
-public sealed class GrepTool(Workspace workspace) : ITool
+public sealed class GrepTool(Workspace workspace) : IReadOnlyTool
 {
     public const int MaxMatches = 200;
     public const int MaxFileSize = 2 * 1024 * 1024;

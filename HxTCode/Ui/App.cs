@@ -44,6 +44,7 @@ internal sealed class App
         chat.Connection = () => settings.Connection;
         chat.Permissions.Mode = mode ?? settings.Permissions.Mode;
         savedMode = settings.Permissions.Mode;
+        chat.PlanModeChanged += ShowMode;
         chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), chat.Recent);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
@@ -151,15 +152,20 @@ internal sealed class App
         ShowMode();
     }
 
+    // Plan mode (when on), then the permission mode, left of the model.
     private void ShowMode()
     {
         PermissionMode mode = chat.Permissions.Mode;
+        string plan = chat.PlanMode ? " ⏸ plan mode" : "";
         string label = ModeLabel(mode);
         tui.SetText(modeLabel, "");
+        tui.AppendStyled(modeLabel, plan, PlanColor, attrs: 1);
         tui.AppendStyled(modeLabel, label, ModeColor(mode), attrs: 1);
-        tui.SetSize(modeLabel, label.Length);
-        tui.SetVisible(modeLabel, label.Length > 0);
+        tui.SetSize(modeLabel, plan.Length + label.Length);
+        tui.SetVisible(modeLabel, plan.Length + label.Length > 0);
     }
+
+    private const int PlanColor = 0x5FD7AF;
 
     // " » allow read/write" before the model; nothing in Normal.
     private static string ModeLabel(PermissionMode mode) =>
@@ -337,6 +343,10 @@ internal sealed class App
             break;
         case Command.Mcp:
             chat.OpenMcp(Commands.Argument(text));
+            break;
+        case Command.Plan:
+            chat.PlanMode = !chat.PlanMode;
+            tui.Toast(chat.PlanMode ? "Plan mode: the model looks around and plans, nothing changes (/plan again to leave)" : "Plan mode off", 2000);
             break;
         case Command.Quit:
             tui.Stop();

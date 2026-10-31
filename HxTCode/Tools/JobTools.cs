@@ -4,7 +4,7 @@ using HxTCode.Connections;
 namespace HxTCode.Tools;
 
 // What a background command said so far, and whether it still runs.
-public sealed class CommandOutputTool(Jobs jobs) : ITool
+public sealed class CommandOutputTool(Jobs jobs) : IReadOnlyTool
 {
     public ToolSpec Spec { get; } = new("command_output",
         "Read the output of a command started with run_command background: whether it still runs (or its exit " +
