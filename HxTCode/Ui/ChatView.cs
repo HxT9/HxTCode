@@ -1266,7 +1266,9 @@ internal sealed class ChatView
     {
         IReadOnlyList<Memory> saved = memories.List();
         string project = Path.Combine(workspace.Root, Instructions.FileName);
-        var rows = new List<string> { $"{Instructions.FileName}  · {(File.Exists(project) ? project : "none yet: /init writes one")}" };
+        int loaded = Instructions.Find(workspace.Root, Instructions.UserFolder).Count;
+        var rows = new List<string> { $"{Instructions.FileName} · {(File.Exists(project) ? "this project's" : "none yet: /init writes one")}" +
+            $" · {ReadFileTool.Plural(loaded, "instructions file")} loaded" };
         rows.AddRange(saved.Select(m => $"[{m.Type}] {m.Name}: {Shorten(m.Description, 60)}"));
         OpenPicker($"Memory · {ReadFileTool.Plural(saved.Count, "memory", "memories")} · Enter: show · Esc: close", rows, 0, index => {
             if (index == 0)
@@ -1284,7 +1286,7 @@ internal sealed class ChatView
         if (!File.Exists(project))
             lines.Add(("Not there yet: /init writes one, or make it yourself.", palette.Dim));
         lines.Add((files.Count == 0 ? "No instructions files are loaded." : "Loaded, in this order:", palette.Dim));
-        lines.AddRange(files.Select(f => ("  " + f.Path, Colors.Default)));
+        lines.AddRange(files.Select(f => (f.Path, Colors.Default)));
         ShowDetails(Instructions.FileName, project, lines.ToArray());
         OpenPicker("Instructions · Enter or Esc: close", ["Close"], 0, _ => HideDetails(), HideDetails);
     }

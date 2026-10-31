@@ -60,7 +60,8 @@ public static class SystemPrompt
             "(decisions, deadlines, where things live outside it). Don't save: what the code, git or HXTCODE.md already say, " +
             "details of the current task, guesses. Before saving, check the index below: update a memory rather than add a near copy, " +
             "and forget one that turned out wrong. Read a memory's file with read_file when it looks relevant. " +
-            "When the user asks you to remember something, save it right away.\n\n" +
+            "When the user asks you to remember something, call remember right away: only the tool saves, " +
+            "saying so in your answer does not.\n\n" +
             (index.Length > 0 ? "MEMORY.md (the index):\n" + index : "No memories yet.") +
             "\n</memory>";
     }
