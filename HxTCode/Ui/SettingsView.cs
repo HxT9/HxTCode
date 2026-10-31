@@ -7,7 +7,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact", "Permissions"];
+    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact", "Permissions", "Web search"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -40,6 +40,10 @@ internal sealed class SettingsView
     private readonly long judgeUrl;
     private readonly long judgeModel;
     private readonly long permissionButtons;
+    private readonly long web;
+    private readonly long searchProviders;
+    private readonly long searxngUrl;
+    private readonly long webButtons;
     private readonly long hint;
 
     private IReadOnlyList<string> models = [];
@@ -126,6 +130,13 @@ internal sealed class SettingsView
                 judgeModelBox = Field(panel, "Auto judge model (empty: the chat's model)");
             });
         (judgeUrl, judgeModel) = (judgeUrlBox, judgeModelBox);
+        long box = 0;
+        (web, searchProviders, webButtons) = ChoiceSection("Web search", WebOptions.Names, multi: false, panel => {
+            box = tui.TextBox(panel);
+            tui.SetBorder(box, true);
+            tui.SetTitle(box, "SearXNG URL (e.g. http://localhost:8888, with json in search.formats)");
+        });
+        searxngUrl = box;
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -223,6 +234,11 @@ internal sealed class SettingsView
                 tui.SetText(judgeUrl, settings.Permissions.JudgeUrl);
                 tui.SetText(judgeModel, settings.Permissions.JudgeModel);
             }
+            else if (e.Index == 6) {
+                Open(web, searchProviders);
+                tui.ChoiceCheck(searchProviders, (int)settings.Web.Search);
+                tui.SetText(searxngUrl, settings.Web.SearxngUrl);
+            }
             return true;
         }
         if (e.Type == EventType.Submit && e.Handle == notifyAfter) {
@@ -247,6 +263,18 @@ internal sealed class SettingsView
         // Enter in a judge field empties it: put the text back.
         if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel)) {
             tui.SetText(e.Handle, e.Text ?? "");
+            return true;
+        }
+        if (e.Type == EventType.Activate && e.Handle == webButtons) {
+            if (e.Index == 0)
+                SaveWeb();
+            else
+                Show(true);
+            return true;
+        }
+        if (e.Type == EventType.Submit && e.Handle == searxngUrl) {
+            // The box empties itself on Enter: put the URL back.
+            tui.SetText(searxngUrl, e.Text ?? "");
             return true;
         }
         if (e.Type == EventType.Activate && e.Handle == buttons) {
@@ -346,6 +374,18 @@ internal sealed class SettingsView
         settings.Permissions.JudgeUrl = tui.GetText(judgeUrl).Trim();
         settings.Permissions.JudgeModel = tui.GetText(judgeModel).Trim();
         Write();
+    }
+
+    private void SaveWeb()
+    {
+        for (int i = 0; i < WebOptions.Names.Length; ++i)
+            if (tui.ChoiceChecked(searchProviders, i))
+                settings.Web.Search = (SearchProvider)i;
+        settings.Web.SearxngUrl = tui.GetText(searxngUrl).Trim();
+        Write();
+        // After Write, so its "saved" doesn't cover this.
+        if (settings.Web.Search == SearchProvider.SearXNG && !Uri.TryCreate(settings.Web.SearxngUrl, UriKind.Absolute, out _))
+            tui.Toast("Saved, but SearXNG needs a URL like http://localhost:8888: searches fail until it has one", 5000, 0xFF5F5F);
     }
 
     private void LoadModels(string address)

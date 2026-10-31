@@ -37,7 +37,7 @@ internal sealed class App
         this.jobs = jobs;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root, workspace, sessions, jobs, mcp, userMcpPath);
+        chat = new ChatView(tui, root, workspace, sessions, jobs, mcp, userMcpPath, () => SearchProviders.From(settings.Web));
         jobs.Changed += () => tui.Post(ShowStatus);
         chat.Monitors.Changed += () => tui.Post(ShowStatus);
         // Monitor events start turns on their own, with the connection of the moment.

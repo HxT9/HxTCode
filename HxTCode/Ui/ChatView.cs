@@ -86,7 +86,8 @@ internal sealed class ChatView
     // Commands running in the background.
     private readonly Jobs jobs;
 
-    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs, McpManager mcp, string userMcpPath)
+    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs, McpManager mcp, string userMcpPath,
+        Func<ISearchProvider> search)
     {
         this.tui = tui;
         this.store = store;
@@ -97,12 +98,13 @@ internal sealed class ChatView
         shellFolder = workspace.Root;
         monitors = new Monitors(OnMonitorEvent);
         jobs.Ended += OnJobEnded;
-        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors);
+        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
         tools.Output = (id, piece) => tui.Post(() => live?.ToolOutput(id, piece));
-                tools.ConfirmMcp = ConfirmMcp;
+        tools.ConfirmMcp = ConfirmMcp;
+        tools.AskWeb = AskWeb;
         systemPrompt = SystemPrompt(workspace, mcp.Servers.Count > 0);
         mcp.Changed += McpChanged;
         foreach (McpServer server in mcp.Servers)
@@ -789,6 +791,8 @@ internal sealed class ChatView
         "stop_command when you're done. " +
         "To react to a background job's output (errors of a dev server, a test watcher), watch it with monitor: the lines " +
         "you asked for come to you as messages starting with [monitor ...], even while you are idle; they are not from the user. " +
+        "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
+        "domain and searching, so just call them. " +
         "The user can run shell commands themselves; you see those with their output." +
         (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +
             "The user approves each call, so just make it." : "");
@@ -1095,6 +1099,13 @@ internal sealed class ChatView
     private Task<Approval> AskOutside(string folder, CancellationToken cancel) =>
         AskUser("Read outside the project?", ["Allow once", "Allow this folder until HxTCode closes", "Deny"], cancel,
             () => ShowDetails("Folder", folder, []), HideDetails);
+
+    // A web tool wants a new domain (the URL shows above the question), or to search (the query shows).
+    private Task<Approval> AskWeb(WebAsk ask, CancellationToken cancel) => ask.Search
+        ? AskUser("Search the web?", ["Yes", "Yes, allow searches until HxTCode closes", "No"], cancel,
+            () => ShowDetails("Search · " + ask.Target, ask.Detail, []), HideDetails)
+        : AskUser($"Fetch from {ask.Target}?", ["Yes", $"Yes, allow {ask.Target} until HxTCode closes", "No"], cancel,
+            () => ShowDetails("Web", ask.Detail, []), HideDetails);
 
     // The model wants to change a file: its full path and the diff show above the question.
     private Task<Approval> ConfirmChange(Change change, CancellationToken cancel)

@@ -79,6 +79,20 @@ public sealed class PermissionOptions
     }
 }
 
+// Where web_search asks: DuckDuckGo needs no key; SearXNG is an instance of the user's own.
+[JsonConverter(typeof(JsonStringEnumConverter<SearchProvider>))]
+public enum SearchProvider { DuckDuckGo, SearXNG }
+
+public sealed class WebOptions
+{
+    // In the order of the enum, as /settings lists them.
+    public static readonly string[] Names = ["DuckDuckGo (no key needed)", "SearXNG (your instance, URL below)"];
+
+    public SearchProvider Search { get; set; } = SearchProvider.DuckDuckGo;
+    // The SearXNG instance, e.g. http://localhost:8888 (it must allow format=json).
+    public string SearxngUrl { get; set; } = "";
+}
+
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
@@ -86,6 +100,7 @@ public sealed class Settings
     public UiOptions Ui { get; set; } = new();
     public CompactOptions Compact { get; set; } = new();
     public PermissionOptions Permissions { get; set; } = new();
+    public WebOptions Web { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

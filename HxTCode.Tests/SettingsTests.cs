@@ -55,6 +55,31 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
+    public void WebSearchIsSavedByNameWithItsUrl()
+    {
+        new Settings { Web = { Search = SearchProvider.SearXNG, SearxngUrl = "http://box:8888" } }.Save(FilePath);
+
+        Assert.Contains("\"SearXNG\"", File.ReadAllText(FilePath));
+        WebOptions web = Settings.Load(FilePath).Web;
+        Assert.Equal(SearchProvider.SearXNG, web.Search);
+        Assert.Equal("http://box:8888", web.SearxngUrl);
+    }
+
+    [Fact]
+    public void AnOldFileSearchesDuckDuckGo()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        File.WriteAllText(FilePath, "{\"Connection\":{\"type\":\"local-openai\",\"Url\":\"http://box:1\"}}");
+
+        Assert.Equal(SearchProvider.DuckDuckGo, Settings.Load(FilePath).Web.Search);
+        Assert.IsType<HxTCode.Tools.DuckDuckGoSearch>(HxTCode.Tools.SearchProviders.From(Settings.Load(FilePath).Web));
+    }
+
+    [Fact]
+    public void EverySearchProviderHasAName() =>
+        Assert.Equal(Enum.GetValues<SearchProvider>().Length, WebOptions.Names.Length);
+
+    [Fact]
     public void EveryStyleHasAName()
     {
         Assert.Equal(Enum.GetValues<UiStyle>().Length, UiStyles.Labels.Length);

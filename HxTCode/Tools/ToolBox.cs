@@ -21,7 +21,7 @@ public enum Approval { Deny, Once, Always }
 
 // The tools the model may use, and the one place that runs them. A tool that fails answers with
 // the error as text, so the model can read it and try again.
-public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = null)
+public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = null, WebAccess? web = null)
 {
     // Asks before looking twice at the same call, then gives up.
     private const int MaxAsks = 3;
@@ -81,14 +81,18 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public Func<McpTool, JsonObject, CancellationToken, Task<Approval>>? ConfirmMcp { get; set; }
     // The MCP tools the user said yes to until the app closes.
     private readonly HashSet<string> mcpAllowed = [];
+    // Asks the user whether a web tool may fetch from a domain, or search. Without it, none may.
+    public Func<WebAsk, CancellationToken, Task<Approval>>? AskWeb { get; set; }
 
     // Looking only: read files, find them by name, search inside them.
     public static ToolBox ReadOnly(Workspace workspace) =>
         new([new ReadFileTool(workspace), new GlobTool(workspace), new GrepTool(workspace)], workspace);
 
     // Looking, changing files and running commands (in `folder`, the project's by default) with the user's OK;
-    // with `jobs`, in the background too, and with `monitors` watching their output.
-    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null, Monitors? monitors = null)
+    // with `jobs`, in the background too, and with `monitors` watching their output. With `search` (the
+    // provider to use, asked each time so a change in /settings counts), the web tools too.
+    public static ToolBox Coding(Workspace workspace, Func<string>? folder = null, Jobs? jobs = null, Monitors? monitors = null,
+        Func<ISearchProvider>? search = null)
     {
         folder ??= () => workspace.Root;
         var tools = new List<ITool> {
@@ -100,7 +104,11 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             tools.AddRange([new CommandOutputTool(jobs), new StopCommandTool(jobs)]);
         if (jobs != null && monitors != null)
             tools.AddRange([new MonitorTool(folder, jobs, monitors), new StopMonitorTool(monitors)]);
-        return new ToolBox(tools, workspace);
+        if (search == null)
+            return new ToolBox(tools, workspace);
+        var web = new WebAccess();
+        tools.AddRange([new WebFetchTool(web), new WebSearchTool(web, search)]);
+        return new ToolBox(tools, workspace, web);
     }
 
     public string Title(ToolCall call)
@@ -124,9 +132,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return await MonitorAsync(monitor, arguments, cancel);
         if (tool is McpTool mcp)
             return await McpAsync(mcp, arguments, cancel);
-        // Folders allowed for this call only, and what the mode allowed on its own (for the card).
+        // Folders and web uses allowed for this call only, and what the mode allowed on its own (for the card).
         var once = new List<string>();
         string? note = null;
+        var onceWeb = new List<WebAsk>();
         try {
             for (int asks = 0; ; ++asks) {
                 try {
@@ -144,6 +153,21 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                     if (answer == Approval.Once)
                         once.Add(e.Folder);
                 }
+                catch (WebAskException e) when (web != null && asks < MaxAsks) {
+                    // Fetching and searching only read, so the Allow modes count them as reads.
+                    var request = new PermissionRequest(PermissionKind.Read, tool.Spec.Name,
+                        e.Ask.Search ? $"Search the web ({e.Ask.Target}) for: {e.Ask.Detail}" : $"Fetch {e.Ask.Detail}");
+                    var (answer, allowedBy) = await PermitAsync(request, AskWeb is { } askWeb ? c => askWeb(e.Ask, c) : null, cancel);
+                    if (answer == null)
+                        return Failed(e.Message);
+                    if (answer == Approval.Deny)
+                        return Failed(e.Ask.Search ? "The user did not allow searching the web."
+                            : $"The user did not allow fetching from {e.Ask.Target}.");
+                    note ??= allowedBy;
+                    web.Allow(e.Ask);
+                    if (answer == Approval.Once)
+                        onceWeb.Add(e.Ask);
+                }
                 catch (Exception e) when (e is ToolException or IOException or UnauthorizedAccessException or ArgumentException) {
                     return Failed(e.Message);
                 }
@@ -152,6 +176,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         finally {
             foreach (string folder in once)
                 workspace!.Forget(folder);
+            foreach (WebAsk ask in onceWeb)
+                web!.Forget(ask);
         }
     }
 
