@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using HxTCode.Tools;
 
 namespace HxTCode;
 
@@ -218,4 +219,24 @@ public sealed class Monitors(Action<OutputMonitor, string> send, TimeSpan? windo
     internal void Send(OutputMonitor monitor, string text) => send(monitor, text);
 
     internal void Ended(OutputMonitor monitor) => Changed?.Invoke();
+}
+
+// What the bar above the model shows: the running jobs as one entry, the active monitors as another.
+// Each one opens its list.
+public enum BackgroundKind { Jobs, Monitors }
+
+public sealed record BackgroundItem(string Label, BackgroundKind Kind);
+
+public static class BackgroundItems
+{
+    public static IReadOnlyList<BackgroundItem> Of(Jobs jobs, Monitors monitors)
+    {
+        int running = jobs.Running, watching = monitors.Active;
+        List<BackgroundItem> items = [];
+        if (running > 0)
+            items.Add(new($"● {ReadFileTool.Plural(running, "job")} running", BackgroundKind.Jobs));
+        if (watching > 0)
+            items.Add(new($"◉ {ReadFileTool.Plural(watching, "monitor")}", BackgroundKind.Monitors));
+        return items;
+    }
 }

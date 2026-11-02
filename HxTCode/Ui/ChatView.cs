@@ -195,6 +195,8 @@ internal sealed class ChatView
         tui.SetVisible(Log, visible);
         tui.SetVisible(gap, visible);
         tui.SetVisible(promptBox, visible);
+        shown = visible;
+        tui.SetVisible(JobBar, visible && background.Count > 0);
         tui.SetVisible(Spinner, visible && Streaming);
         if (visible)
             tui.Focus(Prompt);
@@ -417,9 +419,8 @@ internal sealed class ChatView
             tui.Toast("No commands in the background");
             return;
         }
-        var rows = watching.Select(m => $"m{m.Id} {(m.Active ? "●" : "○")} {(m.Active ? "watching" : "ended"),-24}  " +
-                $"job {m.Job.Id}{(m.Filter != null ? $" /{m.Filter}/" : ", every line")} · {ReadFileTool.Plural(m.Events, "event")}")
-            .Concat(all.Select(j => $"{j.Id,-3}{(j.Running ? "●" : "○")} {j.State,-24}  {Shorten(j.Command.ReplaceLineEndings(" "), 60)}"));
+        var rows = watching.Select(MonitorRow).Concat(all.Select(JobRow));
+        backToList = OpenJobs;
         OpenPicker("Monitors and jobs · Enter: show · Esc: close", rows, 0, index => {
             if (index < watching.Count)
                 ShowMonitor(watching[index]);
@@ -427,6 +428,40 @@ internal sealed class ChatView
                 ShowJob(all[index - watching.Count]);
         });
     }
+
+    // From the bar: only the jobs, newest first.
+    public void OpenJobList()
+    {
+        var all = jobs.All.Reverse().ToList();
+        if (all.Count == 0) {
+            tui.Toast("No commands in the background");
+            return;
+        }
+        backToList = OpenJobList;
+        OpenPicker("Jobs · Enter: show · Esc: close", all.Select(JobRow), 0, index => ShowJob(all[index]));
+    }
+
+    // From the bar: only the monitors, active ones on top.
+    public void OpenMonitorList()
+    {
+        var watching = monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
+        if (watching.Count == 0) {
+            tui.Toast("No monitors");
+            return;
+        }
+        backToList = OpenMonitorList;
+        OpenPicker("Monitors · Enter: show · Esc: close", watching.Select(MonitorRow), 0, index => ShowMonitor(watching[index]));
+    }
+
+    private static string MonitorRow(OutputMonitor m) =>
+        $"m{m.Id} {(m.Active ? "●" : "○")} {(m.Active ? "watching" : "ended"),-24}  " +
+        $"job {m.Job.Id}{(m.Filter != null ? $" /{m.Filter}/" : ", every line")} · {ReadFileTool.Plural(m.Events, "event")}";
+
+    private static string JobRow(Job j) =>
+        $"{j.Id,-3}{(j.Running ? "●" : "○")} {j.State,-24}  {Shorten(j.Command.ReplaceLineEndings(" "), 60)}";
+
+    // The list "Back to the list" goes to: the one the details were opened from.
+    private Action backToList = () => { };
 
     private void ShowJob(Job job)
     {
@@ -461,7 +496,7 @@ internal sealed class ChatView
         OpenPicker($"{what} · Enter: pick · Esc: close", rows, 0, index => {
             HideDetails();
             if (index == 0)
-                OpenJobs();
+                backToList();
             else if (running && index == 1)
                 stop();
         }, HideDetails);
@@ -831,10 +866,70 @@ internal sealed class ChatView
             SetPrompt(text);
     }
 
-    public void HistoryNewer()
+    // False when there's nothing newer (not walking the history).
+    public bool HistoryNewer()
     {
-        if (history.Newer() is { } text)
-            SetPrompt(text);
+        if (history.Newer() is not { } text)
+            return false;
+        SetPrompt(text);
+        return true;
+    }
+
+    // What runs in the background, on `parent` (the app puts it right above the model's line). Down
+    // from the prompt gets there, Left/Right pick, Enter shows one, Up goes back.
+    public void AddJobBar(long parent)
+    {
+        JobBar = tui.Buttons(parent);
+        tui.SetSize(JobBar, 1);
+        tui.SetVisible(JobBar, false);
+        jobs.Changed += () => tui.Post(ShowJobBar);
+        monitors.Changed += () => tui.Post(ShowJobBar);
+    }
+
+    public long JobBar { get; private set; }
+    private IReadOnlyList<BackgroundItem> background = [];
+    private bool onJobBar;
+    // The chat is on screen (not the settings).
+    private bool shown = true;
+
+    private void ShowJobBar()
+    {
+        background = BackgroundItems.Of(jobs, monitors);
+        tui.ListClear(JobBar);
+        foreach (BackgroundItem item in background)
+            tui.ListAdd(JobBar, item.Label);
+        tui.SetVisible(JobBar, background.Count > 0 && shown);
+        if (background.Count == 0 && onJobBar)
+            LeaveJobBar();
+    }
+
+    // Down from the prompt: false when there's nothing in the background.
+    public bool EnterJobBar()
+    {
+        if (background.Count == 0)
+            return false;
+        onJobBar = true;
+        tui.Focus(JobBar);
+        tui.Toast("←/→: jobs or monitors · Enter: open the list · ↑: back to the prompt", 2500);
+        return true;
+    }
+
+    public void LeaveJobBar()
+    {
+        onJobBar = false;
+        tui.Focus(Prompt);
+    }
+
+    // Enter on the bar: the list of jobs, or of monitors.
+    public void OpenBackground(int index)
+    {
+        onJobBar = false;
+        if (index < 0 || index >= background.Count)
+            return;
+        if (background[index].Kind == BackgroundKind.Monitors)
+            OpenMonitorList();
+        else
+            OpenJobList();
     }
 
     private const int HistoryRows = 10;

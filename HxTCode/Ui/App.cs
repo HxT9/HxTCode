@@ -55,6 +55,9 @@ internal sealed class App
         tui.SetSize(filler, 0, 1);
         tui.SetFocusable(filler, false);
 
+        // What runs in the background, right above the model.
+        chat.AddJobBar(root);
+
         // The model in blue on the left, the context on the right; under it the folder and the tokens.
         status = tui.Status(root);
         tui.SetSize(status, 1);
@@ -121,12 +124,8 @@ internal sealed class App
             ? $" {(c.Model.Length > 0 ? c.Model : "no model")} @ {c.Url}"
             : $" {settings.Connection.DisplayType}";
         tui.SetText(status, model);
-        // Background commands still running (/jobs lists them), then the context.
-        int running = jobs.Running, watching = chat.Monitors.Active;
-        string[] right = [running > 0 ? $"{running} running" : "",
-            watching > 0 ? ReadFileTool.Plural(watching, "monitor") : "",
-            settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : ""];
-        tui.StatusRight(status, string.Join(" · ", right.Where(r => r.Length > 0)));
+        // What runs in the background shows in the bar above the model.
+        tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
         tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
     }
 
@@ -228,8 +227,14 @@ internal sealed class App
             chat.OpenHistory();
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up)
             chat.HistoryOlder();
-        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down)
-            chat.HistoryNewer();
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down) {
+            if (!chat.HistoryNewer())
+                chat.EnterJobBar();
+        }
+        else if (e.Type == EventType.Activate && e.Handle == chat.JobBar)
+            chat.OpenBackground(e.Index);
+        else if (e.Type == EventType.Key && e.Handle == chat.JobBar && (e.Key == Keys.Up || e.Key == Keys.Esc))
+            chat.LeaveJobBar();
         else if (e.Type == EventType.Key && e.Key == Keys.Esc)
             Escape();
     }
