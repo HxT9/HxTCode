@@ -6,7 +6,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style", "UI"];
+    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -26,7 +26,9 @@ internal sealed class SettingsView
     private readonly long ui;
     private readonly long uiOptions;
     private readonly long uiButtons;
+    private readonly long notifications;
     private readonly long notify;
+    private readonly long notifyButtons;
     private readonly long notifyAfter;
     private readonly long hint;
 
@@ -93,19 +95,15 @@ internal sealed class SettingsView
         tui.ListAdd(buttons, "Cancel");
 
         (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Labels, multi: false);
-        long notifyChoice = 0, notifySeconds = 0;
-        (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true, panel => {
-            notifyChoice = tui.Choice(panel);
-            tui.SetBorder(notifyChoice, true);
-            tui.SetTitle(notifyChoice, "When a long answer is done or a question waits");
-            tui.SetSize(notifyChoice, NativeMethods.SizeFit);
-            foreach (string name in NotifyModes.Names)
-                tui.ChoiceAdd(notifyChoice, name);
-            notifySeconds = tui.TextBox(panel);
-            tui.SetBorder(notifySeconds, true);
-            tui.SetTitle(notifySeconds, "Long means more than (seconds)");
-        });
-        (notify, notifyAfter) = (notifyChoice, notifySeconds);
+        (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
+        long notifySeconds = 0;
+        (notifications, notify, notifyButtons) = ChoiceSection("Notifications: when a long answer is done or a question waits",
+            NotifyModes.Names, multi: false, panel => {
+                notifySeconds = tui.TextBox(panel);
+                tui.SetBorder(notifySeconds, true);
+                tui.SetTitle(notifySeconds, "Long means more than (seconds)");
+            });
+        notifyAfter = notifySeconds;
 
         hint = tui.TextView(root);
         tui.SetSize(hint, 1);
@@ -177,6 +175,9 @@ internal sealed class SettingsView
                 Open(ui, uiOptions);
                 for (int i = 0; i < UiOptions.Names.Length; ++i)
                     tui.ChoiceCheck(uiOptions, i, settings.Ui.Get(i));
+            }
+            else if (e.Index == 3) {
+                Open(notifications, notify);
                 tui.ChoiceCheck(notify, (int)settings.Ui.Notify);
                 tui.SetText(notifyAfter, settings.Ui.NotifyAfterSeconds.ToString());
             }
@@ -194,11 +195,13 @@ internal sealed class SettingsView
                 Show(true);
             return true;
         }
-        if (e.Type == EventType.Activate && (e.Handle == styleButtons || e.Handle == uiButtons)) {
+        if (e.Type == EventType.Activate && (e.Handle == styleButtons || e.Handle == uiButtons || e.Handle == notifyButtons)) {
             if (e.Index == 0 && e.Handle == styleButtons)
                 SaveStyle();
-            else if (e.Index == 0)
+            else if (e.Index == 0 && e.Handle == uiButtons)
                 SaveUi();
+            else if (e.Index == 0)
+                SaveNotifications();
             else
                 Show(true);
             return true;
@@ -246,6 +249,11 @@ internal sealed class SettingsView
     {
         for (int i = 0; i < UiOptions.Names.Length; ++i)
             settings.Ui.Set(i, tui.ChoiceChecked(uiOptions, i));
+        Write();
+    }
+
+    private void SaveNotifications()
+    {
         for (int i = 0; i < NotifyModes.Names.Length; ++i)
             if (tui.ChoiceChecked(notify, i))
                 settings.Ui.Notify = (NotifyMode)i;
