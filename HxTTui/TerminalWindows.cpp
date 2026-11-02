@@ -4,6 +4,8 @@
 
 #include "InputParser.h"
 
+#include <shellapi.h>
+
 #include <algorithm>
 
 namespace {
@@ -66,6 +68,9 @@ TerminalWindows::~TerminalWindows()
         CloseHandle(wakeEvent);
     if (clipboardOwner)
         DestroyWindow(clipboardOwner);
+    removePopup();
+    if (popupOwner)
+        DestroyWindow(popupOwner);
 }
 
 bool TerminalWindows::initialize()
@@ -328,6 +333,9 @@ void TerminalWindows::translate(const INPUT_RECORD& record)
         checkResize();
         break;
     case FOCUS_EVENT:
+        // The user is back: the popup's icon has done its job.
+        if (record.Event.FocusEvent.bSetFocus)
+            removePopup();
         pending.push_back(focusEvent(record.Event.FocusEvent));
         break;
     }
@@ -351,6 +359,57 @@ void TerminalWindows::flash()
     // Flash the taskbar button until the window comes to the front.
     info.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
     FlashWindowEx(&info);
+}
+
+std::wstring TerminalWindows::popupText(const std::string& utf8, size_t size)
+{
+    int length = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    std::wstring wide(length, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), length);
+    if (wide.size() >= size)
+        wide.resize(size - 1);
+    return wide;
+}
+
+bool TerminalWindows::popup(const std::string& title, const std::string& body)
+{
+    // A tray icon's balloon: Windows shows it as a notification, whatever terminal runs the app.
+    if (!popupOwner)
+        popupOwner = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    if (!popupOwner)
+        return false;
+    NOTIFYICONDATAW data{ sizeof(data) };
+    data.hWnd = popupOwner;
+    data.uID = 1;
+    data.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    data.hIcon = ExtractIconW(GetModuleHandleW(nullptr), exe, 0);
+    if (!data.hIcon || data.hIcon == reinterpret_cast<HICON>(1))
+        data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    std::wstring tip = popupText(title, std::size(data.szTip));
+    std::copy(tip.begin(), tip.end(), data.szTip);
+    std::wstring head = popupText(title, std::size(data.szInfoTitle));
+    std::copy(head.begin(), head.end(), data.szInfoTitle);
+    std::wstring text = popupText(body, std::size(data.szInfo));
+    std::copy(text.begin(), text.end(), data.szInfo);
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    bool shown = Shell_NotifyIconW(popupShown ? NIM_MODIFY : NIM_ADD, &data);
+    if (!shown && popupShown)
+        shown = Shell_NotifyIconW(NIM_ADD, &data);
+    popupShown = popupShown || shown;
+    return shown;
+}
+
+void TerminalWindows::removePopup()
+{
+    if (!popupShown)
+        return;
+    NOTIFYICONDATAW data{ sizeof(data) };
+    data.hWnd = popupOwner;
+    data.uID = 1;
+    Shell_NotifyIconW(NIM_DELETE, &data);
+    popupShown = false;
 }
 
 void TerminalWindows::translateKey(const KEY_EVENT_RECORD& key)

@@ -107,6 +107,10 @@ public:
     // focused). Nothing where there's no way to.
     virtual void flash() {}
 
+    // Shows a desktop notification itself (Windows: a tray balloon). False where it can't: then the
+    // terminal's own notification codes are sent instead (Linux terminals show those).
+    virtual bool popup(const std::string& title, const std::string& body) { return false; }
+
     // True once readEvent failed for good (the console is gone), as opposed to waking up after interrupt().
     bool failed() const { return broken; }
 

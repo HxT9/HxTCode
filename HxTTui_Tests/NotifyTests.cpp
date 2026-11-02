@@ -14,12 +14,15 @@ using namespace Microsoft::VisualStudio::CppUnitTestFramework;
 HxTTuiApp* HxTTui_create_on(std::unique_ptr<Terminal> terminal);
 
 namespace {
-    // Hands out the queued events, then quits; keeps what was written and counts flashes.
+    // Hands out the queued events, then quits; keeps what was written and the popups, counts flashes.
     struct RecordingTerminal : Terminal {
         std::vector<TerminalEvent> events;
         size_t next = 0;
         std::string written;
         int flashes = 0;
+        // Whether this terminal shows desktop popups itself.
+        bool popups = false;
+        std::vector<std::string> shown;
 
         bool initialize() override { return true; }
         void shutdown() override {}
@@ -28,6 +31,12 @@ namespace {
         void writeOutput(const std::string& text) override { written += text; }
         void setClipboard(const std::string&) override {}
         void flash() override { ++flashes; }
+        bool popup(const std::string& title, const std::string& body) override
+        {
+            if (popups)
+                shown.push_back(title + "|" + body);
+            return popups;
+        }
 
         bool readEvent(TerminalEvent& event, int) override
         {
@@ -149,5 +158,37 @@ public:
         HxTTui_notify(run.app, "HxTCode", "Done", HXTTUI_NOTIFY_BELL | HXTTUI_NOTIFY_SYSTEM);
         Assert::IsTrue(run.terminal->written.find("\x1b]777;notify;HxTCode;Done") != std::string::npos);
         Assert::AreEqual(1, run.terminal->flashes);
+    }
+
+    TEST_METHOD(APopupShownByTheSystemReplacesTheTerminalCodes)
+    {
+        Run run;
+        run.terminal->popups = true;
+        run.terminal->written.clear();
+
+        HxTTui_notify(run.app, "HxTCode", "Done", HXTTUI_NOTIFY_BELL | HXTTUI_NOTIFY_SYSTEM);
+
+        Assert::AreEqual(std::string("\a"), run.terminal->written);
+        Assert::AreEqual<size_t>(1, run.terminal->shown.size());
+        Assert::AreEqual(std::string("HxTCode|Done"), run.terminal->shown[0]);
+        Assert::AreEqual(1, run.terminal->flashes);
+    }
+
+    TEST_METHOD(TheBellAloneShowsNoPopup)
+    {
+        Run run;
+        run.terminal->popups = true;
+
+        HxTTui_notify(run.app, "HxTCode", "Done", HXTTUI_NOTIFY_BELL);
+
+        Assert::AreEqual<size_t>(0, run.terminal->shown.size());
+    }
+
+    TEST_METHOD(PopupTextIsWideAndFitsItsField)
+    {
+        Assert::AreEqual(std::wstring(L"Caf\u00e9 \u2713"), TerminalWindows::popupText("Caf\xc3\xa9 \xe2\x9c\x93", 64));
+        // Room for 5 chars and the terminating zero.
+        Assert::AreEqual(std::wstring(L"abcde"), TerminalWindows::popupText("abcdefgh", 6));
+        Assert::AreEqual(std::wstring(), TerminalWindows::popupText("", 64));
     }
 };

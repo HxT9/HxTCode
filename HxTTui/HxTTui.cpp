@@ -300,8 +300,13 @@ void HxTTui_notify(HxTTuiApp* app, const char* title, const char* body, int flag
 	if (!app)
 		return;
 
-	// Between frames (this runs on the loop's thread), so it never lands inside one.
-	std::string out = Notify::sequence(title ? title : "", body ? body : "", flags);
+	// Between frames (this runs on the loop's thread), so it never lands inside one. A popup the system
+	// showed makes the terminal's notification codes needless.
+	std::string head = title ? title : "", text = body ? body : "";
+	int codes = flags;
+	if ((flags & HXTTUI_NOTIFY_SYSTEM) && app->terminal->popup(head, text))
+		codes &= ~HXTTUI_NOTIFY_SYSTEM;
+	std::string out = Notify::sequence(head, text, codes);
 	if (!out.empty())
 		app->terminal->writeOutput(out);
 	if (flags & HXTTUI_NOTIFY_SYSTEM)

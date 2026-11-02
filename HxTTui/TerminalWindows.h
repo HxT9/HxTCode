@@ -32,6 +32,10 @@ public:
     void setClipboard(const std::string& utf8) override;
     std::string getClipboard() override;
     void flash() override;
+    bool popup(const std::string& title, const std::string& body) override;
+
+    // UTF-8 text as wide chars that fit a field of `size` (with its terminating zero).
+    static std::wstring popupText(const std::string& utf8, size_t size);
 
     // The key a virtual key code stands for, 0 when the char it typed says it instead.
     static int virtualKey(WORD vk);
@@ -45,6 +49,7 @@ private:
     void translateKey(const KEY_EVENT_RECORD& key);
     void translateMouse(const MOUSE_EVENT_RECORD& mouse);
     void checkResize();
+    void removePopup();
 
     HANDLE in = INVALID_HANDLE_VALUE;
     HANDLE out = INVALID_HANDLE_VALUE;
@@ -56,6 +61,9 @@ private:
     HANDLE wakeEvent = nullptr;
     // Owns the clipboard data we set: SetClipboardData needs a window.
     HWND clipboardOwner = nullptr;
+    // Owns the tray icon popups show from; the icon stays until the window is focused again.
+    HWND popupOwner = nullptr;
+    bool popupShown = false;
 
     TerminalSize lastSize{ 0, 0 };
     wchar_t pendingHighSurrogate = 0;
