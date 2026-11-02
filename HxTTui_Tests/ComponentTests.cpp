@@ -741,6 +741,24 @@ public:
         Assert::AreEqual<size_t>(1, out.size());
     }
 
+    // Regression: Up on the first row or Down on the last of an open dropdown went to the next field
+    // (and closed the list): open, the arrows stay in it.
+    TEST_METHOD(OpenDropdownKeepsTheArrowsAtItsEnds)
+    {
+        ChoiceList choice(2);
+        dropdown(choice);
+        UiEvents out;
+        choice.onKey(keyEvent(''), out);
+
+        choice.onKey(keyEvent(Key::Home), out);
+        Assert::IsTrue(choice.onKey(keyEvent(Key::Up), out));
+        Assert::AreEqual(0, choice.cursorRow());
+        choice.onKey(keyEvent(Key::End), out);
+        Assert::IsTrue(choice.onKey(keyEvent(Key::Down), out));
+        Assert::AreEqual(3, choice.cursorRow());
+        Assert::IsTrue(choice.isOpen());
+    }
+
     TEST_METHOD(EscClosesWithoutChanging)
     {
         ChoiceList choice(2);

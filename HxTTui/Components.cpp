@@ -670,14 +670,15 @@ bool ChoiceList::onKey(const TerminalEvent& event, UiEvents& out)
 
     int last = shownCount() - 1;
     switch (event.key) {
+    // At an end the arrows go on to the next field, but not out of an open dropdown.
     case Key::Up:
         if (row <= 0)
-            return false;
+            return isOpen();
         --row;
         return true;
     case Key::Down:
         if (row >= last)
-            return false;
+            return isOpen();
         ++row;
         if (onCustom())
             caret = static_cast<int>(custom.size());
