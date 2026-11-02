@@ -527,6 +527,18 @@ public sealed class WebIntegrationTests : IDisposable
         Assert.Contains("HxTCode", web.LastHeaders["User-Agent"]);
     }
 
+    // It says who it is, and doesn't pass itself off as a browser.
+    [Fact]
+    public void TheUserAgentIsHxTCodesOwn()
+    {
+        new DuckDuckGoSearch(web.Url + "ddg/").Search("x", CancellationToken.None);
+
+        string agent = web.LastHeaders!["User-Agent"]!;
+        Assert.StartsWith("HxTCode/", agent);
+        Assert.DoesNotContain("Mozilla", agent);
+        Assert.DoesNotContain("Chrome", agent);
+    }
+
     [Fact]
     public void ACaptchaPageIsAClearError()
     {
@@ -538,6 +550,8 @@ public sealed class WebIntegrationTests : IDisposable
         var e = Assert.Throws<SearchException>(() => new DuckDuckGoSearch(web.Url + "captcha/").Search("x", CancellationToken.None));
 
         Assert.Contains("captcha", e.Message);
+        // The model can go on with another search tool it has (an MCP server's).
+        Assert.Contains("another search tool", e.Message);
         Assert.Contains("SearXNG", e.Message);
     }
 

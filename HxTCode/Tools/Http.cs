@@ -33,8 +33,8 @@ public sealed record Download(Uri Url, int Status, string ContentType, long? Len
 // can be checked), and a cap on how much is read.
 public static partial class Http
 {
-    // A browser-like agent (many sites refuse unknown ones) that still says who's asking.
-    public const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 HxTCode/1.0";
+    // Says who's asking, and where to read about it; it doesn't pass itself off as a browser.
+    public const string UserAgent = "HxTCode/1.0 (+https://github.com/HxT9/HxTCode)";
 
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
     private const int MaxRedirects = 5;

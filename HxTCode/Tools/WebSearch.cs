@@ -39,7 +39,7 @@ public sealed partial class DuckDuckGoSearch(string endpoint = "https://html.duc
         string html = page.Text();
         IReadOnlyList<SearchResult> results = Parse(html);
         if (results.Count == 0 && html.Contains("anomaly", StringComparison.OrdinalIgnoreCase))
-            throw new SearchException("DuckDuckGo wants a captcha solved (too many searches from here). Try again later, or set a SearXNG URL in /settings.");
+            throw new SearchException("DuckDuckGo wants a captcha solved (too many searches from here). If you have another search tool (from an MCP server), use it; else try again later. The user can set a SearXNG URL in /settings.");
         return results;
     }
 
