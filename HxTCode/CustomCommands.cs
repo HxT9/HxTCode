@@ -107,6 +107,15 @@ public static class CustomCommands
     public static IReadOnlyList<(string Name, string Description)> Suggestions(IReadOnlyList<CustomCommand> commands) =>
         Commands.All.Select(c => (c.Name, c.Description)).Concat(commands.Select(c => (c.Name, c.Shown))).ToList();
 
+    // For the system prompt: how to make a command when the user asks for one.
+    public static string ForModel(string userFolder) =>
+        "The user can save prompts as slash commands. When they ask you to make one, write a markdown file: " +
+        $"{Path.Combine(".hxtcode", "commands", "<name>.md")} in the project for this project only, or " +
+        $"{Path.Combine(userFolder, "<name>.md")} for every project (ask which if they don't say). " +
+        "It starts with a front matter line \"description: what it does\" between --- lines, then the prompt. " +
+        "In the prompt, $ARGUMENTS is what the user types after /name, and $1, $2... are its single words. " +
+        "The name is the file name: lowercase, no spaces, and not a built-in command. The user then runs it as /name.";
+
     // Words split by spaces; "double quotes" keep spaces in one.
     public static IReadOnlyList<string> SplitArguments(string arguments)
     {

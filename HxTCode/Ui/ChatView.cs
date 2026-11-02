@@ -870,6 +870,7 @@ internal sealed class ChatView
         "mark the step you start in_progress and each finished one completed right away. Skip it for simple questions. " +
         "You can read web pages with web_fetch and search the web with web_search; the user approves each new " +
         "domain and searching, so just call them. " +
+        CustomCommands.ForModel(Home.CommandsFolder(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))) + " " +
         "When the user turns on plan mode, you only look around and then show a plan with exit_plan_mode. " +
         "The user can run shell commands themselves; you see those with their output." +
         (mcp ? " Tools named mcp__<server>__<tool> come from MCP servers the user set up; use them when they fit. " +

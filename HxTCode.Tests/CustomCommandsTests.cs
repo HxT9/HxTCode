@@ -164,4 +164,17 @@ public sealed class CustomCommandsTests : IDisposable
         Assert.Equal(Path.Combine("user", ".HxTCode", "commands"), Home.CommandsFolder(null, "user"));
         Assert.Equal(Path.Combine("t", "commands"), Home.CommandsFolder("t", "user"));
     }
+
+    // The model is told how to make a command when the user asks for one: where and in what form.
+    [Fact]
+    public void TheModelIsToldHowToMakeOne()
+    {
+        string text = CustomCommands.ForModel(Path.Combine("home", "commands"));
+
+        Assert.Contains(Path.Combine(".hxtcode", "commands", "<name>.md"), text);
+        Assert.Contains(Path.Combine("home", "commands", "<name>.md"), text);
+        Assert.Contains("description:", text);
+        Assert.Contains("$ARGUMENTS", text);
+        Assert.Contains("$1", text);
+    }
 }
