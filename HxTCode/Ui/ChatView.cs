@@ -902,11 +902,12 @@ internal sealed class ChatView
     private Task<Approval> ConfirmCommand(CommandAsk ask, CancellationToken cancel)
     {
         (string, int)[] lines = ask.Command.Split('\n').Select((line, i) => ((i == 0 ? "$ " : "  ") + line.TrimEnd('\r'), palette.Shell)).ToArray();
-        void Shown() => ShowDetails("Run a command", ask.Folder, lines);
+        void Shown() => ShowDetails(ask.Background ? "Run a command in the background" : "Run a command", ask.Folder, lines);
+        string question = ask.Background ? "Run this command in the background?" : "Run this command?";
         if (ask.Prefixes.Count == 0)
-            return AskUser("Run this command?", ["Yes", "No"], cancel, Shown, HideDetails, [Approval.Once, Approval.Deny]);
+            return AskUser(question, ["Yes", "No"], cancel, Shown, HideDetails, [Approval.Once, Approval.Deny]);
         string prefixes = string.Join(", ", ask.Prefixes.Select(p => $"`{p}`"));
-        return AskUser("Run this command?", ["Yes", $"Yes, and don't ask again for {prefixes} commands until HxTCode closes", "No"],
+        return AskUser(question, ["Yes", $"Yes, and don't ask again for {prefixes} commands until HxTCode closes", "No"],
             cancel, Shown, HideDetails);
     }
 

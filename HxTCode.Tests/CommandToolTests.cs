@@ -176,6 +176,7 @@ public sealed class CommandToolTests : IDisposable
         ToolResult result = await Run("echo hello");
 
         CommandAsk ask = Assert.Single(asked);
+        Assert.False(ask.Background);
         Assert.Equal("echo hello", ask.Command);
         Assert.Equal(temp.Root, ask.Folder);
         Assert.Equal(["echo"], ask.Prefixes);

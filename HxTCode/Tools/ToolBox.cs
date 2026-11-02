@@ -167,7 +167,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         if (ConfirmCommand == null)
             return Failed("Running commands needs the user's OK, and there is nobody to ask.");
         IReadOnlyList<string> prefixes = Commands.Missing(plan.Command) ?? [];
-        Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes), cancel);
+        Approval answer = await ConfirmCommand(new CommandAsk(plan.Command, plan.Folder, prefixes, plan.Background), cancel);
         if (answer == Approval.Deny)
             return Failed("The user did not allow running this command.");
         if (answer == Approval.Always)

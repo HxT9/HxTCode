@@ -190,12 +190,15 @@ public sealed class JobToolsTests : IDisposable
     private readonly Jobs jobs = new();
     private readonly ToolBox tools;
     private int asked;
+    private readonly List<CommandAsk> asks = [];
 
     public JobToolsTests()
     {
         tools = ToolBox.Coding(temp.Workspace, jobs: jobs);
-        tools.ConfirmCommand = (_, _) => {
+        tools.ConfirmCommand = (ask, _) => {
             ++asked;
+            lock (asks)
+                asks.Add(ask);
             return Task.FromResult(Approval.Once);
         };
     }
@@ -226,6 +229,7 @@ public sealed class JobToolsTests : IDisposable
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5));
         Assert.Equal(1, asked);
+        Assert.True(Assert.Single(asks).Background);
         Assert.True(result.Ok);
         Assert.Contains("job 1", result.Text);
         Assert.True(jobs.Get(1)!.Running);

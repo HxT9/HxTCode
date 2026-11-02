@@ -7,9 +7,9 @@ namespace HxTCode.Tools;
 // A command the model wants to run, worked out but not started: the user is asked about it first.
 public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout, bool Background = false);
 
-// What the user is asked: the command, where it runs, and the prefixes "don't ask again" would allow
+// What the user is asked: the command, where it runs (and whether in the background), and the prefixes "don't ask again" would allow
 // (none when some part of it can't be allowed that way).
-public sealed record CommandAsk(string Command, string Folder, IReadOnlyList<string> Prefixes);
+public sealed record CommandAsk(string Command, string Folder, IReadOnlyList<string> Prefixes, bool Background = false);
 
 // Runs a shell command for the model, the same way "!" runs one for the user, in the folder "!"
 // commands run in. Each one is approved by the user, unless they allowed its prefix. With `jobs`, it
