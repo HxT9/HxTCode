@@ -158,6 +158,25 @@ public sealed class ShellRunTests : IDisposable
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
     }
 
+    // Regression: a ping with its output shown went on for about 10 s after Esc.
+    [Fact]
+    public async Task StoppingACommandThatTalksIsQuick()
+    {
+        using var cancel = new CancellationTokenSource();
+        var lines = 0;
+        Task<ShellRun> run = Shell.RunAsync(Windows ? "ping -n 20 127.0.0.1" : "for i in $(seq 20); do echo $i; sleep 1; done",
+            temp.Root, _ => Interlocked.Increment(ref lines), cancel.Token);
+        await Task.Delay(2000);
+        int before = lines;
+
+        var stopped = DateTime.UtcNow;
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        Assert.True(DateTime.UtcNow - stopped < TimeSpan.FromSeconds(1), $"took {DateTime.UtcNow - stopped}");
+        Assert.True(lines <= before + 1, $"{lines - before} lines after the stop");
+    }
+
     [Fact]
     public async Task LongOutputIsCut()
     {

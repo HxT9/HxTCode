@@ -100,10 +100,13 @@ public static class Shell
 
         string? endedIn = null;
         using var process = new Process { StartInfo = start };
+        using var group = new ProcessGroup();
+        bool grouped = false;
         process.OutputDataReceived += (_, e) => Got(e.Data);
         process.ErrorDataReceived += (_, e) => Got(e.Data);
         try {
             process.Start();
+            grouped = group.Add(process);
             process.StandardInput.Close();
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
@@ -111,7 +114,8 @@ public static class Shell
         }
         catch (OperationCanceledException) {
             try {
-                process.Kill(entireProcessTree: true);
+                if (!grouped || !group.Kill())
+                    process.Kill(entireProcessTree: true);
             }
             catch (InvalidOperationException) { }
             throw;
