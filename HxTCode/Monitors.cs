@@ -192,6 +192,9 @@ public sealed class Monitors(Action<OutputMonitor, string> send, TimeSpan? windo
 
     public int Active => All.Count(m => m.Active);
 
+    // An active monitor watches `job`.
+    public bool Watching(Job job) => All.Any(m => m.Active && m.Job == job);
+
     // Throws ArgumentException when the filter isn't a valid regex.
     public OutputMonitor Watch(Job job, string? filter)
     {

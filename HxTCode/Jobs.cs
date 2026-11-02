@@ -25,6 +25,10 @@ public sealed class Job
     // Null while it runs.
     public int? ExitCode { get; private set; }
     public bool Stopped { get; private set; }
+    // Started by the model (it hears when it ends), and stopped by it (then it knows already).
+    public bool ForModel { get; internal set; }
+    public bool StoppedByModel { get; internal set; }
+    public DateTime? EndedAt { get; private set; }
     public bool Running => !finished;
     private volatile bool finished;
     public Task Done { get; private set; } = Task.CompletedTask;
@@ -68,6 +72,7 @@ public sealed class Job
         }
         lock (kept)
             log?.Dispose();
+        EndedAt = DateTime.Now;
         finished = true;
         Ended?.Invoke(this);
     }
@@ -208,6 +213,8 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
 
     // A job started or ended (on any thread).
     public event Action? Changed;
+    // A job ended (on its thread), before anything listening to the job itself (a monitor) hears it.
+    public event Action<Job>? Ended;
 
     public IReadOnlyList<Job> All
     {
@@ -229,7 +236,10 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
             job = new Job(id, command, folder, log, keep);
             all.Add(job);
         }
-        job.Ended += _ => Changed?.Invoke();
+        job.Ended += ended => {
+            Ended?.Invoke(ended);
+            Changed?.Invoke();
+        };
         before?.Invoke(job);
         job.Start();
         Changed?.Invoke();
@@ -260,5 +270,24 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
                     File.Delete(file);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+}
+
+// What the model hears when a command it started in the background ends, unless it knows already:
+// it stopped it itself, or a monitor watching it says so (watched). Null when there's nothing to say.
+public static class JobNews
+{
+    public const int TailLines = 10;
+
+    public static string? For(Job job, bool watched)
+    {
+        if (!job.ForModel || job.StoppedByModel || watched || job.Running)
+            return null;
+        string how = job.Stopped ? "was stopped by the user" : $"ended with exit code {job.ExitCode}";
+        string took = Job.Took((job.EndedAt ?? DateTime.Now) - job.Started);
+        string[] tail = job.Tail(TailLines);
+        string output = tail.Length > 0 ? $"\nLast lines:\n```\n{string.Join("\n", tail)}\n```" : "\n(no output)";
+        return $"[job {job.Id} ended] Job {job.Id} ($ {job.Command}) {how} after {took}.{output}\n" +
+            $"All of its output: command_output (id {job.Id}).";
     }
 }

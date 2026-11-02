@@ -77,6 +77,7 @@ internal sealed class ChatView
         this.jobs = jobs;
         shellFolder = workspace.Root;
         monitors = new Monitors(OnMonitorEvent);
+        jobs.Ended += OnJobEnded;
         tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors);
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
@@ -297,7 +298,17 @@ internal sealed class ChatView
     // Where turns started by events go.
     public Func<IConnection>? Connection { get; set; }
 
-    private void OnMonitorEvent(OutputMonitor monitor, string text) => tui.Post(() => {
+    private void OnMonitorEvent(OutputMonitor monitor, string text) => Tell(text);
+
+    // A command the model started in the background ended: it hears how, like a monitor's event.
+    private void OnJobEnded(Job job)
+    {
+        if (JobNews.For(job, monitors.Watching(job)) is { } text)
+            Tell(text);
+    }
+
+    // Any thread: an event for the model.
+    private void Tell(string text) => tui.Post(() => {
         session.Notify(text);
         EventsWaiting();
     });
@@ -307,16 +318,18 @@ internal sealed class ChatView
         if (Streaming || !session.HasEvents || Connection == null)
             return;
         if (paused) {
-            tui.Toast("A monitor has news: it goes with your next message (/jobs stops monitors)", 3000);
+            tui.Toast("News from a background command: it goes with your next message (/jobs shows them)", 3000);
             return;
         }
         Turn(Connection(), null);
     }
 
-    // An event as its own message: the first line (which monitor) in bold, then the lines it saw.
+    // An event as its own message, from "monitor" or "job" (its first word): the first line in bold,
+    // then the lines that came with it.
     private void ShowEvent(string text)
     {
-        long message = Add(tui.Message(Log, "monitor", palette.Shell), "");
+        string from = text.StartsWith("[job ") ? "job" : "monitor";
+        long message = Add(tui.Message(Log, from, palette.Shell), "");
         long body = tui.TextView(message);
         tui.SetFocusable(body, false);
         string[] lines = text.Split('\n');

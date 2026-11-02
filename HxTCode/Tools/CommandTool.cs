@@ -54,7 +54,7 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
     // Starts it in the background: the model gets the job id at once.
     public ToolResult Start(CommandPlan plan)
     {
-        Job job = jobs!.Start(plan.Command, plan.Folder);
+        Job job = jobs!.Start(plan.Command, plan.Folder, started => started.ForModel = true);
         return new ToolResult($"Started job {job.Id} in the background. Read its output with command_output (id {job.Id}); " +
             "stop it with stop_command.", $"job {job.Id}", true);
     }

@@ -59,7 +59,10 @@ public sealed class MonitorTool(Func<string> folder, Jobs jobs, Monitors monitor
     {
         // A new job is watched from its first line.
         OutputMonitor? monitor = null;
-        Job job = plan.Job ?? jobs.Start(plan.Command!.Command, plan.Command.Folder, started => monitor = monitors.Watch(started, plan.Filter));
+        Job job = plan.Job ?? jobs.Start(plan.Command!.Command, plan.Command.Folder, started => {
+            started.ForModel = true;
+            monitor = monitors.Watch(started, plan.Filter);
+        });
         monitor ??= monitors.Watch(job, plan.Filter);
         string started = plan.Job == null ? $"Started job {job.Id} in the background. " : "";
         return new ToolResult(started + $"Monitor {monitor.Id} watches job {job.Id}" +

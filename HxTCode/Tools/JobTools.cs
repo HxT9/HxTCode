@@ -54,6 +54,7 @@ public sealed class StopCommandTool(Jobs jobs) : ITool
         Job job = CommandOutputTool.Find(jobs, arguments);
         if (!job.Running)
             return new ToolResult($"Job {job.Id} already {job.State}.", job.State, true);
+        job.StoppedByModel = true;
         job.Stop();
         job.Done.Wait(TimeSpan.FromSeconds(5), cancel);
         return job.Running ? new ToolResult($"Asked job {job.Id} to stop; it is still running.", "still running", false)
