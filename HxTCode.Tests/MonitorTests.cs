@@ -372,6 +372,25 @@ public sealed class ChatSessionEventTests
         Assert.Equal(ChatSession.MaxWaitingEvents, events.Count);
         Assert.Equal("event 5", events[0]);
     }
+
+    // A subagent's answer is never one of those that go.
+    [Fact]
+    public async Task KeptEventsNeverGo()
+    {
+        var session = new ChatSession();
+        session.Notify("[agent 1 done] the answer", keep: true);
+        for (int i = 0; i < ChatSession.MaxWaitingEvents + 5; ++i)
+            session.Notify("event " + i);
+
+        var shown = new List<ChatChunk>();
+        await foreach (ChatChunk chunk in session.SendEventsAsync(new FakeConnection("ok")))
+            shown.Add(chunk);
+
+        var events = shown.Where(c => c.Kind == ChunkKind.Event).Select(c => c.Text).ToList();
+        Assert.Equal(ChatSession.MaxWaitingEvents + 1, events.Count);
+        Assert.Equal("[agent 1 done] the answer", events[0]);
+        Assert.Equal("event 5", events[1]);
+    }
 }
 
 public sealed class EventSavingTests : IDisposable

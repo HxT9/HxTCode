@@ -90,6 +90,9 @@ internal sealed class App
 
         folder = tui.Status(root);
         tui.SetSize(folder, 1);
+
+        // The subagents, under everything.
+        chat.AddAgentList(root);
         ShowFolder();
         chat.ShellFolderChanged += ShowFolder;
         ApplySettings();
@@ -308,9 +311,19 @@ internal sealed class App
                 chat.HistoryOlder();
         }
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Down) {
-            if (!chat.HistoryNewer())
+            if (!chat.HistoryNewer() && !chat.EnterAgentList())
                 chat.EnterJobBar();
         }
+        else if (e.Type == EventType.Select && e.Handle == chat.AgentList)
+            chat.AgentListMoved(e.Index);
+        else if (e.Type == EventType.Activate && e.Handle == chat.AgentList)
+            chat.OpenAgent(e.Index);
+        else if (e.Type == EventType.Key && e.Handle == chat.AgentList && e.Key is 'x' or 'X')
+            chat.StopPickedAgent();
+        else if (e.Type == EventType.Key && e.Handle == chat.AgentList && e.Key == Keys.Esc)
+            chat.LeaveAgentList();
+        else if (e.Type == EventType.Key && e.Handle == chat.AgentList && e.Key >= ' ' && e.Key < Keys.Up && e.Modifiers == 0)
+            chat.TypeFromAgentList(e.Key);
         else if (e.Type == EventType.Activate && e.Handle == chat.JobBar)
             chat.OpenBackground(e.Index);
         else if (e.Type == EventType.Key && e.Handle == chat.JobBar && (e.Key == Keys.Up || e.Key == Keys.Esc))
@@ -331,11 +344,14 @@ internal sealed class App
             chat.Send(settings.Connection, message);
     }
 
-    // Esc stops an answer; else twice clears the prompt; on an empty prompt it opens the list to go
-    // back to before one of the user's messages.
+    // Esc stops an answer (subagents go on: x twice on one in their list stops it); else twice clears
+    // the prompt; on an empty prompt it opens the list to go back to before one of the user's messages.
+    // A subagent's chat on screen: Esc goes back to the main one first.
     private void Escape()
     {
-        if (chat.Streaming)
+        if (chat.ShowingAgent)
+            chat.ShowMainChat();
+        else if (chat.Streaming)
             chat.Stop();
         else if (chat.PromptText.Length == 0)
             chat.OpenRewind(settings.Connection);
@@ -354,6 +370,11 @@ internal sealed class App
             return;
         }
         chat.Remember(text);
+        // A message (not a command) with a subagent's chat on screen goes to that subagent; anything
+        // else goes to the main conversation, so that one shows.
+        if (Shell.Command(text) == null && !text.TrimStart().StartsWith('/') && chat.SendToAgent(text))
+            return;
+        chat.ShowMainChat();
         if (Shell.Command(text) is { } command) {
             chat.RunShell(command);
             return;

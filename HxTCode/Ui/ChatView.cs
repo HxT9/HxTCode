@@ -118,11 +118,22 @@ internal sealed class ChatView
         jobs.Ended += OnJobEnded;
         memories = MemoryStore.For(store);
         tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search, memories);
-        tools.Add([new AgentTool(tools, workspace.Root)]);
+        agents = new AgentTool(tools, workspace.Root);
+        tools.Add([agents]);
+        agents.Runs.Changed += () => tui.Post(ShowAgentList);
+        // A subagent's answer comes like a background command's news (never dropped); its chat is
+        // kept for the row that shows it.
+        agents.Ended += (run, news) => {
+            tui.Post(() => finished[run.Id] = run);
+            Tell(news, keep: true);
+        };
         tools.Ask = AskOutside;
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
-        tools.Output = (id, piece) => tui.Post(() => live?.ToolOutput(id, piece));
+        tools.Output = (id, piece) => tui.Post(() => {
+            live?.ToolOutput(id, piece);
+            agentChat?.View.ToolOutput(id, piece);
+        });
         tools.ConfirmMcp = ConfirmMcp;
         tools.AskWeb = AskWeb;
         tools.Add([todos]);
@@ -144,6 +155,14 @@ internal sealed class ChatView
         tui.SetShrink(Log, true);
         tui.SetGap(Log, 1);
         tui.SetFocusable(Log, false);
+
+        // A subagent's chat, in the messages' place while it's shown.
+        agentLog = tui.ScrollView(parent);
+        tui.SetSize(agentLog, NativeMethods.SizeFit);
+        tui.SetShrink(agentLog, true);
+        tui.SetGap(agentLog, 1);
+        tui.SetFocusable(agentLog, false);
+        tui.SetVisible(agentLog, false);
 
         // An empty row between the messages and the prompt.
         gap = tui.Panel(parent);
@@ -218,6 +237,240 @@ internal sealed class ChatView
         Welcome();
     }
 
+    // The subagents: "main" first, then one row each. Down from the prompt gets there; Enter shows
+    // that chat in the messages' place, x twice stops the one picked, Esc goes back to the prompt.
+    public long AgentList { get; private set; }
+
+    // The subagents' list, on `parent` (the app puts it at the very bottom).
+    public void AddAgentList(long parent)
+    {
+        AgentList = tui.List(parent);
+        tui.SetVisible(AgentList, false);
+    }
+    private readonly AgentTool agents;
+    private IReadOnlyList<AgentRun> listed = [];
+    private int agentPicked;
+    private bool onAgentList;
+    private const int AgentRows = 4;
+    // The first x was for this one.
+    private int stopFor;
+    private readonly DoubleTap stopAgent = new(TimeSpan.FromSeconds(2));
+
+    // The subagent whose chat is shown (null: the main one's), and that chat, straight in its scroll
+    // view like the main messages (a panel around them got cut).
+    private readonly long agentLog;
+    private AgentRun? viewing;
+    private AgentChat? agentChat;
+    // Subagents that ended, by id, for their row in the main chat.
+    private readonly Dictionary<int, AgentRun> finished = [];
+
+    private void ShowAgentList()
+    {
+        // Those that ended leave, but for the one shown: it leaves once another chat is.
+        agents.Runs.RemoveEnded(viewing);
+        listed = agents.Runs.All;
+        if (viewing != null && !listed.Contains(viewing))
+            ShowMainChat();
+        tui.ListClear(AgentList);
+        if (listed.Count == 0) {
+            tui.SetVisible(AgentList, false);
+            if (onAgentList)
+                LeaveAgentList();
+            return;
+        }
+        tui.ListAdd(AgentList, (viewing == null ? "» " : "  ") + "main");
+        foreach (AgentRun run in listed)
+            tui.ListAdd(AgentList, $"{(run == viewing ? "» " : "  ")}{AgentMark(run.State)} {run.Title} · " +
+                (run.Running ? run.Status : $"{run.State.ToString().ToLowerInvariant()} · {run.Status}"));
+        agentPicked = Math.Clamp(agentPicked, 0, listed.Count);
+        tui.ListSelect(AgentList, agentPicked);
+        tui.SetSize(AgentList, Math.Min(listed.Count + 1, AgentRows));
+        tui.SetVisible(AgentList, shown);
+        if (viewing is { Running: false })
+            agentChat?.Finish();
+    }
+
+    private static string AgentMark(AgentState state) => state switch {
+        AgentState.Running => "◐",
+        AgentState.Done => "✓",
+        AgentState.Stopped => "■",
+        _ => "✗",
+    };
+
+    // Down from the prompt: false when there are no subagents.
+    public bool EnterAgentList()
+    {
+        if (listed.Count == 0)
+            return false;
+        onAgentList = true;
+        tui.Focus(AgentList);
+        tui.Toast("↑/↓: pick · Enter: show its chat (then type to write to it) · x twice: stop it · Esc: back to the prompt", 3000);
+        return true;
+    }
+
+    public void LeaveAgentList()
+    {
+        onAgentList = false;
+        tui.Focus(Prompt);
+    }
+
+    public void AgentListMoved(int index) => agentPicked = index;
+
+    // A key typed on the list goes to the prompt (only x is the list's own).
+    public void TypeFromAgentList(int key)
+    {
+        LeaveAgentList();
+        SetPrompt(PromptText + char.ConvertFromUtf32(key));
+    }
+
+    public bool ShowingAgent => viewing != null;
+
+    // Enter on a row: that chat takes the messages' place (the focus stays on the list).
+    public void OpenAgent(int index)
+    {
+        agentPicked = index;
+        if (index <= 0 || index > listed.Count)
+            ShowMainChat();
+        else
+            ShowAgentChat(listed[index - 1]);
+        ShowAgentList();
+    }
+
+    // x on a row; the second x in a row stops it.
+    public void StopPickedAgent()
+    {
+        if (agentPicked <= 0 || agentPicked > listed.Count) {
+            tui.Toast("Pick a subagent to stop", 2000);
+            return;
+        }
+        AgentRun run = listed[agentPicked - 1];
+        if (!run.Running) {
+            tui.Toast($"{run.Title} already ended", 2000);
+            return;
+        }
+        if (stopFor != run.Id) {
+            stopFor = run.Id;
+            stopAgent.Press();
+            tui.Toast($"Press x again to stop {run.Title}", 2000);
+            return;
+        }
+        if (!stopAgent.Press()) {
+            tui.Toast($"Press x again to stop {run.Title}", 2000);
+            return;
+        }
+        stopFor = 0;
+        run.Stop();
+        tui.Toast($"Stopped {run.Title}", 1500);
+    }
+
+    private void ShowAgentChat(AgentRun run)
+    {
+        if (viewing == run)
+            return;
+        StopWatching();
+        viewing = run;
+        AgentChat chat = agentChat = new AgentChat(tui, palette, agentLog, run);
+        foreach (ChatChunk chunk in run.Watch(chunk => tui.Post(() => {
+                     if (agentChat == chat)
+                         chat.Add(chunk);
+                 })))
+            chat.Add(chunk);
+        tui.SetVisible(Log, false);
+        tui.SetVisible(agentLog, shown);
+    }
+
+    // A subagent's chat on `parent`: its task, then its answers, with what the user wrote to it between.
+    private sealed class AgentChat
+    {
+        private readonly Tui tui;
+        private readonly Palette palette;
+        private readonly long parent;
+        private readonly string title;
+        private ReplyStream reply;
+        private bool finished;
+
+        public List<long> Items { get; } = [];
+        public TuiReplyView View { get; private set; }
+
+        public AgentChat(Tui tui, Palette palette, long parent, AgentRun run)
+        {
+            this.tui = tui;
+            this.palette = palette;
+            this.parent = parent;
+            title = run.Title;
+            Items.Add(Message("task", palette.User, run.Task));
+            (View, reply) = Answer();
+        }
+
+        private long Message(string label, int color, string text)
+        {
+            long message = tui.Message(parent, label, color);
+            tui.SetText(message, text);
+            return message;
+        }
+
+        private (TuiReplyView, ReplyStream) Answer()
+        {
+            long answer = tui.Message(parent, title, palette.Agent);
+            Items.Add(answer);
+            var view = new TuiReplyView(tui, answer, palette);
+            return (view, new ReplyStream(view));
+        }
+
+        public void Add(ChatChunk chunk)
+        {
+            if (chunk.Kind != ChunkKind.Steer) {
+                reply.Add(chunk);
+                return;
+            }
+            reply.Finish();
+            Items.Add(Message("you", palette.User, chunk.Text));
+            (View, reply) = Answer();
+            finished = false;
+        }
+
+        public void Finish()
+        {
+            if (finished)
+                return;
+            finished = true;
+            reply.Finish();
+        }
+    }
+
+    // The user's message to the subagent whose chat is shown: false when none is.
+    public bool SendToAgent(string text)
+    {
+        if (viewing is not { } run)
+            return false;
+        bool working = run.Running;
+        if (!run.Send(text))
+            tui.Toast($"{run.Title} can't hear any more", 2500, palette.Error);
+        else if (working)
+            tui.Toast($"Sent to {run.Title}: it gets it at its next step", 2500);
+        return true;
+    }
+
+    // Back to the main conversation's messages.
+    public void ShowMainChat()
+    {
+        if (viewing == null)
+            return;
+        StopWatching();
+        tui.SetVisible(agentLog, false);
+        tui.SetVisible(Log, shown);
+        ShowAgentList();
+    }
+
+    private void StopWatching()
+    {
+        viewing?.Unwatch();
+        viewing = null;
+        foreach (long item in agentChat?.Items ?? [])
+            tui.Destroy(item);
+        agentChat = null;
+    }
+
     public void FillCommands(IReadOnlyList<CustomCommand> custom)
     {
         tui.CompleterClear(CommandPicker);
@@ -260,7 +513,9 @@ internal sealed class ChatView
     public void Show(bool visible)
     {
         ClosePicker();
-        tui.SetVisible(Log, visible);
+        tui.SetVisible(Log, visible && viewing == null);
+        tui.SetVisible(agentLog, visible && viewing != null);
+        tui.SetVisible(AgentList, visible && listed.Count > 0);
         tui.SetVisible(gap, visible);
         tui.SetVisible(promptBox, visible);
         shown = visible;
@@ -408,8 +663,8 @@ internal sealed class ChatView
     }
 
     // Any thread: an event for the model.
-    private void Tell(string text) => tui.Post(() => {
-        session.Notify(text);
+    private void Tell(string text, bool keep = false) => tui.Post(() => {
+        session.Notify(text, keep);
         EventsWaiting();
     });
 
@@ -418,17 +673,58 @@ internal sealed class ChatView
         if (Streaming || !session.HasEvents || Connection == null)
             return;
         if (paused) {
-            tui.Toast("News from a background command: it goes with your next message (/jobs shows them)", 3000);
+            tui.Toast("News from the background (a command or a subagent): it goes with your next message", 3000);
             return;
         }
         Turn(Connection(), null);
     }
 
-    // An event as its own message, from "monitor" or "job" (its first word): the first line in bold,
-    // then the lines that came with it.
+    // A subagent ended: one row, "Agent find it #2 completed", that opens on its whole chat (only its
+    // news, when the session was loaded), in a box of its own that scrolls.
+    private void ShowAgentNews(AgentNews news)
+    {
+        const int MostRows = 15;
+        long card = Add(tui.Expander(Log, $"{AgentMark(news.State)} {news.Row}"), "");
+        tui.ExpanderMarkColor(card, news.State == AgentState.Done ? palette.Shell : palette.Error);
+        tui.SetFocusable(card, false);
+        long box = tui.ScrollView(card);
+        tui.SetGap(box, 1);
+        tui.SetFocusable(box, false);
+        int rows;
+        if (finished.TryGetValue(news.Id, out AgentRun? run)) {
+            var chat = new AgentChat(tui, palette, box, run);
+            IReadOnlyList<ChatChunk> said = run.Said;
+            foreach (ChatChunk chunk in said)
+                chat.Add(chunk);
+            chat.Finish();
+            // About its height: the lines, a row per tool, two per message.
+            rows = Lines(run.Task) + said.Sum(c => c.Kind switch {
+                ChunkKind.Text => c.Text.Count(ch => ch == '\n'),
+                ChunkKind.ToolCall => 1,
+                ChunkKind.Steer => Lines(c.Text) + 3,
+                _ => 0,
+            }) + 5;
+        }
+        else {
+            long body = tui.TextView(box);
+            tui.SetFocusable(body, false);
+            tui.SetText(body, news.Body);
+            rows = Lines(news.Body);
+        }
+        tui.SetSize(box, Math.Clamp(rows, 2, MostRows));
+    }
+
+    private static int Lines(string text) => text.Count(c => c == '\n') + 1;
+
+    // An event as its own message, from "monitor", "job" or "agent" (its first word): the first line in
+    // bold, then the lines that came with it.
     private void ShowEvent(string text)
     {
-        string from = text.StartsWith("[job ") ? "job" : "monitor";
+        if (AgentNews.Of(text) is { } news) {
+            ShowAgentNews(news);
+            return;
+        }
+        string from = text.StartsWith("[job ") ? "job" : text.StartsWith("[agent ") ? "agent" : "monitor";
         long message = Add(tui.Message(Log, from, palette.Shell), "");
         long body = tui.TextView(message);
         tui.SetFocusable(body, false);
@@ -989,6 +1285,8 @@ internal sealed class ChatView
     public void Resume(IConnection connection, string id)
     {
         Stop();
+        agents.Runs.DropAll();
+        finished.Clear();
         IReadOnlyList<SessionEntry> entries = store.Load(id);
         ClearScreen();
         sessionId = id;
@@ -1621,6 +1919,8 @@ internal sealed class ChatView
     public void Clear()
     {
         Stop();
+        agents.Runs.DropAll();
+        finished.Clear();
         ClearScreen();
         sessionId = SessionStore.NewId();
         session = NewSession(sessionId);

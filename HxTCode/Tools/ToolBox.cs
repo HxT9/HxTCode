@@ -181,6 +181,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         return box;
     }
 
+    // The tool that starts subagents, when there is one.
+    public AgentTool? Agents => Find("agent") as AgentTool;
+
     private bool Offered(ITool tool) => planMode ? tool is IReadOnlyTool or ExitPlanModeTool : tool is not ExitPlanModeTool;
 
     public string Title(ToolCall call)

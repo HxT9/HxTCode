@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
-using System.Threading.Channels;
 using HxTCode.Connections;
 using HxTCode.Tools;
 
@@ -107,21 +106,40 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         messages.AddRange(saved);
     }
 
-    // Events (a monitor saw output) waiting to join the conversation: at the next step of a running
-    // turn, or as a turn of their own (SendEventsAsync).
-    private readonly System.Collections.Concurrent.ConcurrentQueue<string> inbox = new();
+    // Events (a monitor saw output, a subagent ended) waiting to join the conversation: at the next
+    // step of a running turn, or as a turn of their own (SendEventsAsync).
+    private readonly List<(string Text, bool Keep)> inbox = [];
 
-    public bool HasEvents => !inbox.IsEmpty;
+    public bool HasEvents
+    {
+        get {
+            lock (inbox)
+                return inbox.Count > 0;
+        }
+    }
 
-    // Events kept waiting at most; older ones go.
+    // Events kept waiting at most; older ones go, but not those to `keep` (a subagent's answer).
     public const int MaxWaitingEvents = 20;
 
     // Any thread.
-    public void Notify(string text)
+    public void Notify(string text, bool keep = false)
     {
-        inbox.Enqueue(text);
-        while (inbox.Count > MaxWaitingEvents)
-            inbox.TryDequeue(out _);
+        lock (inbox) {
+            inbox.Add((text, keep));
+            while (inbox.Count(e => !e.Keep) > MaxWaitingEvents)
+                inbox.RemoveAt(inbox.FindIndex(e => !e.Keep));
+        }
+    }
+
+    private bool NextEvent(out string text)
+    {
+        lock (inbox) {
+            text = inbox.Count > 0 ? inbox[0].Text : "";
+            if (inbox.Count == 0)
+                return false;
+            inbox.RemoveAt(0);
+            return true;
+        }
     }
 
     // A command the user ran with "!": the model sees it with the next prompt.
@@ -154,7 +172,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         var events = new HashSet<int>();
         if (prompt != null)
             turn.Add(new ChatMessage(ChatRole.User, prompt));
-        else if (inbox.IsEmpty)
+        else if (!HasEvents)
             yield break;
         running = turn;
         // The first message's index in the saved history, once it joins it.
@@ -194,7 +212,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         try {
             for (int step = 0; ; ++step) {
                 // Events that came meanwhile join the turn before the model goes on.
-                while (inbox.TryDequeue(out string? happened)) {
+                while (NextEvent(out string happened)) {
                     turn.Add(new ChatMessage(ChatRole.User, happened));
                     events.Add(turn.Count - 1);
                     Draft?.Invoke(Entry(turn.Count - 1));

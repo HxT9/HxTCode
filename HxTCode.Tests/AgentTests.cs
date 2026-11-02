@@ -54,14 +54,24 @@ public sealed class AgentToolTests : IDisposable
     private readonly TempWorkspace temp = new TempWorkspace().With("a.txt", "hello\n");
     private readonly ToolBox tools;
     private readonly ChatSession session;
+    // The subagents' news, as the screen would get it.
+    private readonly ConcurrentQueue<string> news = [];
 
     public AgentToolTests()
     {
         tools = ToolBox.WithAgents(temp.Workspace);
         session = new ChatSession(tools, "main");
+        tools.Agents!.Ended += (_, text) => {
+            news.Enqueue(text);
+            session.Notify(text, keep: true);
+        };
     }
 
-    public void Dispose() => temp.Dispose();
+    public void Dispose()
+    {
+        tools.Agents!.Runs.DropAll();
+        temp.Dispose();
+    }
 
     private static ToolCall Agent(string id, string task, string? type = null, string description = "look around")
     {
@@ -81,25 +91,41 @@ public sealed class AgentToolTests : IDisposable
         return all;
     }
 
+    private Task AgentsEnded() => tools.Agents!.Runs.AllEnded().WaitAsync(TimeSpan.FromSeconds(10));
+
+    // The agent tool only starts it: the main answer goes on at once, and the subagent's answer comes
+    // later as news, which starts a turn of its own.
     [Fact]
-    public async Task TheSubagentLoopsUntilItAnswersAndOnlyTheAnswerComesBack()
+    public async Task TheSubagentRunsInTheBackgroundAndItsAnswerComesAsNews()
     {
+        var childGoes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var connection = new RoutedConnection(new() {
-            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "find hello", "explore"))], [ChatChunk.Answer("all done")]],
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "find hello", "explore"))], [ChatChunk.Answer("waiting for it")],
+                [ChatChunk.Answer("it says hello")]],
             ["find hello"] = [[ChatChunk.ToolUse(ReadA)], [ChatChunk.Answer("a.txt line 1 says hello")]],
-        });
+        }) {
+            // The subagent waits until the main answer is over.
+            Before = (conversation, cancel) => conversation == "find hello" ? childGoes.Task.WaitAsync(cancel) : Task.CompletedTask,
+        };
 
         List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
-
         Assert.Equal("Explore agent: look around", chunks.First(c => c.Kind == ChunkKind.ToolCall).Text);
-        ToolResult result = chunks.Single(c => c.Kind == ChunkKind.ToolResult).Result!;
-        Assert.True(result.Ok);
-        Assert.StartsWith("a.txt line 1 says hello\n\n(1 tool use · ", result.Text);
+        ToolResult started = chunks.Single(c => c.Kind == ChunkKind.ToolResult).Result!;
+        Assert.True(started.Ok);
+        Assert.Equal("started in the background", started.Summary);
+        Assert.StartsWith("Started agent 1 (Explore agent: look around) in the background.", started.Text);
+        Assert.Equal("waiting for it", session.Messages[^1].Content);
+        Assert.True(tools.Agents!.Runs.All.Single().Running);
+
+        childGoes.SetResult();
+        await AgentsEnded();
+        List<ChatChunk> later = await All(session.SendEventsAsync(connection));
+
+        string done = later.Single(c => c.Kind == ChunkKind.Event).Text;
+        Assert.StartsWith("[agent 1 done] Explore agent: look around\na.txt line 1 says hello\n\n(1 tool use · ", done);
+        Assert.Equal("it says hello", session.Messages[^1].Content);
         // The subagent's own steps never reach the main conversation.
-        IReadOnlyList<ChatMessage> second = connection.Of("go").Last();
-        Assert.Equal(result.Text, second[^1].Content);
-        Assert.DoesNotContain(second, m => m.Content.Contains("1  hello"));
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Assistant], session.Messages.Select(m => m.Role));
+        Assert.DoesNotContain(connection.Of("go").Last(), m => m.Content.Contains("1  hello"));
         // The subagent got its own system prompt and saw the file.
         IReadOnlyList<ChatMessage> child = connection.Of("find hello").Last();
         Assert.Equal(ChatRole.System, child[0].Role);
@@ -118,6 +144,7 @@ public sealed class AgentToolTests : IDisposable
         });
 
         await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
         var specs = connection.Calls.GroupBy(c => c.Conversation).ToDictionary(g => g.Key, g => g.First().Tools!.Select(t => t.Name).ToList());
         Assert.Contains("agent", specs["go"]);
@@ -131,14 +158,14 @@ public sealed class AgentToolTests : IDisposable
     }
 
     [Fact]
-    public async Task SeveralAgentsOfOneAnswerRunAtTheSameTime()
+    public async Task SeveralAgentsRunAtTheSameTime()
     {
         // Each subagent waits for the other to have started: one after the other would never end.
         var started = new ConcurrentDictionary<string, TaskCompletionSource>();
         TaskCompletionSource Started(string name) => started.GetOrAdd(name, _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
         var connection = new RoutedConnection(new() {
             ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one")), ChatChunk.ToolUse(ReadA), ChatChunk.ToolUse(Agent("c2", "two"))],
-                [ChatChunk.Answer("both done")]],
+                [ChatChunk.Answer("both started")]],
             ["one"] = [[ChatChunk.Answer("first")]],
             ["two"] = [[ChatChunk.Answer("second")]],
         }) {
@@ -150,44 +177,201 @@ public sealed class AgentToolTests : IDisposable
             },
         };
 
-        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
-        Assert.Equal(["c1", "c2", "r1"], chunks.Where(c => c.Kind == ChunkKind.ToolResult).Select(c => c.Call!.Id).Order());
-        Assert.Contains(chunks, c => c.Kind == ChunkKind.ToolStatus && c.Call!.Id == "c1");
-        var answers = session.Messages.Where(m => m.Role == ChatRole.Tool).ToDictionary(m => m.ToolCallId!, m => m.Content);
-        Assert.StartsWith("first", answers["c1"]);
-        Assert.StartsWith("second", answers["c2"]);
-        Assert.Equal("1  hello\n", answers["r1"]);
-        Assert.Equal("both done", session.Messages[^1].Content);
+        Assert.Equal("1  hello\n", session.Messages.Single(m => m.ToolCallId == "r1").Content);
+        Assert.Equal(["[agent 1 done] General agent: look around\nfirst", "[agent 2 done] General agent: look around\nsecond"],
+            news.Select(n => n[..n.IndexOf("\n\n(")]).Order());
     }
 
+    // Esc stops the main answer only: the subagents go on.
     [Fact]
-    public async Task StoppingStopsTheMainAnswerAndEverySubagent()
+    public async Task StoppingTheMainAnswerLeavesTheSubagentsRunning()
     {
         using var cancel = new CancellationTokenSource();
         RoutedConnection? connection = null;
         connection = new RoutedConnection(new() {
-            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one")), ChatChunk.ToolUse(Agent("c2", "two"))]],
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one")), ChatChunk.ToolUse(Agent("c2", "two"))], [ChatChunk.Answer("waiting")]],
             ["one"] = [[ChatChunk.Answer("thinking...")]],
             ["two"] = [[ChatChunk.Answer("thinking...")]],
         }) {
             Hang = ["one", "two"],
-            // Esc once both subagents are waiting for the model.
-            Before = (_, _) => {
-                if (connection!.Calls.Count(c => c.Conversation is "one" or "two") == 2)
-                    cancel.Cancel();
-                return Task.CompletedTask;
+            // Esc while the main answer goes on, once both subagents are waiting for the model.
+            Before = async (conversation, token) => {
+                if (conversation != "go" || connection!.Of("go").Count() < 2)
+                    return;
+                while (connection.Calls.Count(c => c.Conversation is "one" or "two") < 2)
+                    await Task.Delay(10, token);
+                cancel.Cancel();
+                await Task.Delay(Timeout.Infinite, token);
             },
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => All(session.SendAsync(connection, "go", cancel.Token)));
 
-        // Both requests end once stopped.
-        for (int i = 0; i < 100 && connection.Stopped.Count < 2; ++i)
-            await Task.Delay(20);
+        Assert.Empty(connection.Stopped);
+        Assert.All(tools.Agents!.Runs.All, r => Assert.True(r.Running));
+        foreach (AgentRun run in tools.Agents.Runs.All)
+            run.Stop();
+        await AgentsEnded();
         Assert.Equal(["one", "two"], connection.Stopped.Order());
-        Assert.Equal([ChatRole.User, ChatRole.Assistant, ChatRole.Tool, ChatRole.Tool], session.Messages.Select(m => m.Role));
-        Assert.All(session.Messages.Skip(2), m => Assert.Contains("stopped by the user", m.Content));
+    }
+
+    // The user stops one subagent (x x on its row): it ends and says so; the other goes on.
+    [Fact]
+    public async Task StoppingOneSubagentLeavesTheOthers()
+    {
+        AgentTool agents = tools.Agents!;
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one", description: "One")), ChatChunk.ToolUse(Agent("c2", "two"))],
+                [ChatChunk.Answer("waiting")]],
+            ["one"] = [[ChatChunk.Answer("thinking...")]],
+            ["two"] = [[ChatChunk.Answer("2")]],
+        }) {
+            Hang = ["one"],
+            Before = (conversation, cancel) => {
+                if (conversation == "one")
+                    _ = Task.Run(async () => {
+                        await Task.Delay(50);
+                        agents.Runs.All.Single(r => r.Task == "one").Stop();
+                    });
+                return Task.CompletedTask;
+            },
+        };
+
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+
+        Assert.Equal([AgentState.Stopped, AgentState.Done], agents.Runs.All.Select(r => r.State));
+        Assert.Equal("General agent: One", agents.Runs.All[0].Title);
+        Assert.Contains(news, n => n.StartsWith("[agent 1 stopped] General agent: One\nThe user stopped it"));
+        Assert.Contains(news, n => n.StartsWith("[agent 2 done]"));
+    }
+
+    // A new conversation (/clear) stops them without news: there's nobody to tell any more.
+    [Fact]
+    public async Task DroppedSubagentsStopWithoutNews()
+    {
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one"))], [ChatChunk.Answer("waiting")]],
+            ["one"] = [[ChatChunk.Answer("thinking...")]],
+        }) { Hang = ["one"] };
+
+        await All(session.SendAsync(connection, "go"));
+        AgentRun run = tools.Agents!.Runs.All.Single();
+        while (!connection.Calls.Any(c => c.Conversation == "one"))
+            await Task.Delay(10);
+        tools.Agents.Runs.DropAll();
+        await run.Ended.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(AgentState.Stopped, run.State);
+        Assert.Empty(tools.Agents.Runs.All);
+        Assert.Empty(news);
+    }
+
+    // The user writes to a subagent that ended: it goes on with its own conversation, and its new
+    // answer comes as news again, saying the user wrote to it.
+    [Fact]
+    public async Task AMessageToAnEndedSubagentStartsItAgain()
+    {
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "find hello", "explore"))], [ChatChunk.Answer("waiting")]],
+            ["find hello"] = [[ChatChunk.Answer("found hello")], [ChatChunk.Answer("no goodbye")]],
+        });
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+        AgentRun run = tools.Agents!.Runs.All.Single();
+
+        Assert.True(run.Send("and goodbye?"));
+        Assert.True(run.Running);
+        await AgentsEnded();
+
+        Assert.Equal(AgentState.Done, run.State);
+        Assert.Equal(2, news.Count);
+        Assert.StartsWith("[agent 1 done] Explore agent: look around (after the user wrote to it)\nno goodbye", news.Last());
+        IReadOnlyList<ChatMessage> child = connection.Of("find hello").Last();
+        Assert.Equal(["find hello", "found hello", "and goodbye?"], child.Skip(1).Select(m => m.Content));
+        // Its chat shows the message as the user's.
+        Assert.Contains(run.Watch(_ => { }), c => c.Kind == ChunkKind.Steer && c.Text == "and goodbye?");
+    }
+
+    // While it works, the message joins its next step; there's one answer, for both.
+    [Fact]
+    public async Task AMessageWhileItWorksJoinsItsNextStep()
+    {
+        AgentRun? run = null;
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "read a"))], [ChatChunk.Answer("waiting")]],
+            ["read a"] = [[ChatChunk.ToolUse(ReadA)], [ChatChunk.Answer("read it, and b too")]],
+        }) {
+            Before = (conversation, cancel) => {
+                if (conversation == "read a" && run == null) {
+                    run = tools.Agents!.Runs.All.Single();
+                    Assert.True(run.Send("read b too"));
+                }
+                return Task.CompletedTask;
+            },
+        };
+
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+
+        IReadOnlyList<ChatMessage> second = connection.Of("read a").Last();
+        Assert.Equal(ChatRole.User, second[^1].Role);
+        Assert.Equal("read b too", second[^1].Content);
+        Assert.StartsWith("[agent 1 done] General agent: look around (after the user wrote to it)\nread it, and b too", Assert.Single(news));
+    }
+
+    [Fact]
+    public async Task ADroppedSubagentCantBeWrittenTo()
+    {
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "one"))], [ChatChunk.Answer("waiting")]],
+            ["one"] = [[ChatChunk.Answer("done")]],
+        });
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+        AgentRun run = tools.Agents!.Runs.All.Single();
+
+        tools.Agents.Runs.DropAll();
+
+        Assert.False(run.Send("more"));
+        Assert.False(run.Running);
+    }
+
+    // Its chat is kept for the screen: what it said so far, then each new piece as it comes.
+    [Fact]
+    public async Task ASubagentsChatIsKeptAndCanBeWatched()
+    {
+        AgentTool agents = tools.Agents!;
+        var watched = new ConcurrentQueue<ChatChunk>();
+        IReadOnlyList<ChatChunk>? before = null;
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "find hello", "explore"))], [ChatChunk.Answer("ok")]],
+            ["find hello"] = [[ChatChunk.Answer("looking"), ChatChunk.ToolUse(ReadA)], [ChatChunk.Answer("found it")]],
+        }) {
+            // Starts watching once the subagent has read the file.
+            Before = (conversation, cancel) => {
+                if (conversation == "find hello" && before == null && agents.Runs.All.Count == 1 && agents.Runs.All[0].Watch(_ => { }).Count > 0)
+                    before = agents.Runs.All[0].Watch(watched.Enqueue);
+                return Task.CompletedTask;
+            },
+        };
+
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+
+        AgentRun run = agents.Runs.All.Single();
+        Assert.Equal("find hello", run.Task);
+        Assert.Equal(AgentState.Done, run.State);
+        Assert.Contains("1 tool use", run.Status);
+        Assert.NotNull(before);
+        Assert.Contains(before, c => c.Kind == ChunkKind.ToolResult);
+        Assert.Contains(watched, c => c.Kind == ChunkKind.Text && c.Text == "found it");
+        Assert.Equal(run.Watch(_ => { }).Count, before.Count + watched.Count);
+        agents.Runs.ClearEnded();
+        Assert.Empty(agents.Runs.All);
     }
 
     [Fact]
@@ -206,13 +390,15 @@ public sealed class AgentToolTests : IDisposable
         });
 
         await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
         Assert.Equal([null, "Make b"], askers.OrderBy(a => a ?? ""));
         Assert.Equal("b", File.ReadAllText(Path.Combine(temp.Root, "b.txt")));
         Assert.Equal("c", File.ReadAllText(Path.Combine(temp.Root, "c.txt")));
     }
 
-    // A subagent's changes are saved in the main conversation's checkpoints, so Esc can take them back.
+    // A subagent's changes are saved in the checkpoints of the message that started it, so Esc can
+    // take them back, even when they come after the main answer ended.
     [Fact]
     public async Task ASubagentsChangesGetCheckpoints()
     {
@@ -226,6 +412,7 @@ public sealed class AgentToolTests : IDisposable
         });
 
         await All(withCheckpoints.SendAsync(connection, "go"));
+        await AgentsEnded();
         Assert.Equal("changed", File.ReadAllText(Path.Combine(temp.Root, "a.txt")));
         checkpoints.Restore(0);
 
@@ -245,6 +432,7 @@ public sealed class AgentToolTests : IDisposable
         });
 
         await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
         Assert.Equal("b", File.ReadAllText(Path.Combine(temp.Root, "b.txt")));
     }
@@ -269,6 +457,7 @@ public sealed class AgentToolTests : IDisposable
         });
 
         await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
         Assert.Equal(1, most);
         Assert.Equal(1, asked);
@@ -285,18 +474,19 @@ public sealed class AgentToolTests : IDisposable
         ToolResult result = chunks.Single(c => c.Kind == ChunkKind.ToolResult).Result!;
         Assert.False(result.Ok);
         Assert.Contains("\"explore\" or \"general\"", result.Text);
+        Assert.Empty(tools.Agents!.Runs.All);
     }
 
     [Fact]
-    public async Task AFailingRequestIsTheAgentsErrorNotTheMainAnswers()
+    public async Task AFailingRequestIsTheAgentsNewsNotTheMainAnswers()
     {
         var connection = new FailingChild();
-        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
 
-        ToolResult result = chunks.Single(c => c.Kind == ChunkKind.ToolResult).Result!;
-        Assert.False(result.Ok);
-        Assert.Contains("server down", result.Text);
         Assert.Equal("ok", session.Messages[^1].Content);
+        Assert.Equal(AgentState.Failed, tools.Agents!.Runs.All.Single().State);
+        Assert.Equal("[agent 1 failed] General agent: look around\nserver down", Assert.Single(news));
     }
 
     // The main conversation asks for an agent; the agent's request fails.
@@ -313,7 +503,7 @@ public sealed class AgentToolTests : IDisposable
             await Task.Yield();
             if (messages[0].Content.Contains("subagent"))
                 throw new ConnectionException("server down");
-            yield return messages[^1].Role == ChatRole.Tool ? ChatChunk.Answer("ok") : ChatChunk.ToolUse(Agent("c1", "x"));
+            yield return messages.Any(m => m.Role == ChatRole.Assistant) ? ChatChunk.Answer("ok") : ChatChunk.ToolUse(Agent("c1", "x"));
         }
     }
 
@@ -324,6 +514,42 @@ public sealed class AgentToolTests : IDisposable
 
         Assert.False(result.Ok);
         Assert.Contains("can't run here", result.Text);
+    }
+
+    [Theory]
+    [InlineData("[agent 2 done] Explore agent: find it\nfound\n\n(1 tool use)", 2, AgentState.Done, "Agent find it #2 completed", "found\n\n(1 tool use)")]
+    [InlineData("[agent 1 done] General agent: fix it (after the user wrote to it)\nfixed", 1, AgentState.Done, "Agent fix it #1 completed", "fixed")]
+    [InlineData("[agent 3 stopped] General agent: x\nThe user stopped it", 3, AgentState.Stopped, "Agent x #3 stopped", "The user stopped it")]
+    [InlineData("[agent 4 failed] Explore agent: y\nserver down", 4, AgentState.Failed, "Agent y #4 failed", "server down")]
+    public void NewsIsOneRowWithTheRestUnderIt(string text, int id, AgentState state, string row, string body)
+    {
+        AgentNews news = AgentNews.Of(text)!;
+
+        Assert.Equal(new AgentNews(id, state, row, body), news);
+    }
+
+    [Fact]
+    public void OtherEventsAreNoAgentNews()
+    {
+        Assert.Null(AgentNews.Of("[job 1 ended] exit code 0"));
+        Assert.Null(AgentNews.Of("[monitor 1] error"));
+    }
+
+    // Those that ended leave the list, but for the one on screen.
+    [Fact]
+    public void EndedRunsLeaveButTheOneShown()
+    {
+        var runs = new AgentRuns();
+        AgentRun shown = runs.Start("A", "a", new CancellationTokenSource());
+        AgentRun other = runs.Start("B", "b", new CancellationTokenSource());
+        AgentRun working = runs.Start("C", "c", new CancellationTokenSource());
+        shown.End(AgentState.Done);
+        other.End(AgentState.Done);
+
+        runs.RemoveEnded(shown);
+        Assert.Equal([shown, working], runs.All);
+        runs.RemoveEnded(null);
+        Assert.Equal([working], runs.All);
     }
 
     [Fact]
