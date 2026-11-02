@@ -853,6 +853,14 @@ void HxTTui_completer_add(HxTTuiApp* app, long completer, const char* label, con
 	}
 }
 
+void HxTTui_completer_add_with_arguments(HxTTuiApp* app, long completer, const char* label, const char* arguments,
+	const char* description) {
+	if (Completer* list = findAs<Completer>(app, completer)) {
+		list->addEntry(label ? label : "", description ? description : "", arguments ? arguments : "");
+		app->ui.markDirty();
+	}
+}
+
 void HxTTui_completer_clear(HxTTuiApp* app, long completer) {
 	if (Completer* list = findAs<Completer>(app, completer)) {
 		list->clearEntries();

@@ -4,18 +4,23 @@ public enum Command { None, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, I
 
 public static class Commands
 {
-    public static readonly IReadOnlyList<(string Name, string Description, Command Command)> All = [
-        ("settings", "Endpoint and model", Command.Settings),
-        ("clear", "Start a new conversation", Command.Clear),
-        ("resume", "Go back to a saved conversation", Command.Resume),
-        ("jobs", "Commands running in the background", Command.Jobs),
-        ("compact", "Summarize the conversation to free context (/compact focus...)", Command.Compact),
-        ("mcp", "MCP servers: tools, reconnect, disable (/mcp reload: read the config again)", Command.Mcp),
-        ("plan", "Plan mode on/off: look around and plan first, change nothing", Command.Plan),
-        ("init", "Have the model write HXTCODE.md for this project", Command.Init),
-        ("memory", "Memories and instructions files", Command.Memory),
-        ("quit", "Leave (Ctrl+C)", Command.Quit),
+    // "/name [arguments]".
+    public static readonly IReadOnlyList<(string Name, string Arguments, string Description, Command Command)> All = [
+        ("settings", "", "Endpoint and model, style, permissions... (also /config)", Command.Settings),
+        ("clear", "", "Start a new conversation", Command.Clear),
+        ("resume", "", "Go back to a saved conversation", Command.Resume),
+        ("jobs", "", "Commands running in the background", Command.Jobs),
+        ("compact", "[focus]", "Summarize the conversation to free context, keeping most of the focus", Command.Compact),
+        ("mcp", "[reload]", "MCP servers: tools, reconnect, disable; reload reads the config again", Command.Mcp),
+        ("plan", "", "Plan mode on/off: look around and plan first, change nothing", Command.Plan),
+        ("init", "", "Have the model write HXTCODE.md for this project", Command.Init),
+        ("memory", "", "Memories and instructions files", Command.Memory),
+        ("quit", "", "Leave (Ctrl+C)", Command.Quit),
     ];
+
+    // Other names for some commands (not in the list: the one they stand for says them).
+    public static readonly IReadOnlyDictionary<string, Command> Aliases =
+        new Dictionary<string, Command>(StringComparer.OrdinalIgnoreCase) { ["config"] = Command.Settings };
 
     // "/name" (spaces around it are fine); /compact and /mcp may have text after it. None when the text
     // isn't a command at all.
@@ -26,10 +31,11 @@ public static class Commands
             return Command.None;
         string name = Name(trimmed);
         bool more = name.Length < trimmed.Length - 1;
+        Command found = Aliases.GetValueOrDefault(name, Command.Unknown);
         foreach (var entry in All)
-            if (string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase) && (!more || entry.Command is Command.Compact or Command.Mcp))
-                return entry.Command;
-        return Command.Unknown;
+            if (string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))
+                found = entry.Command;
+        return found is Command.Unknown || !more || found is Command.Compact or Command.Mcp ? found : Command.Unknown;
     }
 
     // What comes after the command's name ("" when nothing).

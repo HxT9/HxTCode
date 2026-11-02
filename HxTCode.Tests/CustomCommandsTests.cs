@@ -143,12 +143,13 @@ public sealed class CustomCommandsTests : IDisposable
     public void TheSuggestionsListBuiltInsThenOwnCommands()
     {
         ProjectCommand("review", "---\ndescription: Review the diff\n---\nx");
-        UserCommand("explain", "x");
+        UserCommand("explain", "explain $1");
 
         var suggestions = CustomCommands.Suggestions(Load());
 
-        Assert.Equal(Commands.All.Select(c => (c.Name, c.Description)), suggestions.Take(Commands.All.Count));
-        Assert.Equal([("explain", "(user)"), ("review", "Review the diff (project)")], suggestions.Skip(Commands.All.Count));
+        Assert.Equal(Commands.All.Select(c => (c.Name, c.Arguments, c.Description)), suggestions.Take(Commands.All.Count));
+        // An own command that puts its arguments in its text shows "[args]".
+        Assert.Equal([("explain", "[args]", "(user)"), ("review", "", "Review the diff (project)")], suggestions.Skip(Commands.All.Count));
     }
 
     [Fact]

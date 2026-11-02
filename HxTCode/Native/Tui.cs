@@ -173,6 +173,9 @@ internal sealed unsafe class Tui : IDisposable
     public void CompleterAttach(long completer, long textArea) => NativeMethods.CompleterAttach(app, H(completer), H(textArea));
     public void CompleterAdd(long completer, string label, string? description = null) =>
         NativeMethods.CompleterAdd(app, H(completer), label, description);
+    // `arguments` ("[focus]") show dimmed after the label, and don't go in.
+    public void CompleterAdd(long completer, string label, string arguments, string? description) =>
+        NativeMethods.CompleterAddWithArguments(app, H(completer), label, arguments, description);
     public void CompleterClear(long completer) => NativeMethods.CompleterClear(app, H(completer));
     public void CompleterSubmits(long completer, bool enabled) => NativeMethods.CompleterSetSubmit(app, H(completer), enabled ? 1 : 0);
 

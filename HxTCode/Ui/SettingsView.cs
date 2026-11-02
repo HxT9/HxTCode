@@ -7,7 +7,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint", "Style", "UI", "Notifications", "Auto-compact", "Permissions", "Web search"];
+    private static readonly string[] Sections = ["Endpoint and Model", "Style", "UI", "Notifications", "Auto-compact", "Permissions", "Web search"];
     private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
@@ -82,7 +82,7 @@ internal sealed class SettingsView
 
         endpoint = tui.Panel(root);
         tui.SetBorder(endpoint, true);
-        tui.SetTitle(endpoint, "Endpoint");
+        tui.SetTitle(endpoint, "Endpoint and Model");
         tui.SetSize(endpoint, NativeMethods.SizeFit);
 
         type = tui.Choice(endpoint);

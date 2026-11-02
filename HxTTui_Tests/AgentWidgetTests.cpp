@@ -315,6 +315,30 @@ public:
         Assert::IsTrue(p.ui.focus() == p.area);
     }
 
+    // "/command [args]": the arguments show after the name, dimmed, but only the name goes in.
+    TEST_METHOD(ArgumentsShowAfterTheNameButOnlyTheNameGoesIn)
+    {
+        Prompt p;
+        p.commands->addEntry("compact", "Free context", "[focus]");
+        p.keys(U"/comp");
+        p.ui.render();
+        int y = p.commands->rect().y;
+        Assert::IsTrue(p.row(y).find(U"/compact [focus]") != std::u32string::npos);
+        Assert::IsTrue(p.row(y).find(U"Free context") != std::u32string::npos);
+
+        p.key('	');
+        Assert::AreEqual(std::string("/compact "), p.area->text());
+    }
+
+    // The arguments aren't matched: "/focus" finds nothing by them.
+    TEST_METHOD(ArgumentsAreNotMatched)
+    {
+        Prompt p;
+        p.commands->addEntry("compact", "Free context", "[focus]");
+        p.keys(U"/focus");
+        Assert::IsFalse(p.commands->visible);
+    }
+
     TEST_METHOD(DownPicksTheNextOne)
     {
         Prompt p;

@@ -363,6 +363,8 @@ protected:
 // TextArea::addCompleter. It stays hidden until the word at the caret starts with `trigger`; then it
 // shows the entries matching what follows (prefix first, then substring, then letters in order;
 // when no label matches, the descriptions that contain it).
+// An entry may have arguments ("[focus]"): they show dimmed after its label, aren't matched, and
+// don't go in.
 // Up/Down pick, Tab or Enter (or a click) puts the pick in, Esc closes it. Never takes the focus.
 // Each change of the typed word raises Query, so the app can refill the entries (e.g. list a folder).
 class Completer : public ListView {
@@ -377,7 +379,7 @@ public:
     bool submitOnAccept = false;
     int maxRows = 8;
 
-    void addEntry(std::string_view label, std::string_view description = {});
+    void addEntry(std::string_view label, std::string_view description = {}, std::string_view arguments = {});
     void clearEntries();
     int entryCount() const { return static_cast<int>(entries.size()); }
 
@@ -402,6 +404,7 @@ private:
     struct Entry {
         std::u32string label;
         std::u32string description;
+        std::u32string arguments;
     };
 
     std::vector<Entry> entries;

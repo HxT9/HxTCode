@@ -178,10 +178,6 @@ internal sealed class ChatView
         tui.SetFocusable(todoView, false);
         tui.SetVisible(todoView, false);
 
-        // Pops up right above the prompt.
-        CommandPicker = tui.Completer(parent, '/', atStart: true);
-        tui.CompleterSubmits(CommandPicker, true);
-        FillCommands([]);
         // "@" in any word: the project's files and folders, refilled as the word changes.
         MentionPicker = tui.Completer(parent, '@', atStart: false);
 
@@ -231,6 +227,10 @@ internal sealed class ChatView
         tui.SetSize(Prompt, 0, 1);
         // Shift+Tab changes the permission mode.
         tui.SetShiftTabToApp(Prompt, true);
+        // "/" commands: pops up right under the prompt.
+        CommandPicker = tui.Completer(parent, '/', atStart: true);
+        tui.CompleterSubmits(CommandPicker, true);
+        FillCommands([]);
         tui.CompleterAttach(CommandPicker, Prompt);
         tui.CompleterAttach(MentionPicker, Prompt);
 
@@ -474,8 +474,8 @@ internal sealed class ChatView
     public void FillCommands(IReadOnlyList<CustomCommand> custom)
     {
         tui.CompleterClear(CommandPicker);
-        foreach (var (name, description) in CustomCommands.Suggestions(custom))
-            tui.CompleterAdd(CommandPicker, name, description);
+        foreach (var (name, arguments, description) in CustomCommands.Suggestions(custom))
+            tui.CompleterAdd(CommandPicker, name, arguments, description);
     }
 
     // A new style: the prompt box takes its colors and effect, and the messages are drawn again in

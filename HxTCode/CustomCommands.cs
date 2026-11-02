@@ -26,6 +26,9 @@ public sealed partial record CustomCommand(string Name, string Description, stri
     // What the "/" list shows next to the name.
     public string Shown => (Description.Length > 0 ? Description + " " : "") + (Project ? "(project)" : "(user)");
 
+    // Its text has $ARGUMENTS or $1, $2...
+    public bool TakesArguments => Placeholder().IsMatch(Body);
+
     [GeneratedRegex(@"\$(ARGUMENTS|\d+)")]
     private static partial Regex Placeholder();
 }
@@ -104,8 +107,10 @@ public static class CustomCommands
         Parse(text) is { } call ? commands.FirstOrDefault(c => c.Name.Equals(call.Name, StringComparison.OrdinalIgnoreCase)) : null;
 
     // The "/" list: the built-in commands, then the custom ones.
-    public static IReadOnlyList<(string Name, string Description)> Suggestions(IReadOnlyList<CustomCommand> commands) =>
-        Commands.All.Select(c => (c.Name, c.Description)).Concat(commands.Select(c => (c.Name, c.Shown))).ToList();
+    // The "/" list: name, arguments ("[args]" for an own command that puts them in its text), description.
+    public static IReadOnlyList<(string Name, string Arguments, string Description)> Suggestions(IReadOnlyList<CustomCommand> commands) =>
+        Commands.All.Select(c => (c.Name, c.Arguments, c.Description))
+            .Concat(commands.Select(c => (c.Name, c.TakesArguments ? "[args]" : "", c.Shown))).ToList();
 
     // For the system prompt: how to make a command when the user asks for one.
     public static string ForModel(string userFolder) =>

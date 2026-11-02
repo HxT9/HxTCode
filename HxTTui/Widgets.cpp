@@ -1508,9 +1508,9 @@ Completer::~Completer()
         owner->removeCompleter(this);
 }
 
-void Completer::addEntry(std::string_view label, std::string_view description)
+void Completer::addEntry(std::string_view label, std::string_view description, std::string_view arguments)
 {
-    entries.push_back({ sanitize(label, true), sanitize(description, true) });
+    entries.push_back({ sanitize(label, true), sanitize(description, true), sanitize(arguments, true) });
     filter(currentQuery);
 }
 
@@ -1559,10 +1559,13 @@ void Completer::draw(Painter& painter, bool focused) const
     Painter p = painter.clipped(inner);
     int top = scrollTop();
 
-    // Descriptions line up after the longest label shown, but leave them half the row at least.
+    // Descriptions line up after the longest label (with its arguments) shown, but leave them half
+    // the row at least.
     int labelWidth = 0;
-    for (const std::u32string& item : items)
-        labelWidth = std::max(labelWidth, 1 + Unicode::width(item));
+    for (int index = 0; index < count(); ++index) {
+        const std::u32string& arguments = entries[shown[index]].arguments;
+        labelWidth = std::max(labelWidth, 1 + Unicode::width(items[index]) + (arguments.empty() ? 0 : 1 + Unicode::width(arguments)));
+    }
     int descriptionX = inner.x + 1 + std::min(labelWidth, inner.width / 2) + 2;
 
     std::vector<size_t> hits;
@@ -1590,6 +1593,13 @@ void Completer::draw(Painter& painter, bool focused) const
             p.put(x, y, cluster, hit ? mark : line);
             x += Unicode::clusterWidth(cluster);
             i = next;
+        }
+
+        if (const std::u32string& arguments = entries[shown[index]].arguments; !arguments.empty() && x + 1 < inner.x + inner.width) {
+            Style dim = line;
+            dim.attrs |= Attr::Dim;
+            p.text(x + 1, y, Unicode::fit(arguments, inner.x + inner.width - x - 1), dim);
+            x += 1 + Unicode::width(arguments);
         }
 
         const std::u32string& description = entries[shown[index]].description;

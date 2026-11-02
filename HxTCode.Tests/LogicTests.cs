@@ -13,11 +13,29 @@ public class CommandTests
     [InlineData("/quit", Command.Quit)]
     [InlineData("/init", Command.Init)]
     [InlineData("/memory", Command.Memory)]
+    [InlineData("/config", Command.Settings)]
+    [InlineData("/CONFIG", Command.Settings)]
+    [InlineData("/config x", Command.Unknown)]
     [InlineData("/nope", Command.Unknown)]
     [InlineData("/", Command.Unknown)]
     [InlineData("hello /settings", Command.None)]
     [InlineData("", Command.None)]
     public void Parse(string text, Command expected) => Assert.Equal(expected, Commands.Parse(text));
+
+    // An alias isn't in the list, but the command it stands for says it (so typing it finds that one).
+    [Fact]
+    public void EachAliasIsNamedByItsCommand()
+    {
+        foreach (var (alias, command) in Commands.Aliases) {
+            Assert.DoesNotContain(Commands.All, c => c.Name == alias);
+            Assert.Contains($"/{alias}", Commands.All.Single(c => c.Command == command).Description);
+        }
+    }
+
+    [Fact]
+    public void OnlyCommandsThatTakeTextShowArguments() =>
+        Assert.Equal(["compact [focus]", "mcp [reload]"],
+            Commands.All.Where(c => c.Arguments.Length > 0).Select(c => $"{c.Name} {c.Arguments}"));
 
     [Fact]
     public void EveryCommandParsesFromItsName()

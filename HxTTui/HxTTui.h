@@ -412,6 +412,9 @@ extern "C" {
 	// The text area whose words it completes (0 detaches it).
 	HXTTUI_API void HxTTui_completer_attach(HxTTuiApp* app, long completer, long text_area);
 	HXTTUI_API void HxTTui_completer_add(HxTTuiApp* app, long completer, const char* label, const char* description);
+	// Like HxTTui_completer_add, with arguments shown dimmed after the label ("[focus]"), not put in.
+	HXTTUI_API void HxTTui_completer_add_with_arguments(HxTTuiApp* app, long completer, const char* label,
+		const char* arguments, const char* description);
 	HXTTUI_API void HxTTui_completer_clear(HxTTuiApp* app, long completer);
 	// 1: Enter puts the pick in and submits the text area at once (for commands).
 	HXTTUI_API void HxTTui_completer_set_submit(HxTTuiApp* app, long completer, int enabled);
