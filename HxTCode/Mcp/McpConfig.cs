@@ -7,7 +7,8 @@ namespace HxTCode.Mcp;
 public enum McpKind { Stdio, Http }
 
 // One MCP server from mcp.json / .mcp.json: a command to start (stdio) or a URL to post to (http).
-// Problem says why it can't be used (it shows as failed).
+// Problem says why it can't be used (it shows as failed). Disabled ("disabled": true) keeps it off;
+// Source is the file it came from, where disabling it is written.
 public sealed record McpServerConfig(string Name, McpKind Kind, string Command = "", IReadOnlyList<string>? Args = null,
     IReadOnlyDictionary<string, string>? Env = null, string Url = "", IReadOnlyDictionary<string, string>? Headers = null,
     string? Problem = null)
@@ -15,6 +16,8 @@ public sealed record McpServerConfig(string Name, McpKind Kind, string Command =
     public IReadOnlyList<string> Args { get; init; } = Args ?? [];
     public IReadOnlyDictionary<string, string> Env { get; init; } = Env ?? new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> Headers { get; init; } = Headers ?? new Dictionary<string, string>();
+    public bool Disabled { get; init; }
+    public string? Source { get; init; }
 }
 
 // Claude Code's format: {"mcpServers": {"name": {"command", "args", "env"} or {"type": "http", "url", "headers"}}}.
@@ -44,14 +47,31 @@ public static partial class McpConfig
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
             return [new McpServerConfig(Path.GetFileName(path), McpKind.Stdio, Problem: e.Message)];
         }
-        return Parse(text, Path.GetFileName(path), Environment.GetEnvironmentVariable);
+        return Parse(text, Path.GetFileName(path), Environment.GetEnvironmentVariable).Select(s => s with { Source = path }).ToList();
     }
+
+    // Writes "disabled": true into the server's entry (or takes it out); the rest of the file stays.
+    // Comments in it are lost. Throws IOException and the like when the file can't be written.
+    public static void SetDisabled(string path, string name, bool disabled)
+    {
+        JsonNode? root = JsonNode.Parse(File.ReadAllText(path), documentOptions: Options);
+        if (root?["mcpServers"]?[name] is not JsonObject server)
+            throw new IOException($"{Path.GetFileName(path)} has no server named {name}.");
+        if (disabled)
+            server["disabled"] = true;
+        else
+            server.Remove("disabled");
+        File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }) + Environment.NewLine);
+    }
+
+    private static readonly JsonDocumentOptions Options = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     public static IReadOnlyList<McpServerConfig> Parse(string text, string fileName, Func<string, string?> variable)
     {
         JsonNode? root;
         try {
-            root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            root = JsonNode.Parse(text, documentOptions: Options);
         }
         catch (JsonException e) {
             return [new McpServerConfig(fileName, McpKind.Stdio, Problem: $"{fileName} is not valid JSON: {e.Message}")];
@@ -60,7 +80,8 @@ public static partial class McpConfig
             return [];
         var list = new List<McpServerConfig>();
         foreach (var (name, node) in servers)
-            list.Add(node is JsonObject server ? Server(name, server, s => Expand(s, variable))
+            list.Add(node is JsonObject server
+                ? Server(name, server, s => Expand(s, variable)) with { Disabled = server["disabled"] is JsonValue off && off.TryGetValue(out bool yes) && yes }
                 : new McpServerConfig(name, McpKind.Stdio, Problem: "Its entry is not an object."));
         return list;
     }

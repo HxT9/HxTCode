@@ -45,6 +45,14 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 byName.TryAdd(tool.Spec.Name, tool);
     }
 
+    // The tools that `which` picks leave (a server's that was disabled or reloaded).
+    public void Remove(Func<ITool, bool> which)
+    {
+        lock (byName)
+            foreach (string name in byName.Where(pair => which(pair.Value)).Select(pair => pair.Key).ToList())
+                byName.Remove(name);
+    }
+
     private ITool? Find(string name)
     {
         lock (byName)

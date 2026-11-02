@@ -738,3 +738,254 @@ public sealed class McpHttpTests : IDisposable
         manager.Dispose();
     }
 }
+
+// /mcp's controls: a server can be disabled, enabled, reconnected, and the config reloaded.
+public sealed class McpControlTests : IAsyncDisposable
+{
+    // Each connection gets its own fake server.
+    private readonly List<FakeMcpServer> fakes = [];
+    private readonly McpManager manager;
+
+    public McpControlTests() => manager = Manager([Config("fake")]);
+
+    private McpManager Manager(IReadOnlyList<McpServerConfig> configs) => new(configs, _ => {
+        var fake = new FakeMcpServer();
+        lock (fakes)
+            fakes.Add(fake);
+        return fake.Transport;
+    });
+
+    private static McpServerConfig Config(string name) => new(name, McpKind.Stdio, "fake");
+
+    private int Connections
+    {
+        get {
+            lock (fakes)
+                return fakes.Count;
+        }
+    }
+
+    private async Task Settled() => await manager.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+    public async ValueTask DisposeAsync()
+    {
+        manager.Dispose();
+        foreach (FakeMcpServer fake in fakes)
+            await fake.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task DisablingStopsItAndDropsItsTools()
+    {
+        manager.Start();
+        await Settled();
+        McpServer server = manager.Servers[0];
+
+        manager.Disable(server);
+
+        Assert.Equal(McpStatus.Disabled, server.Status);
+        Assert.Empty(server.Tools);
+        await Assert.ThrowsAsync<ToolException>(() => new McpTool(server, new McpToolInfo("add", "", new JsonObject())).CallAsync([], default));
+    }
+
+    [Fact]
+    public async Task EnablingConnectsAgain()
+    {
+        manager.Start();
+        await Settled();
+        manager.Disable(manager.Servers[0]);
+
+        manager.Enable(manager.Servers[0]);
+        await Settled();
+
+        Assert.Equal(McpStatus.Connected, manager.Servers[0].Status);
+        Assert.Equal(2, Connections);
+        Assert.Equal(5, manager.Servers[0].Tools.Count);
+    }
+
+    [Fact]
+    public async Task ReconnectingMakesANewConnectionThatTheOldOneClosingDoesNotFail()
+    {
+        manager.Start();
+        await Settled();
+        var changes = new List<McpStatus>();
+        manager.Changed += s => {
+            lock (changes)
+                changes.Add(s.Status);
+        };
+
+        manager.Reconnect(manager.Servers[0]);
+        await Settled();
+        await Task.Delay(300);
+
+        Assert.Equal(2, Connections);
+        Assert.Equal(McpStatus.Connected, manager.Servers[0].Status);
+        Assert.Single(fakes[1].Messages("initialize"));
+        lock (changes)
+            Assert.Equal([McpStatus.Connecting, McpStatus.Connected], changes);
+    }
+
+    [Fact]
+    public async Task ReloadingTakesTheNewConfig()
+    {
+        manager.Start();
+        await Settled();
+
+        manager.Reload([Config("a"), Config("b")]);
+        await Settled();
+
+        Assert.Equal(["a", "b"], manager.Servers.Select(s => s.Name));
+        Assert.All(manager.Servers, s => Assert.Equal(McpStatus.Connected, s.Status));
+        Assert.Equal(3, Connections);
+    }
+
+    [Fact]
+    public async Task ADisabledServerStaysOffAfterAReload()
+    {
+        manager.Start();
+        await Settled();
+        manager.Disable(manager.Servers[0]);
+
+        manager.Reload([Config("fake")]);
+        await Settled();
+
+        Assert.Equal(McpStatus.Disabled, manager.Servers[0].Status);
+        Assert.Equal(1, Connections);
+    }
+
+    [Fact]
+    public void ADisabledServerIsNotStarted()
+    {
+        manager.Disable(manager.Servers[0]);
+
+        manager.Start();
+
+        Assert.Equal(0, Connections);
+        Assert.Equal(McpStatus.Disabled, manager.Servers[0].Status);
+    }
+
+    [Fact]
+    public void ToolsCanLeaveTheToolBox()
+    {
+        var tools = new ToolBox([]);
+        var server = new McpServer(Config("fake"));
+        tools.Add([new McpTool(server, new McpToolInfo("add", "", new JsonObject()))]);
+
+        tools.Remove(t => t is McpTool m && m.Server.Name == "fake");
+
+        Assert.Empty(tools.Specs);
+    }
+
+    [Theory]
+    [InlineData("/mcp", "")]
+    [InlineData("/mcp reload", "reload")]
+    public void McpTakesAWordAfterIt(string text, string argument)
+    {
+        Assert.Equal(Command.Mcp, Commands.Parse(text));
+        Assert.Equal(argument, Commands.Argument(text));
+    }
+}
+
+// Disabling a server sticks: "disabled": true in its entry, in the file it came from.
+public sealed class McpDisabledTests : IAsyncDisposable
+{
+    private readonly string folder = Directory.CreateTempSubdirectory("hxtcode-mcp-").FullName;
+    private readonly List<FakeMcpServer> fakes = [];
+    private McpManager? manager;
+
+    private string File(string name, string text)
+    {
+        string path = Path.Combine(folder, name);
+        System.IO.File.WriteAllText(path, text);
+        return path;
+    }
+
+    private McpManager Manager(IReadOnlyList<McpServerConfig> configs) => manager = new(configs, _ => {
+        var fake = new FakeMcpServer();
+        lock (fakes)
+            fakes.Add(fake);
+        return fake.Transport;
+    });
+
+    public async ValueTask DisposeAsync()
+    {
+        manager?.Dispose();
+        foreach (FakeMcpServer fake in fakes)
+            await fake.DisposeAsync();
+        Directory.Delete(folder, true);
+    }
+
+    [Fact]
+    public void AServerCanBeDisabledInTheFile()
+    {
+        string path = File("mcp.json", """{"mcpServers": {"a": {"command": "x", "disabled": true}, "b": {"command": "y"}}}""");
+
+        var servers = McpConfig.Read(path);
+
+        Assert.True(servers[0].Disabled);
+        Assert.False(servers[1].Disabled);
+        Assert.All(servers, s => Assert.Equal(path, s.Source));
+    }
+
+    [Fact]
+    public void SettingItWritesTheEntryAndKeepsTheRest()
+    {
+        string path = File("mcp.json", """{"mcpServers": {"a": {"command": "x", "args": ["1"]}, "b": {"url": "http://h/mcp"}}, "other": 1}""");
+
+        McpConfig.SetDisabled(path, "a", true);
+        var on = McpConfig.Read(path);
+        McpConfig.SetDisabled(path, "a", false);
+        var off = McpConfig.Read(path);
+
+        Assert.True(on[0].Disabled);
+        Assert.Equal(["1"], on[0].Args);
+        Assert.False(on[1].Disabled);
+        Assert.False(off[0].Disabled);
+        Assert.DoesNotContain("disabled", System.IO.File.ReadAllText(path));
+        Assert.Contains("\"other\": 1", System.IO.File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task ADisabledServerFromTheFileIsNotStarted()
+    {
+        string path = File("mcp.json", """{"mcpServers": {"a": {"command": "x", "disabled": true}}}""");
+        McpManager mcp = Manager(McpConfig.Read(path));
+
+        mcp.Start();
+        await mcp.Started;
+
+        Assert.Equal(McpStatus.Disabled, mcp.Servers[0].Status);
+        Assert.Empty(fakes);
+    }
+
+    [Fact]
+    public async Task DisablingAndEnablingWriteTheFile()
+    {
+        string path = File("mcp.json", """{"mcpServers": {"a": {"command": "x"}}}""");
+        McpManager mcp = Manager(McpConfig.Read(path));
+        mcp.Start();
+        await mcp.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+        mcp.Disable(mcp.Servers[0]);
+        Assert.True(McpConfig.Read(path)[0].Disabled);
+
+        mcp.Enable(mcp.Servers[0]);
+        await mcp.Started.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(McpConfig.Read(path)[0].Disabled);
+        Assert.Equal(McpStatus.Connected, mcp.Servers[0].Status);
+    }
+
+    [Fact]
+    public async Task EnabledInTheFileThenReloadedItStarts()
+    {
+        string path = File("mcp.json", """{"mcpServers": {"a": {"command": "x", "disabled": true}}}""");
+        McpManager mcp = Manager(McpConfig.Read(path));
+        mcp.Start();
+
+        McpConfig.SetDisabled(path, "a", false);
+        mcp.Reload(McpConfig.Read(path));
+        await mcp.Started.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(McpStatus.Connected, mcp.Servers[0].Status);
+    }
+}

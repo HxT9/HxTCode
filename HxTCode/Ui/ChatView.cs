@@ -1141,52 +1141,98 @@ internal sealed class ChatView
             cancel, () => ShowDetails("MCP · " + tool.Spec.Name, $"server {tool.Server.Name} · tool {tool.Info.Name}", lines), HideDetails);
     }
 
-    // A server connected (its tools join the model's) or failed (a toast says so).
+    // A server connected (its tools join the model's), failed (a toast says so), or stopped (its tools leave).
     private void McpChanged(McpServer server)
     {
+        tools.Remove(t => t is McpTool tool && tool.Server.Name == server.Name);
         if (server.Status == McpStatus.Connected)
             tools.Add(server.Tools);
         else if (server.Status == McpStatus.Failed)
             tui.Post(() => tui.Toast($"MCP server {server.Name} failed · /mcp for details", 4000, palette.Error));
     }
 
-    // /mcp: the servers and how they are; picking one lists its tools (or why it failed).
-    public void OpenMcp()
+    // /mcp: the servers and how they are; picking one shows it and what can be done with it.
+    // "/mcp reload" reads the config files again.
+    public void OpenMcp(string argument = "")
     {
+        if (argument.Equals("reload", StringComparison.OrdinalIgnoreCase)) {
+            ReloadMcp();
+            return;
+        }
+        if (argument.Length > 0) {
+            tui.Toast("/mcp shows the servers, /mcp reload reads the config again");
+            return;
+        }
         IReadOnlyList<McpServer> servers = mcp.Servers;
         if (servers.Count == 0) {
-            tui.Toast($"No MCP servers. Add them to {userMcpPath} or .mcp.json in the project.", 6000);
+            tui.Toast($"No MCP servers. Add them to {userMcpPath} or .mcp.json in the project, then /mcp reload.", 6000);
             return;
         }
         int width = servers.Max(s => s.Name.Length);
-        OpenPicker("MCP servers · Enter: tools · Esc: close", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
+        OpenPicker("MCP servers · Enter: open · Esc: close", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
             index => OpenMcpServer(servers[index]));
+    }
+
+    private void ReloadMcp()
+    {
+        IReadOnlyList<McpServerConfig> configs = McpConfig.Load(userMcpPath, Path.Combine(workspace.Root, ".mcp.json"));
+        tools.Remove(t => t is McpTool);
+        mcp.Reload(configs);
+        tui.Toast(configs.Count == 0 ? "MCP config read again: no servers"
+            : $"MCP config read again: {ReadFileTool.Plural(configs.Count, "server")} · /mcp shows them", 3000);
     }
 
     private static string McpState(McpServer server) => server.Status switch {
         McpStatus.Connected => "connected · " + ReadFileTool.Plural(server.Tools.Count, "tool"),
         McpStatus.Failed => "failed: " + Shorten((server.Error ?? "").Split('\n')[0], 60),
+        McpStatus.Disabled => "disabled",
         _ => "connecting…",
     };
 
+    // A server: where it is and how it is, then what can be done with it.
     private void OpenMcpServer(McpServer server)
     {
-        switch (server.Status) {
-        case McpStatus.Failed:
-            OpenPicker($"{server.Name} · failed · Esc: close", (server.Error ?? "").Split('\n'), 0, _ => { });
-            break;
-        case McpStatus.Connecting:
-            tui.Toast($"{server.Name} is still connecting");
-            break;
-        default:
-            var list = server.Tools;
-            int width = list.Count == 0 ? 0 : list.Max(t => t.Info.Name.Length);
-            OpenPicker($"{server.Name} · {ReadFileTool.Plural(list.Count, "tool")} · Esc: close",
-                list.Count == 0 ? ["(no tools)"]
-                    : list.Select(t => t.Info.Name.PadRight(width) + "  " + Shorten(t.Info.Description.Split('\n')[0].Trim(), 70)),
-                0, _ => { });
-            break;
+        McpServerConfig config = server.Config;
+        string where = config.Kind == McpKind.Http ? config.Url : string.Join(" ", [config.Command, .. config.Args]);
+        (string, int)[] lines = [(McpState(server).Split(':')[0], server.Status == McpStatus.Failed ? palette.Error : palette.Dim),
+            .. server.Status == McpStatus.Failed ? (server.Error ?? "").Split('\n').Select(line => (line, palette.Dim)) : []];
+        ShowDetails($"MCP · {server.Name}", where, lines);
+        var actions = new List<(string Label, Action Run)>();
+        if (server.Status == McpStatus.Connected)
+            actions.Add(("View tools", () => OpenMcpTools(server)));
+        if (server.Status == McpStatus.Disabled)
+            actions.Add(("Enable", () => {
+                string? problem = mcp.Enable(server);
+                tui.Toast(problem == null ? $"Connecting to {server.Name}…" : $"Connecting, but couldn't save it: {problem}",
+                    problem == null ? 1500 : 5000, problem == null ? Colors.Default : palette.Error);
+            }));
+        else {
+            actions.Add(("Reconnect", () => {
+                mcp.Reconnect(server);
+                tui.Toast($"Connecting to {server.Name} again…", 1500);
+            }));
+            actions.Add(("Disable", () => {
+                string? problem = mcp.Disable(server);
+                tui.Toast(problem == null ? $"Disabled {server.Name}: its tools are gone until you enable it"
+                    : $"Disabled until HxTCode closes, couldn't save it: {problem}", problem == null ? 2500 : 5000,
+                    problem == null ? Colors.Default : palette.Error);
+            }));
         }
+        actions.Add(("Back to the list", () => OpenMcp()));
+        OpenPicker($"{server.Name} · Enter: pick · Esc: close", actions.Select(a => a.Label), 0, index => {
+            HideDetails();
+            actions[index].Run();
+        }, HideDetails);
+    }
+
+    private void OpenMcpTools(McpServer server)
+    {
+        var list = server.Tools;
+        int width = list.Count == 0 ? 0 : list.Max(t => t.Info.Name.Length);
+        OpenPicker($"{server.Name} · {ReadFileTool.Plural(list.Count, "tool")} · Enter: back · Esc: close",
+            list.Count == 0 ? ["(no tools)"]
+                : list.Select(t => t.Info.Name.PadRight(width) + "  " + Shorten(t.Info.Description.Split('\n')[0].Trim(), 70)),
+            0, _ => OpenMcpServer(server));
     }
 
     private const int DetailRows = 15;

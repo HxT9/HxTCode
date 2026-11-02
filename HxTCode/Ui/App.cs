@@ -336,7 +336,7 @@ internal sealed class App
             chat.Compact(settings.Connection, Commands.Argument(text));
             break;
         case Command.Mcp:
-            chat.OpenMcp();
+            chat.OpenMcp(Commands.Argument(text));
             break;
         case Command.Quit:
             tui.Stop();

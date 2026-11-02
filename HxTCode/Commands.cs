@@ -10,11 +10,11 @@ public static class Commands
         ("resume", "Go back to a saved conversation", Command.Resume),
         ("jobs", "Commands running in the background", Command.Jobs),
         ("compact", "Summarize the conversation to free context (/compact focus...)", Command.Compact),
-        ("mcp", "MCP servers and their tools", Command.Mcp),
+        ("mcp", "MCP servers: tools, reconnect, disable (/mcp reload: read the config again)", Command.Mcp),
         ("quit", "Leave (Ctrl+C)", Command.Quit),
     ];
 
-    // "/name" (spaces around it are fine); /compact may have text after it. None when the text
+    // "/name" (spaces around it are fine); /compact and /mcp may have text after it. None when the text
     // isn't a command at all.
     public static Command Parse(string text)
     {
@@ -24,7 +24,7 @@ public static class Commands
         string name = Name(trimmed);
         bool more = name.Length < trimmed.Length - 1;
         foreach (var entry in All)
-            if (string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase) && (!more || entry.Command == Command.Compact))
+            if (string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase) && (!more || entry.Command is Command.Compact or Command.Mcp))
                 return entry.Command;
         return Command.Unknown;
     }
