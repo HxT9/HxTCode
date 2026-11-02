@@ -354,7 +354,8 @@ public sealed class ChatSessionEventTests
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
 
-        Assert.Equal("[monitor 1] boom", Assert.Single(session.Messages).Content);
+        // The event stays, and the answer to it says it was stopped.
+        Assert.Equal(["[monitor 1] boom", ChatSession.StoppedBeforeAnswering], session.Messages.Select(m => m.Content));
     }
 
     [Fact]

@@ -109,19 +109,29 @@ public class ChatSessionTests
         Assert.Equal([new(ChatRole.User, "hello"), new(ChatRole.Assistant, "Hi")], session.Messages);
     }
 
+    // Regression: stopped while it only thought, the prompt was dropped (the model never saw it, and
+    // Esc couldn't go back to it). It stays, with a note that the answer was stopped.
     [Fact]
-    public async Task StoppingWhileOnlyThinkingKeepsNothing()
+    public async Task StoppingWhileOnlyThinkingKeepsThePrompt()
     {
         var session = new ChatSession();
         using var cancel = new CancellationTokenSource();
         var connection = new FakeConnection { Thoughts = ["hmm"], HangAfter = true };
+        var added = new List<SessionEntry>();
+        session.Added += added.Add;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => {
             await foreach (ChatChunk _ in session.SendAsync(connection, "hi", cancel.Token))
                 cancel.Cancel();
         });
 
-        Assert.Empty(session.Messages);
+        Assert.Equal([new(ChatRole.User, "hi"), new(ChatRole.Assistant, ChatSession.StoppedBeforeAnswering)], session.Messages);
+        Assert.Equal(2, added.Count);
+        // What it thought stays on screen (and in the saved session).
+        Assert.Equal("hmm", added[1].Thinking);
+
+        await Streams.Collect(session.SendAsync(new FakeConnection("ok"), "again"));
+        Assert.Equal(["hi", ChatSession.StoppedBeforeAnswering, "again", "ok"], session.Messages.Select(m => m.Content));
     }
 
     [Fact]
@@ -164,7 +174,7 @@ public class ChatSessionTests
     }
 
     [Fact]
-    public async Task StoppingBeforeAnyTextKeepsNothing()
+    public async Task StoppingBeforeAnyTextKeepsThePrompt()
     {
         var session = new ChatSession();
         using var cancel = new CancellationTokenSource();
@@ -173,7 +183,7 @@ public class ChatSessionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             Streams.Collect(session.SendAsync(new FakeConnection { HangAfter = true }, "hi", cancel.Token)));
 
-        Assert.Empty(session.Messages);
+        Assert.Equal([new(ChatRole.User, "hi"), new(ChatRole.Assistant, ChatSession.StoppedBeforeAnswering)], session.Messages);
     }
 
     [Fact]

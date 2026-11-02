@@ -16,6 +16,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // One prompt can't keep the model busy forever.
     public const int MaxSteps = 25;
 
+    // What the model said when the user stopped it before it said anything.
+    public const string StoppedBeforeAnswering = "(stopped by the user before answering)";
+
     private readonly List<ChatMessage> messages = [];
 
     public IReadOnlyList<ChatMessage> Messages => messages;
@@ -299,14 +302,16 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             running = null;
             Count();
             if (!keep && cancel.IsCancellationRequested) {
-                // Keep what was said before the stop, so the next prompt can go on from there.
-                if (answer.Length > 0) {
-                    turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString()));
+                // Keep what was said before the stop, so the next prompt can go on from there (and Esc
+                // can go back to it). Stopped before it said anything, a note says so.
+                if (thinkingSince != 0)
+                    thought += Stopwatch.GetElapsedTime(thinkingSince);
+                if (answer.Length > 0 || turn[^1].Role == ChatRole.User) {
+                    turn.Add(new ChatMessage(ChatRole.Assistant, answer.Length > 0 ? answer.ToString() : StoppedBeforeAnswering));
                     Answered();
                 }
                 AnswerUnrun(turn, "Not run: stopped by the user.");
-                // Events are kept even when the model never got to them.
-                keep = turn.Count > 1 || events.Count > 0;
+                keep = true;
             }
             if (keep) {
                 messages.AddRange(turn);
