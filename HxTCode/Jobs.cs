@@ -4,7 +4,8 @@ using System.Text;
 
 namespace HxTCode;
 
-// A command running in the background (run_command with background, or the user's "!command &").
+// A command running in the background (run_command with background, the user's "!command &", or
+// one Ctrl+B moved there).
 // Its output is kept in memory (the last MaxKept characters) and written whole to a log file.
 public sealed class Job
 {
@@ -55,12 +56,14 @@ public sealed class Job
         }
     }
 
-    internal void Start() => Done = Task.Run(RunAsync);
+    // `running` is a command already going (moved from the foreground); null starts it here.
+    internal void Start(Func<CancellationToken, Task<ShellRun>>? running = null) =>
+        Done = Task.Run(() => RunAsync(running ?? (cancel => Shell.RunAsync(Command, Folder, Append, cancel))));
 
-    private async Task RunAsync()
+    private async Task RunAsync(Func<CancellationToken, Task<ShellRun>> running)
     {
         try {
-            ShellRun run = await Shell.RunAsync(Command, Folder, Append, stop.Token);
+            ShellRun run = await running(stop.Token);
             ExitCode = run.ExitCode;
         }
         catch (OperationCanceledException) {
@@ -77,7 +80,7 @@ public sealed class Job
         Ended?.Invoke(this);
     }
 
-    private void Append(string piece)
+    internal void Append(string piece)
     {
         lock (kept) {
             kept.Append(piece);
@@ -222,6 +225,68 @@ internal static partial class KillOnClose
     private static partial bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
 }
 
+// A command the caller waits for, that Ctrl+B can move to the background: until then `output` gets
+// what it says; after, a job does (with what it said before), and Stop no longer reaches it.
+public sealed class ForegroundRun
+{
+    private readonly object gate = new();
+    private readonly Action<string> output;
+    private readonly Shell.HeadTail said = new(Shell.MaxOutput);
+    private readonly CancellationTokenSource stop = new();
+    private readonly TaskCompletionSource<Job> moved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Job? job;
+
+    public string Command { get; }
+    public string Folder { get; }
+    // Ends with the command (or throws when stopped here).
+    public Task<ShellRun> Done { get; }
+    // The job it became.
+    public Task<Job> Moved => moved.Task;
+
+    internal ForegroundRun(string command, string folder, Action<string> output)
+    {
+        Command = command;
+        Folder = folder;
+        this.output = output;
+        Done = Shell.RunAsync(command, folder, Piece, stop.Token);
+    }
+
+    private void Piece(string piece)
+    {
+        lock (gate) {
+            if (job != null) {
+                job.Append(piece);
+                return;
+            }
+            said.Append(piece);
+            output(piece);
+        }
+    }
+
+    // Stops it, unless it's a job now.
+    public void Stop()
+    {
+        lock (gate)
+            if (job == null)
+                stop.Cancel();
+    }
+
+    // Null when it ended (or moved) already.
+    internal Job? MoveTo(Func<Action<Job>, Func<CancellationToken, Task<ShellRun>>, Job> add)
+    {
+        lock (gate) {
+            if (job != null || Done.IsCompleted)
+                return null;
+            job = add(started => started.Append(said.ToString()), cancel => {
+                cancel.Register(stop.Cancel);
+                return Done;
+            });
+        }
+        moved.TrySetResult(job);
+        return job;
+    }
+}
+
 // The background commands of this run of HxTCode. They all stop when it closes.
 public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
 {
@@ -244,7 +309,9 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
     public int Running => All.Count(j => j.Running);
 
     // `before` gets the job before it starts, to listen to all of its output.
-    public Job Start(string command, string folder, Action<Job>? before = null)
+    public Job Start(string command, string folder, Action<Job>? before = null) => Add(command, folder, before, null);
+
+    private Job Add(string command, string folder, Action<Job>? before, Func<CancellationToken, Task<ShellRun>>? running)
     {
         Job job;
         lock (all) {
@@ -258,9 +325,40 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
             Changed?.Invoke();
         };
         before?.Invoke(job);
-        job.Start();
+        job.Start(running);
         Changed?.Invoke();
         return job;
+    }
+
+    private readonly List<ForegroundRun> foreground = [];
+
+    // Runs `command` where the caller waits for it, with `output` getting what it says, until Ctrl+B
+    // (MoveToBackground) makes it a job.
+    public ForegroundRun RunHere(string command, string folder, Action<string> output)
+    {
+        var run = new ForegroundRun(command, folder, output);
+        lock (foreground)
+            foreground.Add(run);
+        run.Done.ContinueWith(_ => {
+            lock (foreground)
+                foreground.Remove(run);
+        }, TaskScheduler.Default);
+        return run;
+    }
+
+    // Every command running in the foreground goes on as a job; the new jobs (none when nothing ran).
+    public IReadOnlyList<Job> MoveToBackground()
+    {
+        List<ForegroundRun> running;
+        lock (foreground) {
+            running = foreground.ToList();
+            foreground.Clear();
+        }
+        var moved = new List<Job>();
+        foreach (ForegroundRun run in running)
+            if (run.MoveTo((before, going) => Add(run.Command, run.Folder, before, going)) is { } job)
+                moved.Add(job);
+        return moved;
     }
 
     public Job? Get(int id)

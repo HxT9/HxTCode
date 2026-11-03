@@ -16,12 +16,18 @@ internal enum NotifyFlags { None = 0, Bell = 1, System = 2 }
 internal static class Keys
 {
     public const int CtrlC = 0x03;
+    public const int CtrlB = 0x02;
     public const int Esc = 0x1B;
     public const int Up = 0x110000;
     public const int Down = 0x110001;
     public const int Tab = '\t';
     // In UiEvent.Modifiers.
     public const int Shift = 1;
+    public const int Ctrl = 4;
+
+    // The control char, or b with Ctrl (terminals that report keys whole).
+    public static bool IsCtrlB(int key, int modifiers) =>
+        key == CtrlB || ((key == 'b' || key == 'B') && (modifiers & Ctrl) != 0);
 }
 
 internal static class Colors

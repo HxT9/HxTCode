@@ -15,6 +15,7 @@ public static class Help
         text.Append("- **Shift+Tab** changes what the tools may do without asking.\n");
         text.Append("- **Down** from the prompt goes to the subagents: **Enter** opens one's chat (you can write to it), " +
             "**x** twice stops it, **Esc** goes back.\n");
+        text.Append("- **Ctrl+B** moves the command running now (a `!command` or the model's) to the background, as a job.\n");
         text.Append("- **Ctrl+C** copies the selection; twice with nothing selected quits.\n");
 
         text.Append("\n**Commands**\n");

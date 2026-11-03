@@ -56,7 +56,12 @@ internal sealed class ChatView
     private readonly List<long> shaded = [];
     private bool shellMode;
     // A list above the prompt to pick from: the history, the saved sessions.
-    public long Picker { get; }
+    // The open picker's list: the one above the prompt, or the one in the job bar's place.
+    public long Picker => atBottom ? bottomPicker : topPicker;
+    private readonly long topPicker;
+    private long bottomPicker;
+    // The picker opens in the job bar's place (a list opened from the bar, and what follows from it).
+    private bool atBottom;
     public bool PickerOpen => onPick != null;
     // The "/" list: built-in commands and the user's own.
     public long CommandPicker { get; }
@@ -193,10 +198,7 @@ internal sealed class ChatView
         tui.SetFocusable(planView, false);
         tui.SetVisible(planView, false);
 
-        Picker = tui.List(parent);
-        tui.SetBorder(Picker, true);
-        tui.ListFilterable(Picker, true);
-        tui.SetVisible(Picker, false);
+        topPicker = NewPicker(parent);
 
         // The prompt on a shaded box, with an empty shaded row above and below it.
         promptBox = tui.Panel(parent);
@@ -903,7 +905,8 @@ internal sealed class ChatView
         }
 
         MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
-        long output = ShellMessage(command);
+        long output = ShellMessage(command, out long message);
+        long hint = BackgroundHint(tui, message, palette);
         string folder = shellFolder;
         tui.SetText(Spinner, "Running... (Esc to stop)");
         tui.SetVisible(Spinner, true);
@@ -914,10 +917,17 @@ internal sealed class ChatView
         ChatSession running = session;
         _ = Task.Run(async () => {
             ShellRun? run = null;
+            Job? moved = null;
             string? error = null;
             try {
-                run = await Shell.RunAsync(command, folder,
-                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))), cancel.Token);
+                ForegroundRun here = jobs.RunHere(command, folder,
+                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))));
+                using (cancel.Token.Register(here.Stop))
+                    await Task.WhenAny(here.Done, here.Moved);
+                if (here.Moved.IsCompleted)
+                    moved = here.Moved.Result;
+                else
+                    run = await here.Done;
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
                 error = "(stopped)";
@@ -926,11 +936,16 @@ internal sealed class ChatView
                 error = e.Message;
             }
             tui.Post(() => {
+                tui.Destroy(hint);
                 if (run != null) {
                     TurnEnded?.Invoke(TurnEnd.CommandDone);
                     running.AddShell(run);
                     ShowExitCode(output, run.ExitCode);
                     MoveShell(Shell.NextFolder(folder, run.EndedIn, workspace), output);
+                }
+                else if (moved != null) {
+                    TurnEnded?.Invoke(TurnEnd.CommandDone);
+                    tui.AppendStyled(output, $"\nMoved to the background as job {moved.Id} · /jobs shows its output", palette.Dim, Dim);
                 }
                 else
                     tui.AppendStyled(output, "\n" + error, palette.Error);
@@ -944,6 +959,14 @@ internal sealed class ChatView
                 EventsWaiting();
             });
         });
+    }
+
+    // Ctrl+B: the commands running now (a "!command", the model's run_command) go on as jobs.
+    public void MoveToBackground()
+    {
+        IReadOnlyList<Job> moved = jobs.MoveToBackground();
+        tui.Toast(moved.Count == 0 ? "No command running to move to the background"
+            : $"Moved to the background: {string.Join(", ", moved.Select(j => $"job {j.Id}"))} · /jobs shows them", 3000);
     }
 
     // "!command &": runs in the background, as a job (/jobs shows it). The model isn't told.
@@ -1079,13 +1102,24 @@ internal sealed class ChatView
     }
 
     // "$ command" and, below it, the output (the returned text view).
-    private long ShellMessage(string command)
+    private long ShellMessage(string command) => ShellMessage(command, out _);
+
+    private long ShellMessage(string command, out long message)
     {
-        long message = Add(tui.Message(Log, "shell", palette.Shell), "");
+        message = Add(tui.Message(Log, "shell", palette.Shell), "");
         long text = tui.TextView(message);
         tui.SetFocusable(text, false);
         tui.AppendStyled(text, "$ " + command, palette.Shell, attrs: 1);
         return text;
+    }
+
+    // Under a command while it runs.
+    private static long BackgroundHint(Tui tui, long parent, Palette palette)
+    {
+        long hint = tui.TextView(parent);
+        tui.SetFocusable(hint, false);
+        tui.AppendStyled(hint, "(Ctrl+B to run in background)", palette.Dim, Dim);
+        return hint;
     }
 
     private void AppendOutput(long text, string piece)
@@ -1146,7 +1180,11 @@ internal sealed class ChatView
             public long View { get; } = view;
             public string Title { get; } = title;
             public long Output { get; set; }
+            // "(Ctrl+B to run in background)", under the output while it runs.
+            public long Hint { get; set; }
             public int Lines { get; set; }
+            // A command the model waits for: open from the start, the output in a box of up to OutputRows.
+            public bool Command { get; init; }
             public int Shown { get; set; }
         }
 
@@ -1157,8 +1195,40 @@ internal sealed class ChatView
             long card = tui.Expander(message, "… " + title);
             tui.ExpanderMarkColor(card, palette.User);
             tui.SetFocusable(card, false);
-            tools[call.Id] = new Card(card, title);
+            string? command = ForegroundCommand(call);
+            tools[call.Id] = new Card(card, title) { Command = command != null };
+            if (command == null)
+                return;
+            tui.Expand(card, true);
+            long line = tui.TextView(card);
+            tui.SetFocusable(line, false);
+            tui.AppendStyled(line, "$ " + command.ReplaceLineEndings(" ⏎ "), palette.Shell);
+            tools[call.Id].Output = tui.TextView(card);
+            tui.SetFocusable(tools[call.Id].Output, false);
+            tui.SetSize(tools[call.Id].Output, 0);
+            tools[call.Id].Hint = BackgroundHint(tui, card, palette);
         }
+
+        // The command line of a run_command the model waits for; null for anything else.
+        private static string? ForegroundCommand(ToolCall call)
+        {
+            if (call.Name != "run_command")
+                return null;
+            try {
+                var arguments = System.Text.Json.Nodes.JsonNode.Parse(call.Arguments) as System.Text.Json.Nodes.JsonObject;
+                if (arguments == null || ToolBox.Flag(arguments, "background"))
+                    return null;
+                return ToolBox.Text(arguments, "command")?.Trim();
+            }
+            catch (System.Text.Json.JsonException) {
+                return null;
+            }
+        }
+
+        // Rows a command's output box takes: as many as its lines, up to OutputRows (then it scrolls).
+        private const int OutputRows = 9;
+
+        private void FitOutput(Card card, int lines) => tui.SetSize(card.Output, Math.Clamp(lines, 1, OutputRows));
 
         public void ToolOutput(string id, string piece)
         {
@@ -1172,15 +1242,33 @@ internal sealed class ChatView
                 card.Output = tui.TextView(card.View);
                 tui.SetFocusable(card.Output, false);
             }
+            // The newline goes before the next line, not after this one: no empty row at the end.
+            string text = card.Shown + piece.Length > LiveChars ? "… (more output)" : piece.EndsWith('\n') ? piece[..^1] : piece;
+            tui.AppendStyled(card.Output, (card.Shown > 0 ? "\n" : "") + text, palette.Dim);
             card.Shown += piece.Length;
-            tui.AppendStyled(card.Output, card.Shown > LiveChars ? "… (more output)\n" : piece, palette.Dim);
+            if (card.Command)
+                FitOutput(card, card.Lines);
         }
 
         public void EndTool(ToolCall call, ToolResult result)
         {
             if (!tools.Remove(call.Id, out Card? card))
                 return;
+            if (card.Hint != 0)
+                tui.Destroy(card.Hint);
             tui.SetTitle(card.View, $"{(result.Ok ? "✓" : "✗")} {card.Title} · {result.Summary}");
+            // A command's card folds once it's done (or moved): its output stays inside, a click away.
+            // Only a command that said nothing (or never ran) gets the result put in.
+            if (card.Command)
+                tui.Expand(card.View, false);
+            if (card.Command && card.Shown > 0)
+                return;
+            if (card.Command) {
+                string text = result.Ok ? "(no output)" : result.Text.TrimEnd('\n');
+                tui.AppendStyled(card.Output, text, result.Ok ? palette.Dim : palette.Error);
+                FitOutput(card, text.Split('\n').Length);
+                return;
+            }
             long output = card.Output;
             if (output == 0) {
                 output = tui.TextView(card.View);
@@ -1194,8 +1282,13 @@ internal sealed class ChatView
         // The answer was stopped: tools still running (or waiting for an OK) say so.
         public void StopTools()
         {
-            foreach (Card card in tools.Values)
+            foreach (Card card in tools.Values) {
+                if (card.Hint != 0)
+                    tui.Destroy(card.Hint);
+                if (card.Command)
+                    tui.Expand(card.View, false);
                 tui.SetTitle(card.View, $"✗ {card.Title} · stopped");
+            }
             tools.Clear();
         }
 
@@ -1427,6 +1520,7 @@ internal sealed class ChatView
         JobBar = tui.Buttons(parent);
         tui.SetSize(JobBar, 1);
         tui.SetVisible(JobBar, false);
+        bottomPicker = NewPicker(parent);
         jobs.Changed += () => tui.Post(ShowJobBar);
         monitors.Changed += () => tui.Post(ShowJobBar);
     }
@@ -1443,7 +1537,7 @@ internal sealed class ChatView
         tui.ListClear(JobBar);
         foreach (BackgroundItem item in background)
             tui.ListAdd(JobBar, item.Label);
-        tui.SetVisible(JobBar, background.Count > 0 && shown);
+        tui.SetVisible(JobBar, background.Count > 0 && shown && !(atBottom && PickerOpen));
         if (background.Count == 0 && onJobBar)
             LeaveJobBar();
     }
@@ -1465,12 +1559,13 @@ internal sealed class ChatView
         tui.Focus(Prompt);
     }
 
-    // Enter on the bar: the list of jobs, or of monitors.
+    // Enter on the bar: the list of jobs, or of monitors, where the bar is.
     public void OpenBackground(int index)
     {
         onJobBar = false;
         if (index < 0 || index >= background.Count)
             return;
+        atBottom = true;
         if (background[index].Kind == BackgroundKind.Monitors)
             OpenMonitorList();
         else
@@ -1841,6 +1936,9 @@ internal sealed class ChatView
             shown?.Invoke();
             // The model waits on the user now; once they answer, it works again.
             TurnEnded?.Invoke(TurnEnd.Asking);
+            // Questions go above the prompt: a list open in the job bar's place closes.
+            if (atBottom)
+                ClosePicker();
             asked = OpenPicker(title, rows, 0,
                 index => {
                     closed?.Invoke();
@@ -1869,9 +1967,20 @@ internal sealed class ChatView
     // Counts the pickers opened, so a late close only closes its own.
     private int pickerId;
 
+    private long NewPicker(long parent)
+    {
+        long list = tui.List(parent);
+        tui.SetBorder(list, true);
+        tui.ListFilterable(list, true);
+        tui.SetVisible(list, false);
+        return list;
+    }
+
     // `dismissed` runs when it closes without a pick.
     private int OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
     {
+        if (atBottom)
+            tui.SetVisible(JobBar, false);
         tui.ListClear(Picker);
         int count = 0;
         foreach (string row in rows) {
@@ -1905,6 +2014,11 @@ internal sealed class ChatView
         tui.SetVisible(Picker, false);
         tui.Focus(Prompt);
         pick?.Invoke(index);
+        // Nothing followed (another list, details): the bar comes back.
+        if (atBottom && !PickerOpen) {
+            atBottom = false;
+            ShowJobBar();
+        }
     }
 
     private void ClosePicker() => Pick(-1);

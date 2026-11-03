@@ -60,26 +60,47 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
     }
 
     // Runs it; `output` gets the output as it comes. Running out of time stops it, and what it said
-    // so far comes back. Stopping the answer stops it too (and throws).
+    // so far comes back. Stopping the answer stops it too (and throws). With jobs, Ctrl+B can move it
+    // to the background: then the model hears the job's id and what it said so far.
     public async Task<ToolResult> RunAsync(CommandPlan plan, Action<string>? output, CancellationToken cancel)
     {
         var text = new Shell.HeadTail(Shell.MaxOutput);
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timer.CancelAfter(plan.Timeout);
+        void Said(string piece)
+        {
+            lock (text)
+                text.Append(piece);
+            output?.Invoke(piece);
+        }
         int? exitCode = null;
+        Job? moved = null;
         try {
-            ShellRun run = await Shell.RunAsync(plan.Command, plan.Folder, piece => {
-                lock (text)
-                    text.Append(piece);
-                output?.Invoke(piece);
-            }, timer.Token);
-            exitCode = run.ExitCode;
+            ShellRun run;
+            if (jobs == null)
+                run = await Shell.RunAsync(plan.Command, plan.Folder, Said, timer.Token);
+            else {
+                ForegroundRun here = jobs.RunHere(plan.Command, plan.Folder, Said);
+                using (timer.Token.Register(here.Stop))
+                    await Task.WhenAny(here.Done, here.Moved);
+                if (here.Moved.IsCompleted) {
+                    moved = here.Moved.Result;
+                    moved.ForModel = true;
+                }
+                run = moved == null ? await here.Done : null!;
+            }
+            if (moved == null)
+                exitCode = run.ExitCode;
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested) { }
 
         string said;
         lock (text)
             said = text.ToString().TrimEnd('\n');
+        if (moved != null)
+            return new ToolResult($"The user moved it to the background: it goes on as job {moved.Id}. " +
+                $"Read its output with command_output (id {moved.Id}); stop it with stop_command. What it said so far:" +
+                (said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)"), $"moved to job {moved.Id}", true);
         int lines = said.Length == 0 ? 0 : said.Split('\n').Length;
         string head = exitCode is { } code ? $"Exit code {code}." : $"Stopped: it was still running after {(int)plan.Timeout.TotalSeconds} s.";
         string body = said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)";

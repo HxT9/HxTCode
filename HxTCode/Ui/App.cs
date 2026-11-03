@@ -249,6 +249,10 @@ internal sealed class App
             tui.Toast("Copied", 1500);
             return;
         }
+        if (e.Type == EventType.Key && Keys.IsCtrlB(e.Key, e.Modifiers)) {
+            chat.MoveToBackground();
+            return;
+        }
         if (e.Type == EventType.Key && e.Key == Keys.CtrlC) {
             if (chat.Streaming)
                 chat.Stop();

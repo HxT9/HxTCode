@@ -9,10 +9,10 @@ internal static class TestCommands
     public static readonly bool Cmd = ShellProgram.Default.IsCmd;
     // Runs until stopped (a minute at most).
     public static string Slow => Cmd ? "ping -n 60 127.0.0.1 >nul" : "sleep 60";
-    // Says "tick n" every half second or so, `count` times.
+    // Says "tick n" every second or so, `count` times.
     public static string Ticks(int count) => Cmd
         ? $"for /l %i in (1,1,{count}) do @(echo tick %i & ping -n 2 127.0.0.1 >nul)"
-        : $"for i in $(seq 1 {count}); do echo tick $i; sleep 0.5; done";
+        : $"for i in $(seq 1 {count}); do echo tick $i; sleep 1; done";
 
     public static async Task Until(Func<bool> condition, int seconds = 10)
     {
