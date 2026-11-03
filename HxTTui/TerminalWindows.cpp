@@ -185,14 +185,16 @@ bool TerminalWindows::readEvent(TerminalEvent& event, int timeoutMs)
             slice = static_cast<DWORD>(std::min<ULONGLONG>(slice, deadline - now));
         }
 
-        // Wake event first, so interrupt() wins over pending input.
-        HANDLE handles[] = { wakeEvent, in };
+        // Input first: while posts keep coming (a streaming answer), each one wakes the loop, and with
+        // the wake-up first, keys and the mouse waited until the posts stopped. A wake-up left behind
+        // is seen at the next call.
+        HANDLE handles[] = { in, wakeEvent };
         DWORD wait = WaitForMultipleObjects(2, handles, FALSE, slice);
         if (wait == WAIT_TIMEOUT)
             continue;
-        if (wait == WAIT_OBJECT_0)
+        if (wait == WAIT_OBJECT_0 + 1)
             return false;
-        if (wait != WAIT_OBJECT_0 + 1)
+        if (wait != WAIT_OBJECT_0)
             return fail();
 
         // The console has no paste markers: a paste is a burst of keys. Read all of it, then group it.

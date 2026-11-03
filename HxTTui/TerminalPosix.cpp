@@ -212,12 +212,6 @@ bool TerminalPosix::readEvent(TerminalEvent& event, int timeoutMs)
             continue;
         }
 
-        if (fds[0].revents & POLLIN) {
-            drainWakePipe();
-            if (interruptRequested.exchange(false))
-                return false;
-        }
-
         if (fds[1].revents & (POLLIN | POLLHUP)) {
             char bytes[4096];
             ssize_t count = read(STDIN_FILENO, bytes, sizeof(bytes));
@@ -232,6 +226,15 @@ bool TerminalPosix::readEvent(TerminalEvent& event, int timeoutMs)
                 return true;
             }
             parser.feed(std::string_view(bytes, static_cast<size_t>(count)), pending);
+        }
+
+        // Input first: while posts keep coming (a streaming answer), each one wakes the loop, and with
+        // the wake-up first, keys and the mouse waited until the posts stopped. A wake-up left behind
+        // is seen at the next call (the pipe stays readable).
+        if (pending.empty() && (fds[0].revents & POLLIN)) {
+            drainWakePipe();
+            if (interruptRequested.exchange(false))
+                return false;
         }
     }
 
