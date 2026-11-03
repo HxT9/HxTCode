@@ -228,6 +228,8 @@ extern "C" {
 	HXTTUI_API long HxTTui_text_view_create(HxTTuiApp* app, long parent);
 	// Single-line input; Enter raises HXTTUI_EVENT_SUBMIT and clears it.
 	HXTTUI_API long HxTTui_text_box_create(HxTTuiApp* app, long parent);
+	// Hidden: a dot per char on screen, and copying gives nothing (for secrets).
+	HXTTUI_API void HxTTui_text_box_set_hidden(HxTTuiApp* app, long box, int hidden);
 	// Multi-line wrapping input; Enter raises HXTTUI_EVENT_SUBMIT, Shift+Enter / Ctrl+Enter add a newline.
 	// Up/Down on the first/last line reach the app (e.g. for prompt history).
 	HXTTUI_API long HxTTui_text_area_create(HxTTuiApp* app, long parent);

@@ -232,9 +232,12 @@ public:
     int cursorPos() const { return caret; }
     // What Shift+arrows marked, empty when nothing is.
     std::string selectedText() const;
-    std::string copyText() const override { return selectedText(); }
+    std::string copyText() const override { return hidden ? std::string() : selectedText(); }
     bool pastesOnRightClick() const override { return true; }
     bool selectsWithMouse(int, int) const override { return true; }
+
+    // For secrets (an API key): a dot per char on screen, and copying gives nothing.
+    bool hidden = false;
 
     bool focusable() const override { return canFocus; }
     void draw(Painter& painter, bool focused) const override;
@@ -247,8 +250,11 @@ public:
 
 private:
     int viewStart() const;
+    // What's drawn: the text, or as many dots when hidden (same indexes either way).
+    const std::u32string& shown() const;
 
     std::u32string content;
+    mutable std::u32string dots;
     int caret = 0;
     // The selection's other end, -1 when there is none.
     int anchor = -1;

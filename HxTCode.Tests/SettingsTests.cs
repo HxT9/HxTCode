@@ -24,12 +24,13 @@ public sealed class SettingsTests : IDisposable
     [Fact]
     public void SaveAndLoadKeepTheConnectionTypeAndFields()
     {
-        new Settings { Connection = new LocalOpenAiConnection { Url = "http://box:1234", Model = "qwen3:8b" } }.Save(FilePath);
+        new Settings { Connection = new LocalOpenAiConnection { Url = "http://box:1234", Model = "qwen3:8b", ApiKey = "sk-1" } }.Save(FilePath);
 
         var connection = Assert.IsType<LocalOpenAiConnection>(Settings.Load(FilePath).Connection);
 
         Assert.Equal("http://box:1234", connection.Url);
         Assert.Equal("qwen3:8b", connection.Model);
+        Assert.Equal("sk-1", connection.ApiKey);
         Assert.False(File.Exists(FilePath + ".tmp"));
     }
 

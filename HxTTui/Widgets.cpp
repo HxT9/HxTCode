@@ -773,6 +773,14 @@ std::string TextBox::selectedText() const
     return WidgetHelpers::selectedText(content, caret, anchor);
 }
 
+const std::u32string& TextBox::shown() const
+{
+    if (!hidden)
+        return content;
+    dots.assign(content.size(), U'\x2022');
+    return dots;
+}
+
 int TextBox::viewStart() const
 {
     int width = contentRect().width;
@@ -780,10 +788,11 @@ int TextBox::viewStart() const
         return 0;
 
     // Keep the caret inside the visible window, with room for it after the last char.
+    const std::u32string& text = shown();
     if (caret < scrollX)
         scrollX = caret;
-    while (scrollX < caret && Unicode::width(std::u32string_view(content).substr(scrollX, caret - scrollX)) > width - 1)
-        scrollX = static_cast<int>(Unicode::nextCluster(content, scrollX));
+    while (scrollX < caret && Unicode::width(std::u32string_view(text).substr(scrollX, caret - scrollX)) > width - 1)
+        scrollX = static_cast<int>(Unicode::nextCluster(text, scrollX));
     return scrollX;
 }
 
@@ -795,13 +804,14 @@ void TextBox::draw(Painter& painter, bool focused) const
     if (inner.empty())
         return;
 
-    size_t start = std::min<size_t>(viewStart(), content.size());
-    std::u32string_view visible = std::u32string_view(content).substr(start);
+    const std::u32string& text = shown();
+    size_t start = std::min<size_t>(viewStart(), text.size());
+    std::u32string_view visible = std::u32string_view(text).substr(start);
     Painter p = painter.clipped(inner);
     p.text(inner.x, inner.y, Unicode::fit(visible, inner.width), style);
     if (focused && anchor >= 0) {
         size_t from = std::max(start, static_cast<size_t>(std::min(caret, anchor)));
-        drawSelected(p, inner.x, inner.y, content, start, from, static_cast<size_t>(std::max(caret, anchor)), style);
+        drawSelected(p, inner.x, inner.y, text, start, from, static_cast<size_t>(std::max(caret, anchor)), style);
     }
 }
 
@@ -857,8 +867,9 @@ bool TextBox::onPaste(const std::string& utf8, UiEvents&)
 bool TextBox::onMouse(const TerminalEvent& event, UiEvents&)
 {
     Rect inner = contentRect();
-    size_t start = std::min<size_t>(viewStart(), content.size());
-    size_t to = indexAtColumn(content, start, content.size(), std::max(0, event.x - inner.x));
+    const std::u32string& text = shown();
+    size_t start = std::min<size_t>(viewStart(), text.size());
+    size_t to = indexAtColumn(text, start, text.size(), std::max(0, event.x - inner.x));
     return mouseCaret(event, caret, anchor, static_cast<int>(to));
 }
 
@@ -869,7 +880,7 @@ bool TextBox::cursor(int& x, int& y) const
         return false;
 
     int start = viewStart();
-    x = inner.x + Unicode::width(std::u32string_view(content).substr(start, caret - start));
+    x = inner.x + Unicode::width(std::u32string_view(shown()).substr(start, caret - start));
     y = inner.y;
     return true;
 }

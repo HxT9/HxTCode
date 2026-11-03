@@ -350,6 +350,21 @@ public class PermissionSettingsTests
         Assert.Equal("small", judge.Model);
     }
 
+    [Theory]
+    [InlineData("", "sk-1")]
+    [InlineData("http://a:1/v1/", "sk-1")]
+    // Another server never gets the chat's key.
+    [InlineData("http://judge:2", "")]
+    public void TheJudgeKeepsTheChatsKeyOnlyOnTheSameServer(string judgeUrl, string key)
+    {
+        var chat = new LocalOpenAiConnection { Url = "http://a:1", Model = "m", ApiKey = "sk-1" };
+
+        var judge = Assert.IsType<LocalOpenAiConnection>(
+            new PermissionOptions { JudgeUrl = judgeUrl, JudgeModel = "small" }.JudgeConnection(chat));
+
+        Assert.Equal(key, judge.ApiKey);
+    }
+
     [Fact]
     public void TheModeAndJudgeAreSaved()
     {

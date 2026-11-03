@@ -344,6 +344,13 @@ long HxTTui_text_box_create(HxTTuiApp* app, long parent) {
 	return box ? box->id() : 0;
 }
 
+void HxTTui_text_box_set_hidden(HxTTuiApp* app, long box, int hidden) {
+	if (TextBox* view = findAs<TextBox>(app, box)) {
+		view->hidden = hidden != 0;
+		app->ui.markDirty();
+	}
+}
+
 long HxTTui_text_area_create(HxTTuiApp* app, long parent) {
 	if (!app)
 		return 0;

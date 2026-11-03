@@ -7,7 +7,8 @@ namespace HxTCode.Connections;
 
 public sealed class ConnectionException(string message, Exception? inner = null) : Exception(message, inner);
 
-// An OpenAI-compatible server on this machine or the LAN (Ollama, LM Studio, llama.cpp...). No API key.
+// An OpenAI-compatible server: on this machine or the LAN (Ollama, LM Studio, llama.cpp...), or a
+// hosted one with an API key.
 public sealed class LocalOpenAiConnection : IOpenAiConnection
 {
     public const string TypeName = "local-openai";
@@ -24,6 +25,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
 
     public string Url { get; set; } = DefaultUrl;
     public string Model { get; set; } = "";
+    public string ApiKey { get; set; } = "";
 
     [JsonIgnore]
     public string DisplayType => "OpenAI-compatible";
@@ -161,7 +163,8 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         // llama.cpp's /props, next to /v1; with several models it wants the one asked about.
         string url = ApiRoot(Url)[..^3] + "/props" + (Model.Length > 0 ? "?model=" + Uri.EscapeDataString(Model) : "");
         try {
-            using HttpResponseMessage response = await client.GetAsync(url, cancel);
+            using var request = Request(HttpMethod.Get, new Uri(url));
+            using HttpResponseMessage response = await client.SendAsync(request, cancel);
             if (!response.IsSuccessStatusCode)
                 return null;
             JsonNode? props = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel));
@@ -193,7 +196,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
             throw new ConnectionException($"Not a valid URL: {Url}");
 
-        using var request = new HttpRequestMessage(method, uri);
+        using var request = Request(method, uri);
         if (body != null)
             request.Content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
 
@@ -217,6 +220,14 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
             catch (JsonException) { }
             throw new ConnectionException($"{(int)response.StatusCode} {response.ReasonPhrase}: {detail}".TrimEnd(' ', ':'));
         }
+    }
+
+    private HttpRequestMessage Request(HttpMethod method, Uri uri)
+    {
+        var request = new HttpRequestMessage(method, uri);
+        if (ApiKey.Trim() is { Length: > 0 } key)
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        return request;
     }
 
     private static async Task<JsonNode?> ReadJson(HttpResponseMessage response, CancellationToken cancel)

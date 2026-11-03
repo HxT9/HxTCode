@@ -85,6 +85,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_text_box_create")]
     public static partial CLong TextBoxCreate(nint app, CLong parent);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_text_box_set_hidden")]
+    public static partial void TextBoxSetHidden(nint app, CLong box, int hidden);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_text_area_create")]
     public static partial CLong TextAreaCreate(nint app, CLong parent);
 

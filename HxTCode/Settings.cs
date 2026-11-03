@@ -64,14 +64,19 @@ public sealed class PermissionOptions
     public string JudgeModel { get; set; } = "";
 
     // Where the judge lives: the chat's connection, or the same kind with the judge's URL and model.
+    // The chat's API key goes along only to the chat's own server.
     public IConnection JudgeConnection(IConnection chat)
     {
         if (JudgeUrl.Trim().Length == 0 && JudgeModel.Trim().Length == 0)
             return chat;
         var current = chat as IOpenAiConnection;
+        string url = JudgeUrl.Trim() is { Length: > 0 } given ? given : current?.Url ?? LocalOpenAiConnection.DefaultUrl;
+        bool sameServer = current != null && string.Equals(LocalOpenAiConnection.ApiRoot(url),
+            LocalOpenAiConnection.ApiRoot(current.Url), StringComparison.OrdinalIgnoreCase);
         return new LocalOpenAiConnection {
-            Url = JudgeUrl.Trim() is { Length: > 0 } url ? url : current?.Url ?? LocalOpenAiConnection.DefaultUrl,
+            Url = url,
             Model = JudgeModel.Trim() is { Length: > 0 } model ? model : current?.Model ?? "",
+            ApiKey = sameServer ? current!.ApiKey : "",
         };
     }
 }

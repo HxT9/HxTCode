@@ -215,6 +215,29 @@ public:
         box.draw(painter, true);
         Assert::AreEqual(std::u32string(U"efgh"), trimRight(buffer.row(0)));
     }
+
+    TEST_METHOD(AHiddenBoxShowsDotsAndCopiesNothing)
+    {
+        TextBox box(2);
+        box.hidden = true;
+        box.layout({ 0, 0, 10, 1 });
+        box.setText("sk-\xC3\xA8x");
+
+        ScreenBuffer buffer;
+        buffer.resize(10, 1);
+        Painter painter(buffer, { 0, 0, 10, 1 });
+        box.draw(painter, true);
+        Assert::AreEqual(std::u32string(5, U'\x2022'), trimRight(buffer.row(0)));
+
+        int x = 0, y = 0;
+        Assert::IsTrue(box.cursor(x, y));
+        Assert::AreEqual(5, x);
+
+        UiEvents out;
+        box.onKey(keyEvent(0x01, Modifier::Ctrl), out);
+        Assert::AreEqual(std::string(), box.copyText());
+        Assert::AreEqual(std::string("sk-\xC3\xA8x"), box.text());
+    }
 };
 
 TEST_CLASS(TextViewTests)

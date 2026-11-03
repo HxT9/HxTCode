@@ -166,6 +166,35 @@ public class LocalOpenAiConnectionTests
     }
 
     [Fact]
+    public async Task AnApiKeyGoesWithEveryRequest()
+    {
+        var handler = new FakeHandler((request, _) => request.RequestUri!.AbsolutePath switch {
+            "/v1/models" => FakeHandler.Text("{\"data\":[]}"),
+            "/v1/chat/completions" => FakeHandler.Text("data: [DONE]\n", type: "text/event-stream"),
+            _ => FakeHandler.Text("{}"),
+        });
+        LocalOpenAiConnection connection = Connect(handler);
+        connection.ApiKey = " sk-123 ";
+
+        await connection.ListModelsAsync();
+        await foreach (ChatChunk _ in connection.ChatAsync([new(ChatRole.User, "hi")])) { }
+        await connection.ContextSizeAsync();
+
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.All(handler.Requests, r => Assert.Equal("Bearer sk-123", r.Request.Headers.Authorization?.ToString()));
+    }
+
+    [Fact]
+    public async Task NoApiKeyMeansNoAuthorization()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("{\"data\":[]}"));
+
+        await Connect(handler).ListModelsAsync();
+
+        Assert.Null(handler.Requests[0].Request.Headers.Authorization);
+    }
+
+    [Fact]
     public async Task NoPropsMeansNoContextSize()
     {
         var handler = new FakeHandler((_, _) => FakeHandler.Text("not found", System.Net.HttpStatusCode.NotFound, "text/plain"));

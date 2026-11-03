@@ -98,6 +98,7 @@ internal sealed unsafe class Tui : IDisposable
         (long)NativeMethods.PanelCreate(app, H(parent), row ? NativeMethods.RowLayout : NativeMethods.ColumnLayout).Value;
     public long TextView(long parent) => (long)NativeMethods.TextViewCreate(app, H(parent)).Value;
     public long TextBox(long parent) => (long)NativeMethods.TextBoxCreate(app, H(parent)).Value;
+    public void TextBoxHidden(long box, bool hidden) => NativeMethods.TextBoxSetHidden(app, H(box), hidden ? 1 : 0);
     public long TextArea(long parent) => (long)NativeMethods.TextAreaCreate(app, H(parent)).Value;
     public long List(long parent) => (long)NativeMethods.ListCreate(app, H(parent)).Value;
     public long Spinner(long parent) => (long)NativeMethods.SpinnerCreate(app, H(parent)).Value;

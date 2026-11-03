@@ -19,6 +19,7 @@ internal sealed class SettingsView
     private readonly long endpoint;
     private readonly long type;
     private readonly long url;
+    private readonly long apiKey;
     private readonly long model;
     private readonly long buttons;
     private readonly long style;
@@ -95,6 +96,11 @@ internal sealed class SettingsView
         url = tui.TextBox(endpoint);
         tui.SetBorder(url, true);
         tui.SetTitle(url, "URL (Enter reloads the models)");
+
+        apiKey = tui.TextBox(endpoint);
+        tui.SetBorder(apiKey, true);
+        tui.SetTitle(apiKey, "API key (empty for local servers; Enter reloads the models)");
+        tui.TextBoxHidden(apiKey, true);
 
         // One row with the pick; Enter opens the list, so long lists don't push Save off the screen.
         model = tui.Choice(endpoint);
@@ -305,7 +311,12 @@ internal sealed class SettingsView
         if (e.Type == EventType.Submit && e.Handle == url) {
             // The box empties itself on Enter: put the URL back and use it.
             tui.SetText(url, e.Text ?? "");
-            LoadModels(e.Text ?? "");
+            LoadModels(e.Text ?? "", tui.GetText(apiKey));
+            return true;
+        }
+        if (e.Type == EventType.Submit && e.Handle == apiKey) {
+            tui.SetText(apiKey, e.Text ?? "");
+            LoadModels(tui.GetText(url), e.Text ?? "");
             return true;
         }
         return false;
@@ -320,9 +331,10 @@ internal sealed class SettingsView
         tui.SetVisible(endpoint, true);
         tui.ChoiceCheck(type, 0);
         tui.SetText(url, Current.Url);
+        tui.SetText(apiKey, Current.ApiKey);
         models = [];
         FillModels(Current.Model);
-        LoadModels(Current.Url);
+        LoadModels(Current.Url, Current.ApiKey);
         tui.Focus(url);
     }
 
@@ -388,12 +400,12 @@ internal sealed class SettingsView
             tui.Toast("Saved, but SearXNG needs a URL like http://localhost:8888: searches fail until it has one", 5000, 0xFF5F5F);
     }
 
-    private void LoadModels(string address)
+    private void LoadModels(string address, string key)
     {
         int id = ++loadId;
         string keep = ChosenModel();
         tui.SetTitle(model, "Model (loading...)");
-        var probe = new LocalOpenAiConnection { Url = address };
+        var probe = new LocalOpenAiConnection { Url = address, ApiKey = key.Trim() };
         _ = Task.Run(async () => {
             IReadOnlyList<string> found = [];
             string? error = null;
@@ -446,7 +458,7 @@ internal sealed class SettingsView
         string address = tui.GetText(url).Trim();
         if (address.Length == 0)
             address = LocalOpenAiConnection.DefaultUrl;
-        settings.Connection = new LocalOpenAiConnection { Url = address, Model = ChosenModel() };
+        settings.Connection = new LocalOpenAiConnection { Url = address, Model = ChosenModel(), ApiKey = tui.GetText(apiKey).Trim() };
         Write();
     }
 
