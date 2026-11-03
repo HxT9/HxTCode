@@ -416,4 +416,16 @@ public static class JobNews
         return $"[job {job.Id} ended] {which} ($ {job.Command}) {how} after {took}.{output}\n" +
             $"All of its output: command_output (id {job.Id}).";
     }
+
+    // What the model reads with the user's next message when they start a job ("!command &") or
+    // move one there (Ctrl+B; then with its last lines so far), so it knows the job is there.
+    public static string Started(Job job, bool moved)
+    {
+        string what = moved ? $"The user moved a command to the background as job {job.Id}: $ {job.Command}"
+            : $"The user started job {job.Id} in the background: $ {job.Command}";
+        string[] tail = moved ? job.Tail(TailLines) : [];
+        string output = tail.Length > 0 ? $"\nIts last lines so far:\n```\n{string.Join("\n", tail)}\n```" : "";
+        return $"[job {job.Id} started] {what}{output}\n" +
+            $"Its output: command_output (id {job.Id}); you'll hear when it ends.";
+    }
 }

@@ -145,6 +145,14 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         }
     }
 
+    // A note for the model (the user started a job) that waits for the next prompt, starting nothing.
+    public void AddNote(string text)
+    {
+        var message = new ChatMessage(ChatRole.User, text);
+        messages.Add(message);
+        Added?.Invoke(new SessionEntry(message, Event: true));
+    }
+
     // A command the user ran with "!": the model sees it with the next prompt.
     public void AddShell(ShellRun run)
     {

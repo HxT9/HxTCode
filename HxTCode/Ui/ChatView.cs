@@ -946,6 +946,7 @@ internal sealed class ChatView
                 }
                 else if (moved != null) {
                     TurnEnded?.Invoke(TurnEnd.CommandDone);
+                    running.AddNote(JobNews.Started(moved, moved: true));
                     AppendLines(output, $"Moved to the background as job {moved.Id} · /jobs shows its output", palette.Dim, Dim);
                 }
                 else
@@ -976,6 +977,7 @@ internal sealed class ChatView
         MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
         ShellBox output = ShellMessage(command + " &");
         Job job = jobs.Start(command, shellFolder, started => started.ByUser = true);
+        session.AddNote(JobNews.Started(job, moved: false));
         AppendLines(output, $"Started in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
     }
 

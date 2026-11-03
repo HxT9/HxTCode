@@ -136,3 +136,58 @@ public sealed class JobNewsTests : IDisposable
         Assert.False(monitors.Watching(jobs.Get(1)!));
     }
 }
+
+public sealed class JobStartNoteTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+    private readonly Jobs jobs = new();
+
+    public void Dispose()
+    {
+        jobs.StopAll(TimeSpan.FromSeconds(5));
+        temp.Dispose();
+    }
+
+    [Fact]
+    public void AStartedJobIsNotedWithHowToReadIt()
+    {
+        Job job = jobs.Start(TestCommands.Slow, temp.Root, started => started.ByUser = true);
+
+        string note = JobNews.Started(job, moved: false);
+
+        Assert.StartsWith($"[job {job.Id} started] The user started job {job.Id} in the background: $ {TestCommands.Slow}", note);
+        Assert.Contains($"command_output (id {job.Id})", note);
+        Assert.DoesNotContain("so far", note);
+    }
+
+    [Fact]
+    public async Task AMovedJobIsNotedWithWhatItSaidSoFar()
+    {
+        jobs.RunHere(TestCommands.Ticks(8), temp.Root, _ => { }, moved => moved.ByUser = true);
+        await Task.Delay(1500);
+        Job job = Assert.Single(jobs.MoveToBackground());
+
+        string note = JobNews.Started(job, moved: true);
+
+        Assert.StartsWith($"[job {job.Id} started] The user moved a command to the background as job {job.Id}", note);
+        Assert.Contains("tick 1", note);
+    }
+
+    [Fact]
+    public async Task TheNoteWaitsForTheNextPromptWithoutStartingATurn()
+    {
+        var session = new ChatSession();
+        var added = new List<SessionEntry>();
+        session.Added += added.Add;
+
+        session.AddNote("[job 1 started] note");
+
+        Assert.False(session.HasEvents);
+        Assert.True(Assert.Single(added).Event);
+        var connection = new FakeConnection("ok");
+        await foreach (ChatChunk _ in session.SendAsync(connection, "how is it?")) { }
+        ChatMessage sent = Assert.Single(connection.Calls[0]);
+        Assert.StartsWith("[job 1 started] note", sent.Content);
+        Assert.EndsWith("how is it?", sent.Content);
+    }
+}
