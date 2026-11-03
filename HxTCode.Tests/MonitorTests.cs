@@ -7,7 +7,7 @@ namespace HxTCode.Tests;
 // Monitors: matching output lines of a job become events, gathered and spaced out.
 public sealed class MonitorsTests : IDisposable
 {
-    private static readonly bool Windows = OperatingSystem.IsWindows();
+    private static readonly bool Cmd = ShellProgram.Default.IsCmd;
     private readonly TempWorkspace temp = new();
     private readonly Jobs jobs = new();
     private readonly List<string> events = [];
@@ -32,7 +32,7 @@ public sealed class MonitorsTests : IDisposable
         }
     }
 
-    private static string Lines(params string[] lines) => Windows
+    private static string Lines(params string[] lines) => Cmd
         ? string.Join(" & ", lines.Select(l => "echo " + l))
         : string.Join("; ", lines.Select(l => "echo " + l));
 
@@ -65,7 +65,7 @@ public sealed class MonitorsTests : IDisposable
     public async Task LinesThatComeTogetherAreOneEvent()
     {
         var monitors = Make(windowMs: 300);
-        var (job, monitor) = Watch(monitors, Lines("a", "b", "c") + (Windows ? " & ping -n 3 127.0.0.1 >nul" : "; sleep 2"), null);
+        var (job, monitor) = Watch(monitors, Lines("a", "b", "c") + (Cmd ? " & ping -n 3 127.0.0.1 >nul" : "; sleep 2"), null);
         await TestCommands.Until(() => Events.Count > 0);
 
         string first = Events[0];
@@ -93,7 +93,7 @@ public sealed class MonitorsTests : IDisposable
     [Fact]
     public async Task AnEventHasAtMostSoManyLines()
     {
-        string many = Windows ? "for /l %i in (1,1,100) do @echo line %i" : "seq 1 100 | sed 's/^/line /'";
+        string many = Cmd ? "for /l %i in (1,1,100) do @echo line %i" : "seq 1 100 | sed 's/^/line /'";
         var (job, monitor) = Watch(Make(windowMs: 2000), many, null);
         await job.Done;
         await TestCommands.Until(() => !monitor.Active);
@@ -141,7 +141,7 @@ public sealed class MonitorsTests : IDisposable
 // The monitor tools through the toolbox.
 public sealed class MonitorToolsTests : IDisposable
 {
-    private static readonly bool Windows = OperatingSystem.IsWindows();
+    private static readonly bool Cmd = ShellProgram.Default.IsCmd;
     private readonly TempWorkspace temp = new();
     private readonly Jobs jobs = new();
     private readonly Monitors monitors;

@@ -20,7 +20,7 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
     public static readonly TimeSpan MaxTimeout = TimeSpan.FromMinutes(10);
 
     public ToolSpec Spec { get; } = new("run_command",
-        $"Run a shell command ({(OperatingSystem.IsWindows() ? "cmd.exe" : "sh")}) in the project folder, e.g. a build or the tests. " +
+        $"Run a shell command ({ShellProgram.Default.Name}{(OperatingSystem.IsWindows() ? " on Windows" : "")}) in the project folder, e.g. a build or the tests. " +
         "stdout and stderr come back together with the exit code; long output keeps its start and end. " +
         "The command can't read input: don't run anything that waits for it. The user approves each command." +
         (jobs != null ? " For something that keeps running (a server, an app, a watcher) set background: it returns at once " +

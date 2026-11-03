@@ -53,7 +53,7 @@ public sealed class ShellRunTests : IDisposable
 
     public void Dispose() => temp.Dispose();
 
-    private static readonly bool Windows = OperatingSystem.IsWindows();
+    private static readonly bool Cmd = ShellProgram.Default.IsCmd;
 
     [Fact]
     public async Task OutputAndExitCodeComeBack()
@@ -68,7 +68,7 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task AFailingCommandKeepsItsExitCode()
     {
-        ShellRun run = await Shell.RunAsync(Windows ? "exit /b 3" : "exit 3", temp.Root);
+        ShellRun run = await Shell.RunAsync(Cmd ? "exit /b 3" : "exit 3", temp.Root);
 
         Assert.Equal(3, run.ExitCode);
     }
@@ -84,7 +84,7 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task ItRunsInTheProjectFolder()
     {
-        ShellRun run = await Shell.RunAsync(Windows ? "dir /b" : "ls", temp.Root);
+        ShellRun run = await Shell.RunAsync(Cmd ? "dir /b" : "ls", temp.Root);
 
         Assert.Contains("marker.txt", run.Output);
     }
@@ -95,14 +95,14 @@ public sealed class ShellRunTests : IDisposable
         ShellRun run = await Shell.RunAsync("cd sub", temp.Root);
 
         Assert.Equal(temp.Root, run.Folder);
-        Assert.Equal(Path.Combine(temp.Root, "sub"), run.EndedIn, ignoreCase: Windows);
+        Assert.Equal(Path.Combine(temp.Root, "sub"), run.EndedIn, ignoreCase: OperatingSystem.IsWindows());
         Assert.Equal("", run.Output);
     }
 
     [Fact]
     public async Task ItRunsWhereItIsTold()
     {
-        ShellRun run = await Shell.RunAsync(Windows ? "dir /b" : "ls", Path.Combine(temp.Root, "sub"));
+        ShellRun run = await Shell.RunAsync(Cmd ? "dir /b" : "ls", Path.Combine(temp.Root, "sub"));
 
         Assert.Contains("inner.txt", run.Output);
     }
@@ -110,7 +110,7 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task FindingWhereItEndedKeepsTheExitCode()
     {
-        ShellRun run = await Shell.RunAsync(Windows ? "dir nosuchfile" : "ls nosuchfile", temp.Root);
+        ShellRun run = await Shell.RunAsync(Cmd ? "dir nosuchfile" : "ls nosuchfile", temp.Root);
 
         Assert.NotEqual(0, run.ExitCode);
         Assert.NotNull(run.EndedIn);
@@ -119,12 +119,12 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task LoopsAndBracketsRunAsTyped()
     {
-        ShellRun loop = await Shell.RunAsync(Windows ? "for %i in (a b) do @echo %i" : "for i in a b; do echo $i; done", temp.Root);
+        ShellRun loop = await Shell.RunAsync(Cmd ? "for %i in (a b) do @echo %i" : "for i in a b; do echo $i; done", temp.Root);
         ShellRun brackets = await Shell.RunAsync("echo (hi)", temp.Root);
 
         Assert.Equal("a\nb\n", loop.Output);
         Assert.NotNull(loop.EndedIn);
-        Assert.Equal(Windows ? "(hi)\n" : "", Windows ? brackets.Output : "");
+        Assert.Equal(Cmd ? "(hi)\n" : "", Cmd ? brackets.Output : "");
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public sealed class ShellRunTests : IDisposable
     public async Task ItCantWaitForInput()
     {
         // stdin is closed: a command that reads it ends instead of hanging.
-        ShellRun run = await Shell.RunAsync(Windows ? "findstr x" : "cat", temp.Root).WaitAsync(TimeSpan.FromSeconds(10));
+        ShellRun run = await Shell.RunAsync(Cmd ? "findstr x" : "cat", temp.Root).WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.NotNull(run);
     }
@@ -153,7 +153,7 @@ public sealed class ShellRunTests : IDisposable
         var started = DateTime.UtcNow;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Shell.RunAsync(Windows ? "ping -n 30 127.0.0.1 >nul" : "sleep 30", temp.Root, cancel: cancel.Token));
+            Shell.RunAsync(Cmd ? "ping -n 30 127.0.0.1 >nul" : "sleep 30", temp.Root, cancel: cancel.Token));
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
     }
@@ -164,7 +164,7 @@ public sealed class ShellRunTests : IDisposable
     {
         using var cancel = new CancellationTokenSource();
         var lines = 0;
-        Task<ShellRun> run = Shell.RunAsync(Windows ? "ping -n 20 127.0.0.1" : "for i in $(seq 20); do echo $i; sleep 1; done",
+        Task<ShellRun> run = Shell.RunAsync(Cmd ? "ping -n 20 127.0.0.1" : "for i in $(seq 20); do echo $i; sleep 1; done",
             temp.Root, _ => Interlocked.Increment(ref lines), cancel.Token);
         await Task.Delay(2000);
         int before = lines;
@@ -180,7 +180,7 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task LongOutputIsCut()
     {
-        string command = Windows ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'";
+        string command = Cmd ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'";
 
         ShellRun run = await Shell.RunAsync(command, temp.Root);
 
@@ -192,7 +192,7 @@ public sealed class ShellRunTests : IDisposable
     [Fact]
     public async Task EveryLineIsPassedOnEvenWhenTheOutputIsCut()
     {
-        string command = Windows ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'";
+        string command = Cmd ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'";
         int lines = 0;
 
         await Shell.RunAsync(command, temp.Root, _ => ++lines);
@@ -285,5 +285,124 @@ public sealed class ChatSessionShellTests : IDisposable
         SessionEntry loaded = Assert.Single(store.Load("s1"));
         Assert.Equal(run, loaded.Shell);
         Assert.Equal(Shell.ForModel(run), loaded.Message.Content);
+    }
+}
+
+public class ShellProgramTests
+{
+    private static Func<string, string?> Environment(params (string Name, string Value)[] values) =>
+        name => values.FirstOrDefault(v => v.Name == name).Value;
+
+    private static Func<string, bool> Files(params string[] files) =>
+        path => files.Contains(path, StringComparer.OrdinalIgnoreCase);
+
+    [Theory]
+    [InlineData(@"C:\Git\cmd")]
+    [InlineData(@"C:\Git\bin")]
+    [InlineData(@"C:\Git\mingw64\bin")]
+    public void GitBashIsFoundNextToTheGitOnPath(string gitFolder)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        string? bash = ShellProgram.FindGitBash(Environment(("PATH", @"C:\Windows\System32;" + gitFolder)),
+            Files(gitFolder + @"\git.exe", @"C:\Git\bin\bash.exe", @"C:\Windows\System32\bash.exe"));
+
+        Assert.Equal(@"C:\Git\bin\bash.exe", bash);
+    }
+
+    [Fact]
+    public void ElseWhereGitInstalls()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        Assert.Equal(@"D:\Apps\Git\bin\bash.exe",
+            ShellProgram.FindGitBash(Environment(("ProgramFiles", @"D:\Apps")), Files(@"D:\Apps\Git\bin\bash.exe")));
+    }
+
+    [Fact]
+    public void TheSettingComesFirst()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        Assert.Equal(@"E:\my\bash.exe", ShellProgram.FindGitBash(
+            Environment(("HXTCODE_GIT_BASH", @"E:\my\bash.exe"), ("ProgramFiles", @"D:\Apps")),
+            Files(@"E:\my\bash.exe", @"D:\Apps\Git\bin\bash.exe")));
+    }
+
+    // System32\bash.exe starts WSL, a whole other machine: never that one.
+    [Fact]
+    public void WslsBashIsNotGitBash()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        Assert.Null(ShellProgram.FindGitBash(Environment(("HXTCODE_GIT_BASH", @"C:\Windows\System32\bash.exe"),
+            ("PATH", @"C:\Windows\System32")), Files(@"C:\Windows\System32\bash.exe", @"C:\Windows\System32\git.exe")));
+    }
+
+    [Fact]
+    public void NoGitNoBash()
+    {
+        Assert.Null(ShellProgram.FindGitBash(Environment(("PATH", @"C:\Windows")), Files()));
+    }
+}
+
+// Without Git Bash, Windows commands run in cmd.
+public sealed class CmdShellTests : IDisposable
+{
+    private readonly TempWorkspace temp = new TempWorkspace().With(Path.Combine("sub", "inner.txt"), "y");
+
+    public void Dispose() => temp.Dispose();
+
+    [Fact]
+    public async Task CmdStillRunsAndTracksTheFolder()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        ShellRun run = await Shell.RunAsync("cd sub & dir /b & exit /b 3", temp.Root, shell: ShellProgram.Cmd);
+
+        Assert.Contains("inner.txt", run.Output);
+        Assert.Equal(3, run.ExitCode);
+    }
+}
+
+public sealed class GitBashShellTests : IDisposable
+{
+    private readonly TempWorkspace temp = new TempWorkspace().With(Path.Combine("sub", "inner.txt"), "y");
+
+    public void Dispose() => temp.Dispose();
+
+    // Regression: models typed ls, grep, cat on Windows, and cmd didn't know them.
+    [Fact]
+    public async Task UnixCommandsWorkAndTheFolderComesBackAsAWindowsPath()
+    {
+        if (!OperatingSystem.IsWindows() || ShellProgram.Default.IsCmd)
+            return;
+        ShellRun run = await Shell.RunAsync("cd sub && ls | grep inner && cat inner.txt", temp.Root);
+
+        Assert.Equal("inner.txt\ny\n", run.Output.Replace("\r", ""));
+        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(Path.Combine(temp.Root, "sub"), run.EndedIn, ignoreCase: true);
+    }
+}
+
+public sealed class KillOnCloseTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+
+    public void Dispose() => temp.Dispose();
+
+    // Regression: only background commands died with HxTCode; one it waited for ran on after it closed.
+    [Fact]
+    public async Task EveryCommandDiesWithHxTCode()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        using var cancel = new CancellationTokenSource();
+        bool held = false;
+        Task<ShellRun> run = Shell.RunAsync(TestCommands.Slow, temp.Root, cancel: cancel.Token,
+            started: process => held = KillOnClose.Holds(process));
+        await TestCommands.Until(() => held, 5);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
     }
 }

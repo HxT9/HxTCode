@@ -32,7 +32,10 @@ public static class SystemPrompt
         "or, with an absolute path, outside it; " +
         "the user sees each change and approves it, so just make it. Read a file before you edit it. " +
         "When the user mentions a file or folder as @path, its content (or listing) comes attached below their message. " +
-        $"You can run shell commands ({(OperatingSystem.IsWindows() ? "cmd.exe on Windows" : "sh")}) with run_command, " +
+        $"You can run shell commands ({ShellProgram.Default.Name}{(OperatingSystem.IsWindows() ? " on Windows" : "")}) with run_command, " +
+        (OperatingSystem.IsWindows() && !ShellProgram.Default.IsCmd
+            ? "Unix commands (ls, grep, cat, sed) work there; write paths as C:/x/y or /c/x/y, and send nothing to nul (use /dev/null). "
+            : OperatingSystem.IsWindows() ? "That's cmd, not bash: use dir, type, findstr, not ls, cat, grep. " : "") +
         "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
         "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +
         "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +

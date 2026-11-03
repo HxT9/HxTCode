@@ -59,7 +59,7 @@ public sealed class JobNewsTests : IDisposable
     [Fact]
     public async Task OnlyTheLastLinesGo()
     {
-        await Run("run_command", new() { ["command"] = TestCommands.Windows ? "for /l %i in (1,1,30) do @echo line %i" : "seq 1 30 | sed 's/^/line /'",
+        await Run("run_command", new() { ["command"] = TestCommands.Cmd ? "for /l %i in (1,1,30) do @echo line %i" : "seq 1 30 | sed 's/^/line /'",
             ["background"] = true });
         Job job = await Ended(1);
 

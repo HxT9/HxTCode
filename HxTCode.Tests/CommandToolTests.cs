@@ -135,7 +135,7 @@ public class HeadTailTests
 // run_command through the toolbox: asked about, run, its output and exit code back to the model.
 public sealed class CommandToolTests : IDisposable
 {
-    private static readonly bool Windows = OperatingSystem.IsWindows();
+    private static readonly bool Cmd = ShellProgram.Default.IsCmd;
     private readonly TempWorkspace temp = new TempWorkspace().With("marker.txt", "x").With(Path.Combine("sub", "inner.txt"), "y");
     private readonly ToolBox tools;
     private readonly List<CommandAsk> asked = [];
@@ -245,7 +245,7 @@ public sealed class CommandToolTests : IDisposable
     {
         answer = Approval.Deny;
 
-        ToolResult result = await Run(Windows ? "echo x> made.txt" : "echo x > made.txt");
+        ToolResult result = await Run(Cmd ? "echo x> made.txt" : "echo x > made.txt");
 
         Assert.False(result.Ok);
         Assert.Contains("did not allow", result.Text);
@@ -266,7 +266,7 @@ public sealed class CommandToolTests : IDisposable
     [Fact]
     public async Task AFailingCommandSaysItsExitCode()
     {
-        ToolResult result = await Run(Windows ? "echo bad 1>&2 & exit /b 3" : "echo bad 1>&2; exit 3");
+        ToolResult result = await Run(Cmd ? "echo bad 1>&2 & exit /b 3" : "echo bad 1>&2; exit 3");
 
         Assert.False(result.Ok);
         Assert.Contains("Exit code 3.", result.Text);
@@ -282,7 +282,7 @@ public sealed class CommandToolTests : IDisposable
         answer = Approval.Deny;
 
         ToolResult again = await Run("echo two");
-        ToolResult other = await Run(Windows ? "dir /b" : "ls");
+        ToolResult other = await Run(Cmd ? "dir /b" : "ls");
 
         Assert.Equal(2, asked.Count);
         Assert.Contains("two", again.Text);
@@ -294,9 +294,9 @@ public sealed class CommandToolTests : IDisposable
     {
         tools.Commands.Allow(["echo"]);
 
-        await Run(Windows ? "echo a && dir /b" : "echo a && ls");
+        await Run(Cmd ? "echo a && dir /b" : "echo a && ls");
 
-        Assert.Equal([Windows ? "dir" : "ls"], Assert.Single(asked).Prefixes);
+        Assert.Equal([Cmd ? "dir" : "ls"], Assert.Single(asked).Prefixes);
     }
 
     [Fact]
@@ -304,7 +304,7 @@ public sealed class CommandToolTests : IDisposable
     {
         folder = Path.Combine(temp.Root, "sub");
 
-        ToolResult result = await Run(Windows ? "dir /b" : "ls");
+        ToolResult result = await Run(Cmd ? "dir /b" : "ls");
 
         Assert.Contains("inner.txt", result.Text);
         Assert.Equal(folder, asked[0].Folder);
@@ -329,7 +329,7 @@ public sealed class CommandToolTests : IDisposable
     {
         var started = DateTime.UtcNow;
 
-        ToolResult result = await Run(Windows ? "echo early & ping -n 30 127.0.0.1 >nul" : "echo early; sleep 30", timeout: 3);
+        ToolResult result = await Run(Cmd ? "echo early & ping -n 30 127.0.0.1 >nul" : "echo early; sleep 30", timeout: 3);
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(15));
         Assert.False(result.Ok);
@@ -345,7 +345,7 @@ public sealed class CommandToolTests : IDisposable
         var started = DateTime.UtcNow;
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Run(Windows ? "ping -n 30 127.0.0.1 >nul" : "sleep 30", cancel: cancel.Token));
+            Run(Cmd ? "ping -n 30 127.0.0.1 >nul" : "sleep 30", cancel: cancel.Token));
 
         Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(10));
     }
@@ -353,7 +353,7 @@ public sealed class CommandToolTests : IDisposable
     [Fact]
     public async Task LongOutputKeepsItsStartAndEnd()
     {
-        ToolResult result = await Run(Windows ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'");
+        ToolResult result = await Run(Cmd ? "for /l %i in (1,1,20000) do @echo line %i" : "seq 1 20000 | sed 's/^/line /'");
 
         Assert.Contains("line 1\n", result.Text.Replace("\r", ""));
         Assert.Contains("line 20000", result.Text);
@@ -407,7 +407,7 @@ public sealed class ChatSessionCommandTests : IDisposable
         var tools = ToolBox.Coding(temp.Workspace);
         tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Once);
         var session = new ChatSession(tools);
-        string slow = OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >nul" : "sleep 30";
+        string slow = ShellProgram.Default.IsCmd ? "ping -n 30 127.0.0.1 >nul" : "sleep 30";
         var call = new ToolCall("c1", "run_command", new JsonObject { ["command"] = slow }.ToJsonString());
         var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(call)], [ChatChunk.Answer("never")]] };
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));

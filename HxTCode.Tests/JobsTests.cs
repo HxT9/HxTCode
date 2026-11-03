@@ -6,11 +6,11 @@ namespace HxTCode.Tests;
 
 internal static class TestCommands
 {
-    public static readonly bool Windows = OperatingSystem.IsWindows();
+    public static readonly bool Cmd = ShellProgram.Default.IsCmd;
     // Runs until stopped (a minute at most).
-    public static string Slow => Windows ? "ping -n 60 127.0.0.1 >nul" : "sleep 60";
+    public static string Slow => Cmd ? "ping -n 60 127.0.0.1 >nul" : "sleep 60";
     // Says "tick n" every half second or so, `count` times.
-    public static string Ticks(int count) => Windows
+    public static string Ticks(int count) => Cmd
         ? $"for /l %i in (1,1,{count}) do @(echo tick %i & ping -n 2 127.0.0.1 >nul)"
         : $"for i in $(seq 1 {count}); do echo tick $i; sleep 0.5; done";
 
@@ -134,7 +134,7 @@ public sealed class JobsTests : IDisposable
     public async Task OnlyTheLastOutputIsKeptInMemory()
     {
         var small = new Jobs(null, keep: 1000);
-        Job job = small.Start(Windows ? "for /l %i in (1,1,500) do @echo line %i" : "seq 1 500 | sed 's/^/line /'", temp.Root);
+        Job job = small.Start(Cmd ? "for /l %i in (1,1,500) do @echo line %i" : "seq 1 500 | sed 's/^/line /'", temp.Root);
         await job.Done;
 
         var (text, lost) = job.Read();
@@ -158,7 +158,7 @@ public sealed class JobsTests : IDisposable
     [Fact]
     public async Task TheTailIsTheLastLines()
     {
-        Job job = jobs.Start(Windows ? "for /l %i in (1,1,30) do @echo line %i" : "seq 1 30 | sed 's/^/line /'", temp.Root);
+        Job job = jobs.Start(Cmd ? "for /l %i in (1,1,30) do @echo line %i" : "seq 1 30 | sed 's/^/line /'", temp.Root);
         await job.Done;
 
         Assert.Equal(["line 28", "line 29", "line 30"], job.Tail(3).Select(l => l.TrimEnd()));
@@ -180,7 +180,7 @@ public sealed class JobsTests : IDisposable
         Assert.True(File.Exists(fresh));
     }
 
-    private static bool Windows => TestCommands.Windows;
+    private static bool Cmd => TestCommands.Cmd;
 }
 
 // Background commands through the toolbox: started with the user's OK, read and stopped by id.

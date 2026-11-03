@@ -60,7 +60,7 @@ public sealed class Job
     private async Task RunAsync()
     {
         try {
-            ShellRun run = await Shell.RunAsync(Command, Folder, Append, stop.Token, KillOnClose.Add);
+            ShellRun run = await Shell.RunAsync(Command, Folder, Append, stop.Token);
             ExitCode = run.ExitCode;
         }
         catch (OperationCanceledException) {
@@ -133,8 +133,8 @@ public sealed class Job
     }
 }
 
-// On Windows, background commands go in a job object that Windows closes with HxTCode, however it
-// ends (a crash, the window closed): everything in it is killed then.
+// On Windows, commands go in a job object that Windows closes with HxTCode, however it ends (a
+// crash, the window closed): everything in it is killed then.
 internal static partial class KillOnClose
 {
     private static readonly Lazy<IntPtr> Handle = new(Create);
@@ -147,6 +147,19 @@ internal static partial class KillOnClose
             AssignProcessToJobObject(Handle.Value, process.Handle);
         }
         catch (InvalidOperationException) { }
+    }
+
+    // True when `process` is in it (always false elsewhere than Windows).
+    public static bool Holds(Process process)
+    {
+        if (!OperatingSystem.IsWindows() || Handle.Value == IntPtr.Zero)
+            return false;
+        try {
+            return IsProcessInJob(process.Handle, Handle.Value, out bool inside) && inside;
+        }
+        catch (InvalidOperationException) {
+            return false;
+        }
     }
 
     private static IntPtr Create()
@@ -203,6 +216,10 @@ internal static partial class KillOnClose
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsProcessInJob(IntPtr process, IntPtr job, [MarshalAs(UnmanagedType.Bool)] out bool result);
 }
 
 // The background commands of this run of HxTCode. They all stop when it closes.

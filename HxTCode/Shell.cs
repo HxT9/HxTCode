@@ -9,8 +9,53 @@ namespace HxTCode;
 // (after a cd; null when that's not known, e.g. it ran exit).
 public sealed record ShellRun(string Command, string Output, int ExitCode, string Folder = "", string? EndedIn = null);
 
-// "!command" at the prompt: run in the system shell (cmd on Windows, sh elsewhere). A cd sticks for
-// the next command, as long as it stays in the project folder.
+// The shell commands run in. On Windows, Git Bash when it's there (models know bash best, and its ls,
+// grep, cat... work), else cmd; sh elsewhere.
+public sealed record ShellProgram(string Name, string Path, bool IsCmd)
+{
+    public static ShellProgram Cmd { get; } =
+        new("cmd.exe", Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe", true);
+
+    public static ShellProgram Sh { get; } = new("sh", "/bin/sh", false);
+
+    public static ShellProgram Default { get; } = OperatingSystem.IsWindows()
+        ? FindGitBash(Environment.GetEnvironmentVariable, File.Exists) is { } bash ? new("bash (Git Bash)", bash, false) : Cmd
+        : Sh;
+
+    // Git for Windows' bin\bash.exe (it sets up PATH for its tools; usr\bin\bash.exe doesn't), or null.
+    // HXTCODE_GIT_BASH first, then next to the git on PATH, then where Git installs. Never
+    // System32\bash.exe: that one is WSL.
+    public static string? FindGitBash(Func<string, string?> environment, Func<string, bool> exists)
+    {
+        var candidates = new List<string>();
+        if (environment("HXTCODE_GIT_BASH") is { Length: > 0 } given)
+            candidates.Add(given);
+        foreach (string folder in (environment("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)) {
+            string dir = folder.Trim().Trim('"');
+            if (dir.Length == 0 || !exists(System.IO.Path.Combine(dir, "git.exe")))
+                continue;
+            // git.exe is in Git\cmd, Git\bin or Git\mingw64\bin.
+            candidates.Add(System.IO.Path.Combine(dir, "..", "bin", "bash.exe"));
+            candidates.Add(System.IO.Path.Combine(dir, "bash.exe"));
+            candidates.Add(System.IO.Path.Combine(dir, "..", "..", "bin", "bash.exe"));
+        }
+        foreach (string root in new[] { "ProgramFiles", "ProgramW6432", "ProgramFiles(x86)" })
+            if (environment(root) is { Length: > 0 } programs)
+                candidates.Add(System.IO.Path.Combine(programs, "Git", "bin", "bash.exe"));
+        if (environment("LOCALAPPDATA") is { Length: > 0 } local)
+            candidates.Add(System.IO.Path.Combine(local, "Programs", "Git", "bin", "bash.exe"));
+
+        foreach (string candidate in candidates) {
+            string full = System.IO.Path.GetFullPath(candidate);
+            if (exists(full) && !full.Contains(@"\System32\", StringComparison.OrdinalIgnoreCase))
+                return full;
+        }
+        return null;
+    }
+}
+
+// "!command" at the prompt: run in ShellProgram.Default. A cd sticks for the next command, as long as
+// it stays in the project folder.
 public static class Shell
 {
     // What's kept of the output (for the screen and the model); the rest is cut.
@@ -66,10 +111,11 @@ public static class Shell
     // Runs `command` with stdin closed, stdout and stderr together. `output` gets each line as it
     // comes (on a thread pool thread, one at a time), all of it; what's returned keeps the start and
     // the end when it's long. Stopping kills the command and everything it started.
-    // `started` gets the shell's process once it runs.
+    // `started` gets the shell's process once it runs. However HxTCode ends, the command ends with it.
     public static async Task<ShellRun> RunAsync(string command, string folder, Action<string>? output = null,
-        CancellationToken cancel = default, Action<Process>? started = null)
+        CancellationToken cancel = default, Action<Process>? started = null, ShellProgram? shell = null)
     {
+        shell ??= ShellProgram.Default;
         var start = new ProcessStartInfo {
             WorkingDirectory = folder,
             RedirectStandardInput = true,
@@ -82,8 +128,8 @@ public static class Shell
         // After the command the shell writes down where it is, then exits with the command's code.
         string whereFile = Path.GetTempFileName();
         start.Environment["HXT_WHERE"] = whereFile;
-        if (OperatingSystem.IsWindows()) {
-            start.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+        start.FileName = shell.Path;
+        if (shell.IsCmd) {
             // /s keeps the command as typed between the outer quotes. Brackets keep a for or if body from
             // taking in what follows; only then, as a ")" in the command (echo (hi)) would end them early.
             // %^X% isn't expanded on this line, only when call reads it again, after the command ran.
@@ -92,9 +138,12 @@ public static class Shell
             start.Arguments = $"/d /s /c \"{body}& call set HXT_EXIT=%^errorlevel% & cd > \"%HXT_WHERE%\" & call exit %^HXT_EXIT%\"";
         }
         else {
-            start.FileName = "/bin/sh";
+            // Git Bash: pwd -W says C:/..., not /c/...; it opens the file fine with / in it.
+            bool windows = OperatingSystem.IsWindows();
+            if (windows)
+                start.Environment["HXT_WHERE"] = whereFile.Replace('\\', '/');
             start.ArgumentList.Add("-c");
-            start.ArgumentList.Add(command + "\nhxt_exit=$?\npwd > \"$HXT_WHERE\"\nexit $hxt_exit");
+            start.ArgumentList.Add(command + $"\nhxt_exit=$?\npwd{(windows ? " -W" : "")} > \"$HXT_WHERE\"\nexit $hxt_exit");
         }
 
         var text = new HeadTail(MaxOutput);
@@ -117,7 +166,8 @@ public static class Shell
         process.ErrorDataReceived += (_, e) => Got(e.Data);
         try {
             process.Start();
-            // started first: its job (if any) takes the group's job in, as Windows nests them only that way.
+            // The outer jobs first: Windows nests a job only in one the process is in already.
+            KillOnClose.Add(process);
             started?.Invoke(process);
             grouped = group.Add(process);
             process.StandardInput.Close();
@@ -189,7 +239,7 @@ public static class Shell
         try {
             string written = File.ReadAllText(file).Trim();
             if (written.Length > 0)
-                folder = Path.TrimEndingDirectorySeparator(written);
+                folder = Path.TrimEndingDirectorySeparator(OperatingSystem.IsWindows() ? Path.GetFullPath(written) : written);
         }
         catch (IOException) { }
         try {
