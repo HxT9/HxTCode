@@ -70,7 +70,20 @@ public sealed class JobNewsTests : IDisposable
     }
 
     [Fact]
-    public async Task TheUsersOwnJobIsNotTold()
+    public async Task TheUsersBackgroundCommandIsToldAsTheirs()
+    {
+        jobs.Start("echo mine", temp.Root, started => started.ByUser = true);
+        Job job = await Ended(1);
+
+        string? news = JobNews.For(job, watched: false);
+
+        Assert.NotNull(news);
+        Assert.StartsWith("[job 1 ended] The user's background command, job 1 ($ echo mine) ended with exit code 0", news);
+        Assert.Contains("mine", news);
+    }
+
+    [Fact]
+    public async Task AJobNobodyAskedAboutIsNotTold()
     {
         jobs.Start("echo mine", temp.Root);
         Job job = await Ended(1);

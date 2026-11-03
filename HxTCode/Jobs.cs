@@ -21,7 +21,8 @@ public sealed class Job
     public int Id { get; }
     public string Command { get; }
     public string Folder { get; }
-    public DateTime Started { get; } = DateTime.Now;
+    // When the command started (before it became a job, when Ctrl+B moved it).
+    public DateTime Started { get; internal set; } = DateTime.Now;
     public string? LogPath { get; }
     // Null while it runs.
     public int? ExitCode { get; private set; }
@@ -29,6 +30,8 @@ public sealed class Job
     // Started by the model (it hears when it ends), and stopped by it (then it knows already).
     public bool ForModel { get; internal set; }
     public bool StoppedByModel { get; internal set; }
+    // Started by the user ("!command &", or Ctrl+B): the model hears when it ends too, as theirs.
+    public bool ByUser { get; set; }
     public DateTime? EndedAt { get; private set; }
     public bool Running => !finished;
     private volatile bool finished;
@@ -231,6 +234,7 @@ public sealed class ForegroundRun
 {
     private readonly object gate = new();
     private readonly Action<string> output;
+    private readonly Action<Job>? setUp;
     private readonly Shell.HeadTail said = new(Shell.MaxOutput);
     private readonly CancellationTokenSource stop = new();
     private readonly TaskCompletionSource<Job> moved = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -238,16 +242,18 @@ public sealed class ForegroundRun
 
     public string Command { get; }
     public string Folder { get; }
+    public DateTime Started { get; } = DateTime.Now;
     // Ends with the command (or throws when stopped here).
     public Task<ShellRun> Done { get; }
     // The job it became.
     public Task<Job> Moved => moved.Task;
 
-    internal ForegroundRun(string command, string folder, Action<string> output)
+    internal ForegroundRun(string command, string folder, Action<string> output, Action<Job>? setUp)
     {
         Command = command;
         Folder = folder;
         this.output = output;
+        this.setUp = setUp;
         Done = Shell.RunAsync(command, folder, Piece, stop.Token);
     }
 
@@ -277,7 +283,11 @@ public sealed class ForegroundRun
         lock (gate) {
             if (job != null || Done.IsCompleted)
                 return null;
-            job = add(started => started.Append(said.ToString()), cancel => {
+            job = add(started => {
+                started.Started = Started;
+                setUp?.Invoke(started);
+                started.Append(said.ToString());
+            }, cancel => {
                 cancel.Register(stop.Cancel);
                 return Done;
             });
@@ -333,10 +343,10 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
     private readonly List<ForegroundRun> foreground = [];
 
     // Runs `command` where the caller waits for it, with `output` getting what it says, until Ctrl+B
-    // (MoveToBackground) makes it a job.
-    public ForegroundRun RunHere(string command, string folder, Action<string> output)
+    // (MoveToBackground) makes it a job; `moved` gets that job before it goes on.
+    public ForegroundRun RunHere(string command, string folder, Action<string> output, Action<Job>? moved = null)
     {
-        var run = new ForegroundRun(command, folder, output);
+        var run = new ForegroundRun(command, folder, output, moved);
         lock (foreground)
             foreground.Add(run);
         run.Done.ContinueWith(_ => {
@@ -396,13 +406,14 @@ public static class JobNews
 
     public static string? For(Job job, bool watched)
     {
-        if (!job.ForModel || job.StoppedByModel || watched || job.Running)
+        if (!(job.ForModel || job.ByUser) || job.StoppedByModel || watched || job.Running)
             return null;
         string how = job.Stopped ? "was stopped by the user" : $"ended with exit code {job.ExitCode}";
         string took = Job.Took((job.EndedAt ?? DateTime.Now) - job.Started);
         string[] tail = job.Tail(TailLines);
         string output = tail.Length > 0 ? $"\nLast lines:\n```\n{string.Join("\n", tail)}\n```" : "\n(no output)";
-        return $"[job {job.Id} ended] Job {job.Id} ($ {job.Command}) {how} after {took}.{output}\n" +
+        string which = job.ByUser ? $"The user's background command, job {job.Id}" : $"Job {job.Id}";
+        return $"[job {job.Id} ended] {which} ($ {job.Command}) {how} after {took}.{output}\n" +
             $"All of its output: command_output (id {job.Id}).";
     }
 }

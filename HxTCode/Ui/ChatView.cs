@@ -656,7 +656,7 @@ internal sealed class ChatView
 
     private void OnMonitorEvent(OutputMonitor monitor, string text) => Tell(text);
 
-    // A command the model started in the background ended: it hears how, like a monitor's event.
+    // A background command (the model's, or the user's) ended: the model hears how, like a monitor's event.
     private void OnJobEnded(Job job)
     {
         if (JobNews.For(job, monitors.Watching(job)) is { } text)
@@ -905,8 +905,8 @@ internal sealed class ChatView
         }
 
         MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
-        long output = ShellMessage(command, out long message);
-        long hint = BackgroundHint(tui, message, palette);
+        ShellBox output = ShellMessage(command);
+        long hint = BackgroundHint(tui, output.Message, palette);
         string folder = shellFolder;
         tui.SetText(Spinner, "Running... (Esc to stop)");
         tui.SetVisible(Spinner, true);
@@ -920,8 +920,9 @@ internal sealed class ChatView
             Job? moved = null;
             string? error = null;
             try {
+                // Moved, it's the user's job: the model hears when it ends.
                 ForegroundRun here = jobs.RunHere(command, folder,
-                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))));
+                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))), job => job.ByUser = true);
                 using (cancel.Token.Register(here.Stop))
                     await Task.WhenAny(here.Done, here.Moved);
                 if (here.Moved.IsCompleted)
@@ -945,10 +946,10 @@ internal sealed class ChatView
                 }
                 else if (moved != null) {
                     TurnEnded?.Invoke(TurnEnd.CommandDone);
-                    tui.AppendStyled(output, $"\nMoved to the background as job {moved.Id} · /jobs shows its output", palette.Dim, Dim);
+                    AppendLines(output, $"Moved to the background as job {moved.Id} · /jobs shows its output", palette.Dim, Dim);
                 }
                 else
-                    tui.AppendStyled(output, "\n" + error, palette.Error);
+                    AppendLines(output, error ?? "", palette.Error);
                 tui.SetVisible(Spinner, false);
                 tui.SetText(Spinner, Processing(null));
                 streaming = null;
@@ -969,13 +970,13 @@ internal sealed class ChatView
             : $"Moved to the background: {string.Join(", ", moved.Select(j => $"job {j.Id}"))} · /jobs shows them", 3000);
     }
 
-    // "!command &": runs in the background, as a job (/jobs shows it). The model isn't told.
+    // "!command &": runs in the background, as a job (/jobs shows it). The model hears when it ends.
     private void StartJob(string command)
     {
         MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
-        long output = ShellMessage(command + " &");
-        Job job = jobs.Start(command, shellFolder);
-        tui.AppendStyled(output, $"\nStarted in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
+        ShellBox output = ShellMessage(command + " &");
+        Job job = jobs.Start(command, shellFolder, started => started.ByUser = true);
+        AppendLines(output, $"Started in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
     }
 
     // The background commands and the monitors watching them, newest first (active monitors on top);
@@ -1074,10 +1075,10 @@ internal sealed class ChatView
     private const int JobLines = 12;
 
     // `note` (the command's output) says so when the folder had to go back to the project's.
-    private void MoveShell((string Folder, bool Reset) next, long? note)
+    private void MoveShell((string Folder, bool Reset) next, ShellBox? note)
     {
-        if (next.Reset && note is { } text)
-            tui.AppendStyled(text, $"\nBack in the project folder: {workspace.Root}", palette.Dim, Dim);
+        if (next.Reset && note != null)
+            AppendLines(note, $"Back in the project folder: {workspace.Root}", palette.Dim, Dim);
         if (next.Folder == shellFolder)
             return;
         shellFolder = next.Folder;
@@ -1101,17 +1102,37 @@ internal sealed class ChatView
             tui.CompleterAdd(MentionPicker, path);
     }
 
-    // "$ command" and, below it, the output (the returned text view).
-    private long ShellMessage(string command) => ShellMessage(command, out _);
-
-    private long ShellMessage(string command, out long message)
+    // A "!command" on screen: "$ command" on top, the output under it in a box of up to OutputRows
+    // that scrolls (the command stays put).
+    private sealed class ShellBox(long message, long output)
     {
-        message = Add(tui.Message(Log, "shell", palette.Shell), "");
-        long text = tui.TextView(message);
-        tui.SetFocusable(text, false);
-        tui.AppendStyled(text, "$ " + command, palette.Shell, attrs: 1);
-        return text;
+        public long Message { get; } = message;
+        public long Output { get; } = output;
+        public int Lines { get; set; }
     }
+
+    private ShellBox ShellMessage(string command)
+    {
+        long message = Add(tui.Message(Log, "shell", palette.Shell), "");
+        long line = tui.TextView(message);
+        tui.SetFocusable(line, false);
+        tui.AppendStyled(line, "$ " + command, palette.Shell, attrs: 1);
+        long output = tui.TextView(message);
+        tui.SetFocusable(output, false);
+        tui.SetSize(output, 0);
+        return new ShellBox(message, output);
+    }
+
+    // Lines into the box, which grows up to OutputRows.
+    private void AppendLines(ShellBox box, string lines, int color, int attrs = 0)
+    {
+        tui.AppendStyled(box.Output, (box.Lines > 0 ? "\n" : "") + lines, color, attrs);
+        box.Lines += lines.Split('\n').Length;
+        tui.SetSize(box.Output, Math.Min(box.Lines, OutputRows));
+    }
+
+    // Rows a command's output box takes at most; past that it scrolls.
+    private const int OutputRows = 9;
 
     // Under a command while it runs.
     private static long BackgroundHint(Tui tui, long parent, Palette palette)
@@ -1122,16 +1143,16 @@ internal sealed class ChatView
         return hint;
     }
 
-    private void AppendOutput(long text, string piece)
+    private void AppendOutput(ShellBox box, string piece)
     {
         if (piece.TrimEnd('\n') is { Length: > 0 } lines)
-            tui.AppendStyled(text, "\n" + lines, palette.Dim);
+            AppendLines(box, lines, palette.Dim);
     }
 
-    private void ShowExitCode(long text, int exitCode)
+    private void ShowExitCode(ShellBox box, int exitCode)
     {
         if (exitCode != 0)
-            tui.AppendStyled(text, $"\nexit code {exitCode}", palette.Error);
+            AppendLines(box, $"exit code {exitCode}", palette.Error);
     }
 
     private const int Italic = 1 << 3;
@@ -1224,9 +1245,6 @@ internal sealed class ChatView
                 return null;
             }
         }
-
-        // Rows a command's output box takes: as many as its lines, up to OutputRows (then it scrolls).
-        private const int OutputRows = 9;
 
         private void FitOutput(Card card, int lines) => tui.SetSize(card.Output, Math.Clamp(lines, 1, OutputRows));
 
@@ -1431,7 +1449,7 @@ internal sealed class ChatView
                 reply = null;
                 break;
             case ChatRole.User when entry.Shell is { } run:
-                long output = ShellMessage(run.Command);
+                ShellBox output = ShellMessage(run.Command);
                 AppendOutput(output, run.Output);
                 ShowExitCode(output, run.ExitCode);
                 reply = null;

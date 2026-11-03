@@ -80,13 +80,11 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
             if (jobs == null)
                 run = await Shell.RunAsync(plan.Command, plan.Folder, Said, timer.Token);
             else {
-                ForegroundRun here = jobs.RunHere(plan.Command, plan.Folder, Said);
+                ForegroundRun here = jobs.RunHere(plan.Command, plan.Folder, Said, job => job.ForModel = true);
                 using (timer.Token.Register(here.Stop))
                     await Task.WhenAny(here.Done, here.Moved);
-                if (here.Moved.IsCompleted) {
+                if (here.Moved.IsCompleted)
                     moved = here.Moved.Result;
-                    moved.ForModel = true;
-                }
                 run = moved == null ? await here.Done : null!;
             }
             if (moved == null)

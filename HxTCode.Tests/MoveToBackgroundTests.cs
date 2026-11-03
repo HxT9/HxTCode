@@ -49,6 +49,19 @@ public sealed class MoveToBackgroundTests : IDisposable
     }
 
     [Fact]
+    public async Task AMovedCommandIsSetUpBeforeItRuns()
+    {
+        jobs.RunHere(TestCommands.Slow, temp.Root, _ => { }, moved => moved.ByUser = true);
+        await Task.Delay(300);
+
+        Job job = Assert.Single(jobs.MoveToBackground());
+
+        Assert.True(job.ByUser);
+        // Its time counts from when it started, not from the move.
+        Assert.True(DateTime.Now - job.Started >= TimeSpan.FromMilliseconds(250));
+    }
+
+    [Fact]
     public void NothingRunningMeansNothingToMove() =>
         Assert.Empty(jobs.MoveToBackground());
 
