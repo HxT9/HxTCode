@@ -29,10 +29,9 @@ public sealed class UiOptions
 {
     // In the order of Get and Set, as /settings lists them.
     public static readonly string[] Names = [
-        "Show current directory", "Show model prefill/generation tk/s", "Show context usage", "Show total tokens",
+        "Show model prefill/generation tk/s", "Show context usage", "Show total tokens",
     ];
 
-    public bool ShowFolder { get; set; } = true;
     public bool ShowSpeed { get; set; } = true;
     public bool ShowContext { get; set; } = true;
     public bool ShowTokens { get; set; } = true;
@@ -42,18 +41,16 @@ public sealed class UiOptions
     public int NotifyAfterSeconds { get; set; } = LongTurns.DefaultSeconds;
 
     public bool Get(int index) => index switch {
-        0 => ShowFolder,
-        1 => ShowSpeed,
-        2 => ShowContext,
+        0 => ShowSpeed,
+        1 => ShowContext,
         _ => ShowTokens,
     };
 
     public void Set(int index, bool value)
     {
         switch (index) {
-        case 0: ShowFolder = value; break;
-        case 1: ShowSpeed = value; break;
-        case 2: ShowContext = value; break;
+        case 0: ShowSpeed = value; break;
+        case 1: ShowContext = value; break;
         default: ShowTokens = value; break;
         }
     }

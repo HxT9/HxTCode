@@ -133,11 +133,12 @@ public class NotifySettingsTests : IDisposable
     public void AnOldFileGetsTheDefaults()
     {
         Directory.CreateDirectory(folder);
-        File.WriteAllText(FilePath, "{\"Ui\":{\"ShowFolder\":false}}");
+        // ShowFolder is gone (the folder is in the box at the top): it's just skipped.
+        File.WriteAllText(FilePath, "{\"Ui\":{\"ShowFolder\":false,\"ShowSpeed\":false}}");
 
         Settings loaded = Settings.Load(FilePath);
 
-        Assert.False(loaded.Ui.ShowFolder);
+        Assert.False(loaded.Ui.ShowSpeed);
         Assert.Equal(NotifyMode.BellAndSystem, loaded.Ui.Notify);
         Assert.Equal(10, loaded.Ui.NotifyAfterSeconds);
     }

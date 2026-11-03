@@ -16,7 +16,7 @@ internal sealed class App
     private readonly long modeLabel;
     // The default mode in the settings, to see when a save changed it.
     private PermissionMode savedMode;
-    private readonly long folder;
+    private readonly long tokens;
     // The model's context size, once the server said (asked after the first answer, when it's loaded).
     private int? contextSize;
     private bool askedContext;
@@ -79,7 +79,7 @@ internal sealed class App
         chat.AddJobBar(root);
 
         // The mode (when not Normal) and the model in blue on the left, the context on the right;
-        // under it the folder and the tokens.
+        // under it the tokens. (The folder is in the box at the top of the chat.)
         long statusRow = tui.Panel(root, row: true);
         tui.SetSize(statusRow, 1);
         tui.SetFocusable(statusRow, false);
@@ -88,13 +88,11 @@ internal sealed class App
         status = tui.Status(statusRow);
         tui.SetSize(status, 0, 1);
 
-        folder = tui.Status(root);
-        tui.SetSize(folder, 1);
+        tokens = tui.Status(root);
+        tui.SetSize(tokens, 1);
 
         // The subagents, under everything.
         chat.AddAgentList(root);
-        ShowFolder();
-        chat.ShellFolderChanged += ShowFolder;
         ApplySettings();
 
         tui.Event += OnEvent;
@@ -119,19 +117,12 @@ internal sealed class App
         settingsView.Show(true);
     }
 
-    // Where "!" commands run.
-    private void ShowFolder() =>
-        tui.SetText(folder, settings.Ui.ShowFolder
-            ? " " + FolderLabel.For(chat.ShellFolder, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
-            : "");
-
     private void ApplySettings()
     {
         ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
         chat.AutoCompact = settings.Compact;
-        tui.SetVisible(folder, settings.Ui.ShowFolder || settings.Ui.ShowTokens);
-        ShowFolder();
+        tui.SetVisible(tokens, settings.Ui.ShowTokens);
         ShowStatus();
     }
 
@@ -143,7 +134,7 @@ internal sealed class App
         tui.SetTheme(palette);
         tui.SetColors(status, palette.Dim, Colors.Default);
         tui.StatusLeftColor(status, palette.Agent);
-        tui.SetColors(folder, palette.Dim, Colors.Default);
+        tui.SetColors(tokens, palette.Dim, Colors.Default);
         settingsView.SetStyle(palette);
         chat.SetStyle(palette, settings.Connection);
     }
@@ -156,7 +147,7 @@ internal sealed class App
         tui.SetText(status, model);
         // What runs in the background shows in the bar above the model.
         tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
-        tui.StatusRight(folder, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
+        tui.StatusRight(tokens, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
         ShowMode();
     }
 
@@ -380,6 +371,9 @@ internal sealed class App
             return;
         }
         switch (Commands.Parse(text)) {
+        case Command.Help:
+            chat.ShowHelp();
+            break;
         case Command.Settings:
             ShowSettings();
             break;

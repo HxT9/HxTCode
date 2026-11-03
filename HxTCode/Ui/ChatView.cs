@@ -86,7 +86,6 @@ internal sealed class ChatView
     // The model's context size once known, and when to compact before a prompt.
     public int? ContextSize { get; set; }
     public CompactOptions AutoCompact { get; set; } = new();
-    public event Action? ShellFolderChanged;
     // The model (or a "!" command) starts working for the user, and stops: done, failed, or with a
     // question for them. A stop with Esc raises no end: the user is right there.
     public event Action? TurnStarted;
@@ -1059,7 +1058,7 @@ internal sealed class ChatView
         if (next.Folder == shellFolder)
             return;
         shellFolder = next.Folder;
-        ShellFolderChanged?.Invoke();
+        ShowWelcomeInfo();
     }
 
     // A gray line per path an @mention attached, under the user's message.
@@ -1938,7 +1937,7 @@ internal sealed class ChatView
         Welcome();
     }
 
-    // "HxT" in block letters: H and T in blue, a lowercase x in green. One row per line, split by letter.
+    // "HxT" in block letters (a lowercase x), in the logo's color. One row per line, split by letter.
     private static readonly string[][] Logo = [
         // The T's bar reaches over the x a little, so its stem sits close to it.
         ["██╗  ██╗", "        ", "████████╗"],
@@ -1949,20 +1948,59 @@ internal sealed class ChatView
         ["╚═╝  ╚═╝", " ╚═╝  ╚═╝", "  ╚═╝"],
     ];
 
+    // The logo, and beside it a box: version, folder, saved conversations.
     private void Welcome()
     {
-        long logo = tui.TextView(Log);
-        tui.SetFocusable(logo, false);
-        foreach (string[] row in Logo) {
-            tui.AppendStyled(logo, " " + row[0], palette.Agent);
-            tui.AppendStyled(logo, row[1], palette.User);
-            tui.AppendStyled(logo, row[2] + "\n", palette.Agent);
-        }
-        tui.AppendStyled(logo, " Code", palette.Dim, attrs: 1);
-        items.Add(logo);
+        long header = tui.Panel(Log, row: true);
+        tui.SetSize(header, Logo.Length);
+        tui.SetFocusable(header, false);
+        items.Add(header);
 
-        Add(tui.Message(Log, "HxTCode", palette.Agent), "Type a message and press **Enter**. Type `/` for commands (add your own as `.hxtcode/commands/<name>.md`), `/resume` for a saved session, `@` to attach a file, `!` to run a shell command. **Esc** goes back to an earlier message, **Shift+Up** shows what you typed before, **Shift+Tab** changes what the tools may do without asking.");
+        long logo = tui.TextView(header);
+        tui.SetFocusable(logo, false);
+        tui.SetSize(logo, LogoWidth);
+        for (int i = 0; i < Logo.Length; ++i) {
+            string[] row = Logo[i];
+            tui.AppendStyled(logo, " " + string.Concat(row), palette.Logo);
+            if (i < Logo.Length - 1)
+                tui.AppendText(logo, "\n");
+        }
+
+        long box = tui.Panel(header);
+        tui.SetSize(box, 0, 1);
+        tui.SetBorder(box, true);
+        tui.SetTitle(box, "HxTCode");
+        tui.SetFocusable(box, false);
+        welcomeInfo = tui.TextView(box);
+        tui.SetFocusable(welcomeInfo, false);
+        tui.SetSize(welcomeInfo, 0, 1);
+        ShowWelcomeInfo();
     }
+
+    // 1 space, "HxT", 2 spaces before the box.
+    private static readonly int LogoWidth = 1 + Logo.Max(row => string.Concat(row).Length) + 2;
+
+    private long welcomeInfo;
+
+    private void ShowWelcomeInfo()
+    {
+        tui.SetText(welcomeInfo, "");
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        IReadOnlyList<SessionInfo> saved;
+        try {
+            saved = store.List();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            saved = [];
+        }
+        var rows = WelcomeInfo.Rows(WelcomeInfo.Version(), FolderLabel.For(shellFolder, home), saved);
+        for (int i = 0; i < rows.Count; ++i) {
+            tui.AppendStyled(welcomeInfo, $" {rows[i].Label,-8}", palette.Dim);
+            tui.AppendStyled(welcomeInfo, rows[i].Text + (i < rows.Count - 1 ? "\n" : ""), palette.Text);
+        }
+    }
+
+    public void ShowHelp() => Add(tui.Message(Log, "Help", palette.Agent), Help.Text());
 
     private long Add(long message, string text)
     {

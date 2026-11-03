@@ -55,6 +55,13 @@ public sealed record Palette
 
     public BackgroundEffect Effect { get; init; }
 
+    // A style with a light background (the terminal's own counts as dark).
+    public bool IsLight => Background != Default
+        && 0.299 * (Background >> 16 & 0xFF) + 0.587 * (Background >> 8 & 0xFF) + 0.114 * (Background & 0xFF) > 128;
+
+    // The logo's "HxT": yellow, or the blue of the model's name on a light background.
+    public int Logo => IsLight ? Agent : 0xFFD75F;
+
     // The library's theme colors, in the order of HxTTuiThemeColor.
     public int[] ThemeColors() => [
         Text, Background, BorderFocused, Border, Selection, Spinner, Mark, Placeholder, Track, Thumb,

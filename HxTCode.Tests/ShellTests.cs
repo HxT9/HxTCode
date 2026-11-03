@@ -385,6 +385,24 @@ public sealed class GitBashShellTests : IDisposable
     }
 }
 
+// Regression: Git Bash made the /c of "cmd /c echo hi" a path (C:/), so cmd never ran the command.
+public sealed class WindowsArgumentsTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+
+    public void Dispose() => temp.Dispose();
+
+    [Fact]
+    public async Task SlashArgumentsReachWindowsProgramsAsTyped()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        ShellRun run = await Shell.RunAsync("cmd /d /c echo hi", temp.Root).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal("hi\n", run.Output.Replace("\r", ""));
+    }
+}
+
 public sealed class KillOnCloseTests : IDisposable
 {
     private readonly TempWorkspace temp = new();

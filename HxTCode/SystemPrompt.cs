@@ -34,7 +34,7 @@ public static class SystemPrompt
         "When the user mentions a file or folder as @path, its content (or listing) comes attached below their message. " +
         $"You can run shell commands ({ShellProgram.Default.Name}{(OperatingSystem.IsWindows() ? " on Windows" : "")}) with run_command, " +
         (OperatingSystem.IsWindows() && !ShellProgram.Default.IsCmd
-            ? "Unix commands (ls, grep, cat, sed) work there; write paths as C:/x/y or /c/x/y, and send nothing to nul (use /dev/null). "
+            ? "Unix commands (ls, grep, cat, sed) work there; write paths as C:/x/y (Windows programs don't know /c/x/y), and send nothing to nul (use /dev/null). "
             : OperatingSystem.IsWindows() ? "That's cmd, not bash: use dir, type, findstr, not ls, cat, grep. " : "") +
         "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
         "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +

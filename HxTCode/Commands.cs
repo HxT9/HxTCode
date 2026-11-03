@@ -1,11 +1,12 @@
 namespace HxTCode;
 
-public enum Command { None, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Init, Memory, Quit, Unknown }
+public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Init, Memory, Quit, Unknown }
 
 public static class Commands
 {
     // "/name [arguments]".
     public static readonly IReadOnlyList<(string Name, string Arguments, string Description, Command Command)> All = [
+        ("help", "", "Keys, commands, and how to add your own", Command.Help),
         ("settings", "", "Endpoint and model, style, permissions... (also /config)", Command.Settings),
         ("clear", "", "Start a new conversation", Command.Clear),
         ("resume", "", "Go back to a saved conversation", Command.Resume),

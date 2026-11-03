@@ -102,18 +102,18 @@ public sealed class UiOptionsTests : IDisposable
     {
         UiOptions ui = new Settings().Ui;
 
-        Assert.True(ui.ShowFolder && ui.ShowSpeed && ui.ShowContext && ui.ShowTokens);
+        Assert.True(ui.ShowSpeed && ui.ShowContext && ui.ShowTokens);
     }
 
     [Fact]
     public void OptionsAreSavedAndLoaded()
     {
         string path = Path.Combine(temp.Root, "settings.json");
-        new Settings { Ui = new UiOptions { ShowFolder = false, ShowTokens = false } }.Save(path);
+        new Settings { Ui = new UiOptions { ShowContext = false, ShowTokens = false } }.Save(path);
 
         UiOptions ui = Settings.Load(path).Ui;
 
-        Assert.False(ui.ShowFolder);
+        Assert.False(ui.ShowContext);
         Assert.True(ui.ShowSpeed);
         Assert.False(ui.ShowTokens);
     }
@@ -126,8 +126,8 @@ public sealed class UiOptionsTests : IDisposable
         for (int i = 0; i < UiOptions.Names.Length; ++i)
             ui.Set(i, false);
 
-        Assert.Equal(4, UiOptions.Names.Length);
+        Assert.Equal(3, UiOptions.Names.Length);
         Assert.All(values, Assert.True);
-        Assert.False(ui.ShowFolder || ui.ShowSpeed || ui.ShowContext || ui.ShowTokens);
+        Assert.False(ui.ShowSpeed || ui.ShowContext || ui.ShowTokens);
     }
 }

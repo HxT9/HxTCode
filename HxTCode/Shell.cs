@@ -140,8 +140,12 @@ public static class Shell
         else {
             // Git Bash: pwd -W says C:/..., not /c/...; it opens the file fine with / in it.
             bool windows = OperatingSystem.IsWindows();
-            if (windows)
+            if (windows) {
                 start.Environment["HXT_WHERE"] = whereFile.Replace('\\', '/');
+                // Windows programs get their arguments as typed: else "cmd /c x" or "taskkill /F" would
+                // get a path (C:/...) for the /c or /F.
+                start.Environment["MSYS_NO_PATHCONV"] = "1";
+            }
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add(command + $"\nhxt_exit=$?\npwd{(windows ? " -W" : "")} > \"$HXT_WHERE\"\nexit $hxt_exit");
         }
