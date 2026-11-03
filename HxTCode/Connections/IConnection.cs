@@ -46,6 +46,7 @@ public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? C
 // Where the model lives. Settings keep one; the chat talks to it.
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(LocalOpenAiConnection), LocalOpenAiConnection.TypeName)]
+[JsonDerivedType(typeof(OpenRouterConnection), OpenRouterConnection.TypeName)]
 public interface IConnection
 {
     // Shown in the settings ("OpenAI-compatible").

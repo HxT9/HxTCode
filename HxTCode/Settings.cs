@@ -98,6 +98,8 @@ public sealed class WebOptions
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
+    // The endpoint types not in use, as last set (their keys too), for when /settings switches back.
+    public List<IConnection> OtherConnections { get; set; } = [];
     public UiStyle Style { get; set; } = UiStyle.Classic;
     public UiOptions Ui { get; set; } = new();
     public CompactOptions Compact { get; set; } = new();

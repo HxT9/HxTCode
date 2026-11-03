@@ -9,7 +9,7 @@ public sealed class ConnectionException(string message, Exception? inner = null)
 
 // An OpenAI-compatible server: on this machine or the LAN (Ollama, LM Studio, llama.cpp...), or a
 // hosted one with an API key.
-public sealed class LocalOpenAiConnection : IOpenAiConnection
+public class LocalOpenAiConnection : IOpenAiConnection
 {
     public const string TypeName = "local-openai";
     public const string DefaultUrl = "http://localhost:11434";
@@ -28,7 +28,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
     public string ApiKey { get; set; } = "";
 
     [JsonIgnore]
-    public string DisplayType => "OpenAI-compatible";
+    public virtual string DisplayType => "OpenAI-compatible";
 
     // "http://host:port/", "http://host:port/v1" and "http://host:port/v1/" all mean the same API root.
     public static string ApiRoot(string url)
@@ -39,8 +39,7 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
 
     public async Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancel = default)
     {
-        using HttpResponseMessage response = await Send(HttpMethod.Get, "/models", null, HttpCompletionOption.ResponseContentRead, cancel);
-        JsonNode? body = await ReadJson(response, cancel);
+        JsonNode? body = await ModelListAsync(cancel);
         var models = new List<string>();
         if (body?["data"] is JsonArray data)
             foreach (JsonNode? item in data)
@@ -156,9 +155,16 @@ public sealed class LocalOpenAiConnection : IOpenAiConnection
     private static double Number(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue(out double number) ? number : 0;
 
-    private static int Count(JsonNode? node) => (int)Number(node);
+    protected static int Count(JsonNode? node) => (int)Number(node);
 
-    public async Task<int?> ContextSizeAsync(CancellationToken cancel = default)
+    // What /models says, all of it.
+    protected async Task<JsonNode?> ModelListAsync(CancellationToken cancel)
+    {
+        using HttpResponseMessage response = await Send(HttpMethod.Get, "/models", null, HttpCompletionOption.ResponseContentRead, cancel);
+        return await ReadJson(response, cancel);
+    }
+
+    public virtual async Task<int?> ContextSizeAsync(CancellationToken cancel = default)
     {
         // llama.cpp's /props, next to /v1; with several models it wants the one asked about.
         string url = ApiRoot(Url)[..^3] + "/props" + (Model.Length > 0 ? "?model=" + Uri.EscapeDataString(Model) : "");

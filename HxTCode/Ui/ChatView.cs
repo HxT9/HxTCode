@@ -303,7 +303,7 @@ internal sealed class ChatView
             return false;
         onAgentList = true;
         tui.Focus(AgentList);
-        tui.Toast("↑/↓: pick · Enter: show its chat (then type to write to it) · x twice: stop it · Esc: back to the prompt", 3000);
+        tui.Toast("↑/↓: pick its chat (then type to write to it) · x twice: stop it · Esc: back to the prompt", 3000);
         return true;
     }
 
@@ -967,7 +967,7 @@ internal sealed class ChatView
         }
         var rows = watching.Select(MonitorRow).Concat(all.Select(JobRow));
         backToList = OpenJobs;
-        OpenPicker("Monitors and jobs · Enter: show · Esc: close", rows, 0, index => {
+        OpenPicker("Monitors and jobs", rows, 0, index => {
             if (index < watching.Count)
                 ShowMonitor(watching[index]);
             else
@@ -984,7 +984,7 @@ internal sealed class ChatView
             return;
         }
         backToList = OpenJobList;
-        OpenPicker("Jobs · Enter: show · Esc: close", all.Select(JobRow), 0, index => ShowJob(all[index]));
+        OpenPicker("Jobs", all.Select(JobRow), 0, index => ShowJob(all[index]));
     }
 
     // From the bar: only the monitors, active ones on top.
@@ -996,7 +996,7 @@ internal sealed class ChatView
             return;
         }
         backToList = OpenMonitorList;
-        OpenPicker("Monitors · Enter: show · Esc: close", watching.Select(MonitorRow), 0, index => ShowMonitor(watching[index]));
+        OpenPicker("Monitors", watching.Select(MonitorRow), 0, index => ShowMonitor(watching[index]));
     }
 
     private static string MonitorRow(OutputMonitor m) =>
@@ -1039,7 +1039,7 @@ internal sealed class ChatView
     private void ShowStoppable(string what, bool running, Action stop)
     {
         string[] rows = running ? ["Back to the list", "Stop it", "Close"] : ["Back to the list", "Close"];
-        OpenPicker($"{what} · Enter: pick · Esc: close", rows, 0, index => {
+        OpenPicker($"{what}", rows, 0, index => {
             HideDetails();
             if (index == 0)
                 backToList();
@@ -1315,7 +1315,7 @@ internal sealed class ChatView
             tui.Toast("No other saved sessions in this folder");
             return;
         }
-        OpenPicker("Sessions · type: filter · Enter: resume · Esc: close",
+        OpenPicker("Sessions",
             sessions.Select(s => $"{s.Updated:dd MMM HH:mm}  {Shorten(s.Title, 50)}  · {s.Messages} messages"),
             0, index => Resume(connection, sessions[index].Id));
     }
@@ -1455,7 +1455,7 @@ internal sealed class ChatView
             return false;
         onJobBar = true;
         tui.Focus(JobBar);
-        tui.Toast("←/→: jobs or monitors · Enter: open the list · ↑: back to the prompt", 2500);
+        tui.Toast("←/→: jobs or monitors the list · ↑: back to the prompt", 2500);
         return true;
     }
 
@@ -1487,7 +1487,7 @@ internal sealed class ChatView
             tui.Toast("Nothing to go back to yet");
             return;
         }
-        OpenPicker("Go back to · Enter: pick · Esc: close · code: only the model's changes, not !commands",
+        OpenPicker("Go back to · code: only the model's changes, not !commands",
             points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")), points.Count - 1, index => AskRewind(connection, points[index]));
     }
 
@@ -1556,7 +1556,7 @@ internal sealed class ChatView
             return;
         }
         var entries = history.Entries.ToList();
-        OpenPicker("History · type: filter · Enter: pick · Esc: close", entries.Select(e => e.ReplaceLineEndings(" ⏎ ")),
+        OpenPicker("History", entries.Select(e => e.ReplaceLineEndings(" ⏎ ")),
             entries.Count - 1, index => {
                 SetPrompt(entries[index]);
                 history.Reset();
@@ -1575,7 +1575,7 @@ internal sealed class ChatView
         var rows = new List<string> { $"{Instructions.FileName} · {(File.Exists(project) ? "this project's" : "none yet: /init writes one")}" +
             $" · {ReadFileTool.Plural(loaded, "instructions file")} loaded" };
         rows.AddRange(saved.Select(m => $"[{m.Type}] {m.Name}: {Shorten(m.Description, 60)}"));
-        OpenPicker($"Memory · {ReadFileTool.Plural(saved.Count, "memory", "memories")} · Enter: show · Esc: close", rows, 0, index => {
+        OpenPicker($"Memory · {ReadFileTool.Plural(saved.Count, "memory", "memories")}", rows, 0, index => {
             if (index == 0)
                 ShowInstructions(project);
             else
@@ -1593,7 +1593,7 @@ internal sealed class ChatView
         lines.Add((files.Count == 0 ? "No instructions files are loaded." : "Loaded, in this order:", palette.Dim));
         lines.AddRange(files.Select(f => (f.Path, Colors.Default)));
         ShowDetails(Instructions.FileName, project, lines.ToArray());
-        OpenPicker("Instructions · Enter or Esc: close", ["Close"], 0, _ => HideDetails(), HideDetails);
+        OpenPicker("Instructions", ["Close"], 0, _ => HideDetails(), HideDetails);
     }
 
     private void ShowMemory(Memory memory)
@@ -1704,7 +1704,7 @@ internal sealed class ChatView
             return;
         }
         int width = servers.Max(s => s.Name.Length);
-        OpenPicker("MCP servers · Enter: open · Esc: close", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
+        OpenPicker("MCP servers", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
             index => OpenMcpServer(servers[index]));
     }
 
@@ -1754,7 +1754,7 @@ internal sealed class ChatView
             }));
         }
         actions.Add(("Back to the list", () => OpenMcp()));
-        OpenPicker($"{server.Name} · Enter: pick · Esc: close", actions.Select(a => a.Label), 0, index => {
+        OpenPicker($"{server.Name}", actions.Select(a => a.Label), 0, index => {
             HideDetails();
             actions[index].Run();
         }, HideDetails);
@@ -1764,7 +1764,7 @@ internal sealed class ChatView
     {
         var list = server.Tools;
         int width = list.Count == 0 ? 0 : list.Max(t => t.Info.Name.Length);
-        OpenPicker($"{server.Name} · {ReadFileTool.Plural(list.Count, "tool")} · Enter: back · Esc: close",
+        OpenPicker($"{server.Name} · {ReadFileTool.Plural(list.Count, "tool")}",
             list.Count == 0 ? ["(no tools)"]
                 : list.Select(t => t.Info.Name.PadRight(width) + "  " + Shorten(t.Info.Description.Split('\n')[0].Trim(), 70)),
             0, _ => OpenMcpServer(server));

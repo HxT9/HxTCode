@@ -8,7 +8,6 @@ namespace HxTCode.Ui;
 internal sealed class SettingsView
 {
     private static readonly string[] Sections = ["Endpoint and Model", "Style", "UI", "Notifications", "Auto-compact", "Permissions", "Web search"];
-    private static readonly string[] Types = ["OpenAI-compatible"];
 
     private readonly Tui tui;
     private readonly Settings settings;
@@ -20,6 +19,7 @@ internal sealed class SettingsView
     private readonly long type;
     private readonly long url;
     private readonly long apiKey;
+    private readonly long login;
     private readonly long model;
     private readonly long buttons;
     private readonly long style;
@@ -45,9 +45,11 @@ internal sealed class SettingsView
     private readonly long searchProviders;
     private readonly long searxngUrl;
     private readonly long webButtons;
-    private readonly long hint;
 
     private IReadOnlyList<string> models = [];
+    // Each endpoint type's URL, key and model while the section is open, and the type on screen.
+    private ConnectionDrafts drafts;
+    private int shownType;
     // Bumped on every reload, so a slow answer for an old URL is ignored.
     private int loadId;
 
@@ -68,6 +70,7 @@ internal sealed class SettingsView
         this.tui = tui;
         this.settings = settings;
         this.path = path;
+        drafts = new ConnectionDrafts(settings);
 
         root = tui.Panel(parent);
         tui.SetSize(root, 0, 1);
@@ -87,11 +90,17 @@ internal sealed class SettingsView
         tui.SetSize(endpoint, NativeMethods.SizeFit);
 
         type = tui.Choice(endpoint);
+        tui.ChoiceDropdown(type, true);
         tui.SetBorder(type, true);
         tui.SetTitle(type, "Type");
         tui.SetSize(type, NativeMethods.SizeFit);
-        foreach (string name in Types)
+        foreach (string name in ConnectionDrafts.Names)
             tui.ChoiceAdd(type, name);
+
+        // Only for OpenRouter: gets a key through the browser.
+        login = tui.Buttons(endpoint);
+        tui.SetSize(login, 1);
+        tui.ListAdd(login, "Log in with OpenRouter (opens the browser)");
 
         url = tui.TextBox(endpoint);
         tui.SetBorder(url, true);
@@ -144,21 +153,14 @@ internal sealed class SettingsView
         });
         searxngUrl = box;
 
-        hint = tui.TextView(root);
-        tui.SetSize(hint, 1);
-        tui.SetFocusable(hint, false);
         SetStyle(palette);
 
         Show(false);
     }
 
-    private const string Hint = " Enter: open | Tab: next field | Esc: back";
-
     public void SetStyle(Palette style)
     {
         palette = style;
-        tui.SetText(hint, "");
-        tui.AppendStyled(hint, Hint, palette.Dim);
     }
 
     // A framed section: one choice, whatever `more` adds, then Save and Cancel.
@@ -314,6 +316,14 @@ internal sealed class SettingsView
             LoadModels(e.Text ?? "", tui.GetText(apiKey));
             return true;
         }
+        if (e.Type == EventType.Select && e.Handle == type) {
+            PickType(e.Index);
+            return true;
+        }
+        if (e.Type == EventType.Activate && e.Handle == login) {
+            LogIn();
+            return true;
+        }
         if (e.Type == EventType.Submit && e.Handle == apiKey) {
             tui.SetText(apiKey, e.Text ?? "");
             LoadModels(tui.GetText(url), e.Text ?? "");
@@ -322,20 +332,90 @@ internal sealed class SettingsView
         return false;
     }
 
-    private IOpenAiConnection Current => settings.Connection as IOpenAiConnection ?? new LocalOpenAiConnection();
-
     private void OpenEndpoint()
     {
         EndpointOpen = true;
         tui.SetVisible(list, false);
         tui.SetVisible(endpoint, true);
-        tui.ChoiceCheck(type, 0);
-        tui.SetText(url, Current.Url);
-        tui.SetText(apiKey, Current.ApiKey);
-        models = [];
-        FillModels(Current.Model);
-        LoadModels(Current.Url, Current.ApiKey);
+        drafts = new ConnectionDrafts(settings);
+        shownType = ConnectionDrafts.TypeOf(settings.Connection);
+        tui.ChoiceCheck(type, shownType);
+        ShowDraft();
         tui.Focus(url);
+    }
+
+    // Puts away what's typed for the type on screen and shows the picked one's own URL, key and model.
+    private void PickType(int index)
+    {
+        if (index < 0 || index >= ConnectionDrafts.Names.Length || index == shownType)
+            return;
+        Stash();
+        shownType = index;
+        ShowDraft();
+    }
+
+    private void Stash()
+    {
+        LocalOpenAiConnection draft = drafts[shownType];
+        draft.Url = tui.GetText(url).Trim();
+        draft.ApiKey = tui.GetText(apiKey).Trim();
+        draft.Model = ChosenModel();
+    }
+
+    private void ShowDraft()
+    {
+        LocalOpenAiConnection draft = drafts[shownType];
+        tui.SetVisible(login, shownType == ConnectionDrafts.OpenRouter);
+        tui.SetText(url, draft.Url);
+        tui.SetText(apiKey, draft.ApiKey);
+        models = [];
+        FillModels(draft.Model);
+        LoadModels(draft.Url, draft.ApiKey);
+    }
+
+    private bool loggingIn;
+
+    private void LogIn()
+    {
+        if (loggingIn) {
+            tui.Toast("Still waiting for the browser: finish the login there", 4000, palette.Dim);
+            return;
+        }
+        loggingIn = true;
+        tui.Toast("Log in and allow HxTCode in the browser (5 minutes)", 6000, palette.User);
+        _ = Task.Run(async () => {
+            string? key = null, error = null;
+            try {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+                key = await OpenRouterLogin.LoginAsync(page => {
+                    if (!Browser.Open(page))
+                        tui.Post(() => tui.Toast($"Open this page to log in: {page}", 60000, palette.User));
+                }, cancel: timeout.Token);
+            }
+            catch (OperationCanceledException) {
+                error = "no answer from the browser in 5 minutes";
+            }
+            catch (Exception e) when (e is ConnectionException or System.Net.HttpListenerException) {
+                error = e.Message;
+            }
+            tui.Post(() => {
+                loggingIn = false;
+                if (key == null) {
+                    tui.Toast($"OpenRouter: {error}", 6000, palette.Error);
+                    return;
+                }
+                if (!EndpointOpen)
+                    return;
+                if (shownType != ConnectionDrafts.OpenRouter) {
+                    drafts[ConnectionDrafts.OpenRouter].ApiKey = key;
+                    tui.Toast("Logged in to OpenRouter: its key waits under the OpenRouter type", 5000, palette.User);
+                    return;
+                }
+                tui.SetText(apiKey, key);
+                tui.Toast("Logged in to OpenRouter: pick a model and Save to keep the key", 5000, palette.User);
+                LoadModels(tui.GetText(url), key);
+            });
+        });
     }
 
     private void Open(long section, long choice)
@@ -450,15 +530,15 @@ internal sealed class SettingsView
                 index = i;
                 break;
             }
-        return ModelPicker.Pick(models, index, tui.GetText(model), Current.Model);
+        return ModelPicker.Pick(models, index, tui.GetText(model), drafts[shownType].Model);
     }
 
     private void Save()
     {
-        string address = tui.GetText(url).Trim();
-        if (address.Length == 0)
-            address = LocalOpenAiConnection.DefaultUrl;
-        settings.Connection = new LocalOpenAiConnection { Url = address, Model = ChosenModel(), ApiKey = tui.GetText(apiKey).Trim() };
+        Stash();
+        if (drafts[shownType].Url.Length == 0)
+            drafts[shownType].Url = shownType == ConnectionDrafts.OpenRouter ? OpenRouterConnection.ApiUrl : LocalOpenAiConnection.DefaultUrl;
+        drafts.Keep(settings, shownType);
         Write();
     }
 
