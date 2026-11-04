@@ -5,7 +5,11 @@ using System.Text.Json.Serialization;
 
 namespace HxTCode.Connections;
 
-public sealed class ConnectionException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class ConnectionException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    // The HTTP status the server answered with; 0 when it didn't answer.
+    public int Status { get; init; }
+}
 
 // An OpenAI-compatible server: on this machine or the LAN (Ollama, LM Studio, llama.cpp...), or a
 // hosted one with an API key.
@@ -26,6 +30,21 @@ public class LocalOpenAiConnection : IOpenAiConnection
     public string Url { get; set; } = DefaultUrl;
     public string Model { get; set; } = "";
     public string ApiKey { get; set; } = "";
+
+    // How hard the model thinks, and how this server is told (OpenRouter has its own way).
+    public ThinkingLevel Thinking {
+        get;
+        set {
+            field = value;
+            ThinkingRefused = false;
+        }
+    }
+
+    public ThinkingFormat ThinkingFormat { get; set; }
+
+    // The server said no (400) to the thinking fields: they're left out until the level changes.
+    [JsonIgnore]
+    public bool ThinkingRefused { get; private set; }
 
     [JsonIgnore]
     public virtual string DisplayType => "OpenAI-compatible";
@@ -73,7 +92,21 @@ public class LocalOpenAiConnection : IOpenAiConnection
                 },
             }).ToArray());
 
-        using HttpResponseMessage response = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        JsonObject? thinking = ThinkingRefused ? null : ThinkingFields();
+        foreach (var (name, value) in thinking ?? [])
+            request[name] = value!.DeepClone();
+        HttpResponseMessage sent;
+        try {
+            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        }
+        catch (ConnectionException e) when (e.Status == 400 && thinking != null) {
+            // Not every server knows them: ask again without.
+            foreach (var (name, _) in thinking)
+                request.Remove(name);
+            ThinkingRefused = true;
+            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
+        }
+        using HttpResponseMessage response = sent;
         using Stream stream = await response.Content.ReadAsStreamAsync(cancel);
         using var reader = new StreamReader(stream);
         var tags = new ThinkTagSplitter();
@@ -97,6 +130,16 @@ public class LocalOpenAiConnection : IOpenAiConnection
         foreach (ToolCall call in calls.Build())
             yield return ChatChunk.ToolUse(call);
     }
+
+    // What goes in the request for the thinking level; null for nothing.
+    protected virtual JsonObject? ThinkingFields() => (Thinking, ThinkingFormat) switch {
+        (ThinkingLevel.Default, _) or (_, ThinkingFormat.None) => null,
+        (_, ThinkingFormat.Effort) => new JsonObject { ["reasoning_effort"] = Connections.Thinking.Effort(Thinking) },
+        _ => new JsonObject { ["thinking_budget_tokens"] = Connections.Thinking.Budget(Thinking) },
+    };
+
+    // Whether /thinking can do anything for this model.
+    public virtual Task<bool> CanThinkAsync(CancellationToken cancel = default) => Task.FromResult(ThinkingFormat != ThinkingFormat.None);
 
     internal static JsonNode MessageJson(ChatMessage message)
     {
@@ -224,7 +267,9 @@ public class LocalOpenAiConnection : IOpenAiConnection
                     detail = ErrorText(error);
             }
             catch (JsonException) { }
-            throw new ConnectionException($"{(int)response.StatusCode} {response.ReasonPhrase}: {detail}".TrimEnd(' ', ':'));
+            throw new ConnectionException($"{(int)response.StatusCode} {response.ReasonPhrase}: {detail}".TrimEnd(' ', ':')) {
+                Status = (int)response.StatusCode,
+            };
         }
     }
 

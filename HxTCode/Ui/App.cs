@@ -9,6 +9,7 @@ internal sealed class App
 {
     private readonly Tui tui;
     private readonly Settings settings;
+    private readonly string settingsPath;
     private readonly ChatView chat;
     private readonly SettingsView settingsView;
     private readonly long status;
@@ -37,6 +38,7 @@ internal sealed class App
     {
         this.tui = tui;
         this.settings = settings;
+        this.settingsPath = settingsPath;
         this.jobs = jobs;
         projectRoot = workspace.Root;
 
@@ -144,6 +146,8 @@ internal sealed class App
         string model = settings.Connection is IOpenAiConnection c
             ? $" {(c.Model.Length > 0 ? c.Model : "no model")} @ {c.Url}"
             : $" {settings.Connection.DisplayType}";
+        if (settings.Connection is LocalOpenAiConnection { Thinking: not ThinkingLevel.Default } thinks)
+            model += " · " + Thinking.Label(thinks.Thinking) + (thinks.ThinkingRefused ? " (the server said no)" : "");
         tui.SetText(status, model);
         // What runs in the background shows in the bar above the model.
         tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
@@ -356,6 +360,35 @@ internal sealed class App
             tui.Toast("Press Esc again to clear", 2000);
     }
 
+    // /thinking: when the model can think, a list of levels; the pick is saved with the endpoint.
+    private void OpenThinking()
+    {
+        if (settings.Connection is not LocalOpenAiConnection connection)
+            return;
+        _ = Task.Run(async () => {
+            bool can = await connection.CanThinkAsync();
+            tui.Post(() => {
+                if (connection != settings.Connection)
+                    return;
+                if (!can) {
+                    tui.Toast(connection is OpenRouterConnection ? $"{connection.Model} doesn't think on OpenRouter"
+                        : "Pick a thinking format first: /settings, Endpoint and Model", 4000);
+                    return;
+                }
+                chat.OpenThinking(connection.Thinking, level => {
+                    connection.Thinking = level;
+                    try {
+                        settings.Save(settingsPath);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                        tui.Toast($"Couldn't save: {e.Message}", 5000, UiStyles.PaletteOf(settings.Style).Error);
+                    }
+                    ShowStatus();
+                });
+            });
+        });
+    }
+
     private void Submit(string text)
     {
         // While something runs, messages are queued; commands and "!" runs wait (they stay in the prompt).
@@ -399,6 +432,9 @@ internal sealed class App
         case Command.Plan:
             chat.PlanMode = !chat.PlanMode;
             tui.Toast(chat.PlanMode ? "Plan mode: the model looks around and plans, nothing changes (/plan again to leave)" : "Plan mode off", 2000);
+            break;
+        case Command.Thinking:
+            OpenThinking();
             break;
         case Command.Init:
             chat.Init(settings.Connection);

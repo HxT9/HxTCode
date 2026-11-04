@@ -1,6 +1,6 @@
 namespace HxTCode.Connections;
 
-// /settings' endpoint types, each with its own URL, key and model: switching the type there brings
+// /settings' endpoint types, each with its own URL, key, model and thinking: switching the type there brings
 // back what that type had. Copies, so nothing changes until Keep.
 public sealed class ConnectionDrafts
 {
@@ -35,6 +35,8 @@ public sealed class ConnectionDrafts
         to.Url = from.Url;
         to.Model = from.Model;
         to.ApiKey = from.ApiKey;
+        to.Thinking = from.Thinking;
+        to.ThinkingFormat = from.ThinkingFormat;
         return to;
     }
 }

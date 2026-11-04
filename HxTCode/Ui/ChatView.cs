@@ -1678,6 +1678,13 @@ internal sealed class ChatView
             });
     }
 
+    // /thinking's levels, the one in use picked.
+    public void OpenThinking(ThinkingLevel current, Action<ThinkingLevel> picked) =>
+        OpenPicker("Thinking", Thinking.Names, (int)current, index => {
+            if (index >= 0)
+                picked((ThinkingLevel)index);
+        });
+
     // /init: the model looks at the project and writes HXTCODE.md (the user approves it like any change).
     public void Init(IConnection connection) => Send(connection, SystemPrompt.Init);
 

@@ -1,6 +1,6 @@
 namespace HxTCode;
 
-public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Init, Memory, Quit, Unknown }
+public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Thinking, Init, Memory, Quit, Unknown }
 
 public static class Commands
 {
@@ -14,6 +14,7 @@ public static class Commands
         ("compact", "[focus]", "Summarize the conversation to free context, keeping most of the focus", Command.Compact),
         ("mcp", "[reload]", "MCP servers: tools, reconnect, disable; reload reads the config again", Command.Mcp),
         ("plan", "", "Plan mode on/off: look around and plan first, change nothing", Command.Plan),
+        ("thinking", "", "How hard the model thinks: off, low, medium, high", Command.Thinking),
         ("init", "", "Have the model write HXTCODE.md for this project", Command.Init),
         ("memory", "", "Memories and instructions files", Command.Memory),
         ("quit", "", "Leave (Ctrl+C)", Command.Quit),

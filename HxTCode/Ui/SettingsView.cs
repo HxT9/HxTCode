@@ -21,6 +21,7 @@ internal sealed class SettingsView
     private readonly long apiKey;
     private readonly long login;
     private readonly long model;
+    private readonly long thinkingFormat;
     private readonly long buttons;
     private readonly long style;
     private readonly long styles;
@@ -117,6 +118,15 @@ internal sealed class SettingsView
         tui.ChoiceFilterable(model, true);
         tui.SetBorder(model, true);
         tui.SetSize(model, NativeMethods.SizeFit);
+
+        // Only for OpenAI-compatible servers: OpenRouter has one way.
+        thinkingFormat = tui.Choice(endpoint);
+        tui.ChoiceDropdown(thinkingFormat, true);
+        tui.SetBorder(thinkingFormat, true);
+        tui.SetTitle(thinkingFormat, "Thinking format: how /thinking tells the server");
+        tui.SetSize(thinkingFormat, NativeMethods.SizeFit);
+        foreach (string name in Thinking.FormatNames)
+            tui.ChoiceAdd(thinkingFormat, name);
 
         buttons = tui.Buttons(endpoint);
         tui.SetSize(buttons, 1);
@@ -360,12 +370,17 @@ internal sealed class SettingsView
         draft.Url = tui.GetText(url).Trim();
         draft.ApiKey = tui.GetText(apiKey).Trim();
         draft.Model = ChosenModel();
+        for (int i = 0; i < Thinking.FormatNames.Length; ++i)
+            if (tui.ChoiceChecked(thinkingFormat, i))
+                draft.ThinkingFormat = (ThinkingFormat)i;
     }
 
     private void ShowDraft()
     {
         LocalOpenAiConnection draft = drafts[shownType];
         tui.SetVisible(login, shownType == ConnectionDrafts.OpenRouter);
+        tui.SetVisible(thinkingFormat, shownType != ConnectionDrafts.OpenRouter);
+        tui.ChoiceCheck(thinkingFormat, (int)draft.ThinkingFormat);
         tui.SetText(url, draft.Url);
         tui.SetText(apiKey, draft.ApiKey);
         models = [];
