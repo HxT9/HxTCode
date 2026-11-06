@@ -14,6 +14,10 @@
     <InternalsVisibleTo Include="HxTCode.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\HxTCode.Core\HxTCode.Core.csproj" />
+  </ItemGroup>
+
   <!-- The native UI library, built by HxTTui.vcxproj into the solution's output folder. -->
   <PropertyGroup>
     <NativeDir Condition="'$(Platform)' == 'x86'">$(MSBuildThisFileDirectory)..\$(Configuration)\</NativeDir>
