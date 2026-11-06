@@ -195,7 +195,7 @@ internal sealed class ChatView
         tui.CompleterAttach(MentionPicker, Prompt);
 
         Welcome();
-        agent.Event += e => tui.Post(() => On(e));
+        agent.Listen(e => tui.Post(() => On(e)));
     }
 
     // What the session says happened, drawn (on the UI thread, in order).

@@ -20,10 +20,10 @@ public sealed class AgentSessionTests : IDisposable
         var store = new SessionStore(Path.Combine(temp.Root, ".home"), temp.Root);
         agent = new AgentSession(temp.Workspace, store, jobs, mcp, Path.Combine(temp.Root, "mcp.json"),
             () => new DuckDuckGoSearch(), () => model);
-        agent.Event += e => {
+        agent.Listen(e => {
             lock (events)
                 events.Add(e);
-        };
+        });
     }
 
     public void Dispose()
@@ -72,10 +72,10 @@ public sealed class AgentSessionTests : IDisposable
     public async Task EveryListenerHearsTheSame()
     {
         var other = new List<long>();
-        agent.Event += e => {
+        agent.Listen(e => {
             lock (other)
                 other.Add(e.Seq);
-        };
+        });
 
         agent.Send("hello");
         await Idle();
@@ -165,5 +165,70 @@ public sealed class AgentSessionTests : IDisposable
         SessionReset resumed = await Next<SessionReset>(r => r.SessionId == first);
         Assert.Contains(resumed.Entries, e => e.Message.Role == ChatRole.User && e.Shown == "hello");
         Assert.Contains(resumed.Entries, e => e.Message.Role == ChatRole.Assistant);
+    }
+
+    [Fact]
+    public async Task ALateListenerCatchesUpOnEverything()
+    {
+        agent.Send("hello");
+        await Idle();
+
+        var late = new List<SessionEvent>();
+        using (agent.Listen(late.Add)) { }
+
+        Assert.Equal(Events().Select(e => e.Seq), late.Select(e => e.Seq));
+    }
+
+    [Fact]
+    public async Task AListenerBackAfterABreakGetsOnlyWhatItMissed()
+    {
+        agent.Send("one");
+        await Idle();
+        long seen = Events().Last().Seq;
+        agent.Send("two");
+        await TestCommands.Until(() => Events().Count(e => e is Working { Label: null }) == 2);
+
+        var missed = new List<SessionEvent>();
+        using (agent.Listen(missed.Add, after: seen)) { }
+
+        Assert.Equal(Events().Where(e => e.Seq > seen).Select(e => e.Seq), missed.Select(e => e.Seq));
+        Assert.Equal("two", Assert.Single(missed.OfType<PromptSent>()).Text);
+    }
+
+    [Fact]
+    public async Task ACatchUpStartsAtTheLastReset()
+    {
+        agent.Send("old");
+        await Idle();
+        agent.Clear();
+        await Next<SessionReset>();
+
+        var late = new List<SessionEvent>();
+        using (agent.Listen(late.Add)) { }
+
+        Assert.IsType<SessionReset>(late[0]);
+        Assert.DoesNotContain(late, e => e is PromptSent);
+    }
+
+    // Listening while the answer streams: every piece once, in order, with no gap.
+    [Fact]
+    public async Task ListeningMidwayMissesNothing()
+    {
+        model = new FakeConnection(Enumerable.Range(0, 300).Select(i => $"{i} ").ToArray());
+        agent.Send("count");
+        await Next<AnswerChunk>();
+
+        var late = new List<long>();
+        IDisposable listening = agent.Listen(e => {
+            lock (late)
+                late.Add(e.Seq);
+        });
+        await Idle();
+        listening.Dispose();
+
+        lock (late) {
+            Assert.Equal(Enumerable.Range(1, late.Count).Select(i => (long)i), late);
+            Assert.Equal(Events().Select(e => e.Seq), late);
+        }
     }
 }

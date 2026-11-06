@@ -16,9 +16,10 @@ public sealed class AgentSession : IDisposable
     private readonly Mailbox mailbox = new();
     private readonly Lock emitting = new();
     private long seq;
-
-    // Every event, in order, on the thread that made it: a handler only hands it on (no waiting).
-    public event Action<SessionEvent>? Event;
+    // The events since the screen last started over (a SessionReset, which is then the first), for
+    // a UI that comes late; and who listens.
+    private readonly List<SessionEvent> log = [];
+    private readonly List<Action<SessionEvent>> listeners = [];
 
     private readonly Workspace workspace;
     private readonly SessionStore store;
@@ -140,11 +141,38 @@ public sealed class AgentSession : IDisposable
     // Done once everything posted before it is.
     public Task Settled() => mailbox.Run(() => { });
 
+    // Every event after `after` that's still kept, then every new one as it comes, in order, none
+    // missed or twice: on the thread that made it, so `listener` only hands it on (no waiting).
+    // Disposing it stops them.
+    public IDisposable Listen(Action<SessionEvent> listener, long after = 0)
+    {
+        lock (emitting) {
+            foreach (SessionEvent e in log)
+                if (e.Seq > after)
+                    listener(e);
+            listeners.Add(listener);
+        }
+        return new Unlisten(this, listener);
+    }
+
+    private sealed class Unlisten(AgentSession session, Action<SessionEvent> listener) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (session.emitting)
+                session.listeners.Remove(listener);
+        }
+    }
+
     private void Emit(SessionEvent e)
     {
         lock (emitting) {
             e.Seq = ++seq;
-            Event?.Invoke(e);
+            if (e is SessionReset)
+                log.Clear();
+            log.Add(e);
+            foreach (Action<SessionEvent> listener in listeners)
+                listener(e);
         }
     }
 
