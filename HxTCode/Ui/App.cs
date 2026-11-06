@@ -1,3 +1,4 @@
+using HxTCode.Agent;
 using HxTCode.Connections;
 using HxTCode.Mcp;
 using HxTCode.Native;
@@ -32,6 +33,7 @@ internal sealed class App
     private readonly LongTurns turns = new();
 
     private readonly Jobs jobs;
+    private readonly AgentSession agent;
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast,
         McpManager mcp, string userMcpPath, PermissionMode? mode = null)
@@ -43,20 +45,20 @@ internal sealed class App
         projectRoot = workspace.Root;
 
         long root = tui.Root;
-        chat = new ChatView(tui, root, workspace, sessions, jobs, mcp, userMcpPath, () => SearchProviders.From(settings.Web));
+        // Monitor events start turns on their own, with the connection of the moment.
+        agent = new AgentSession(workspace, sessions, jobs, mcp, userMcpPath, () => SearchProviders.From(settings.Web), () => settings.Connection);
+        chat = new ChatView(tui, root, agent, () => settings.Connection);
         chat.FillCommands(LoadCommands());
         jobs.Changed += () => tui.Post(ShowStatus);
         chat.Monitors.Changed += () => tui.Post(ShowStatus);
-        // Monitor events start turns on their own, with the connection of the moment.
-        chat.Connection = () => settings.Connection;
         chat.Permissions.Mode = mode ?? settings.Permissions.Mode;
         savedMode = settings.Permissions.Mode;
         chat.PlanModeChanged += ShowMode;
-        chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), chat.Recent);
+        chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), agent.Recent);
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
-            chat.ContextSize = null;
+            agent.ContextSize = null;
             askedContext = false;
             if (settings.Permissions.Mode != savedMode) {
                 savedMode = settings.Permissions.Mode;
@@ -99,7 +101,7 @@ internal sealed class App
 
         tui.Event += OnEvent;
         ShowChat();
-        if (continueLast && !chat.ContinueLast(settings.Connection))
+        if (continueLast && !chat.ContinueLast())
             tui.Toast("No saved session in this folder yet");
     }
 
@@ -123,7 +125,7 @@ internal sealed class App
     {
         ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
-        chat.AutoCompact = settings.Compact;
+        agent.AutoCompact = settings.Compact;
         tui.SetVisible(tokens, settings.Ui.ShowTokens);
         ShowStatus();
     }
@@ -138,7 +140,7 @@ internal sealed class App
         tui.StatusLeftColor(status, palette.Agent);
         tui.SetColors(tokens, palette.Dim, Colors.Default);
         settingsView.SetStyle(palette);
-        chat.SetStyle(palette, settings.Connection);
+        chat.SetStyle(palette);
     }
 
     private void ShowStatus()
@@ -206,7 +208,7 @@ internal sealed class App
                 if (asked != settings.Connection)
                     return;
                 contextSize = size;
-                chat.ContextSize = size;
+                agent.ContextSize = size;
                 ShowStatus();
             });
         });
@@ -340,7 +342,7 @@ internal sealed class App
         if (message.Length == 0)
             tui.Toast($"/{command.Name} has no text");
         else
-            chat.Send(settings.Connection, message);
+            chat.Send(message);
     }
 
     // Esc stops an answer (subagents go on: x twice on one in their list stops it); else twice clears
@@ -353,7 +355,7 @@ internal sealed class App
         else if (chat.Streaming)
             chat.Stop();
         else if (chat.PromptText.Length == 0)
-            chat.OpenRewind(settings.Connection);
+            chat.OpenRewind();
         else if (clearPrompt.Press())
             chat.SetPrompt("");
         else
@@ -418,13 +420,13 @@ internal sealed class App
             chat.Clear();
             break;
         case Command.Resume:
-            chat.OpenSessions(settings.Connection);
+            chat.OpenSessions();
             break;
         case Command.Jobs:
             chat.OpenJobs();
             break;
         case Command.Compact:
-            chat.Compact(settings.Connection, Commands.Argument(text));
+            chat.Compact(Commands.Argument(text));
             break;
         case Command.Mcp:
             chat.OpenMcp(Commands.Argument(text));
@@ -437,7 +439,7 @@ internal sealed class App
             OpenThinking();
             break;
         case Command.Init:
-            chat.Init(settings.Connection);
+            chat.Init();
             break;
         case Command.Memory:
             chat.OpenMemory();
@@ -453,7 +455,7 @@ internal sealed class App
             break;
         default:
             if (text.Trim().Length > 0)
-                chat.Send(settings.Connection, text.Trim());
+                chat.Send(text.Trim());
             break;
         }
     }

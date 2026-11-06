@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using HxTCode.Agent;
 using HxTCode.Connections;
 using HxTCode.Mcp;
 using HxTCode.Native;
@@ -8,33 +9,37 @@ using HxTCode.Tools;
 
 namespace HxTCode.Ui;
 
-// The default view: messages on top, a borderless "> " prompt at the bottom.
+// The default view: messages on top, a borderless "> " prompt at the bottom. It draws what its
+// AgentSession says happens, and hands it what the user does.
 internal sealed class ChatView
 {
     // The colors things are drawn in (see SetStyle).
     private Palette palette = UiStyles.Classic;
     // A style came during an answer: the messages are drawn again in it once the answer is done.
-    private IConnection? restyleWith;
+    private bool restyle;
 
     private readonly Tui tui;
-    private readonly ToolBox tools;
-    // Built again for each new session, so changed instructions and memories count.
-    private string systemPrompt = "";
-    private readonly SessionStore store;
-    private readonly MemoryStore memories;
-    private readonly Workspace workspace;
-    private readonly McpManager mcp;
-    private readonly string userMcpPath;
-    // Where the next "!" command runs: a cd sticks while it stays in the project.
-    private string shellFolder;
-    // The conversation on screen and the file it's saved in.
-    private ChatSession session;
-    private string sessionId = SessionStore.NewId();
+    private readonly AgentSession agent;
+    // The model in use, for its name over saved answers.
+    private readonly Func<IConnection> connection;
+    private Workspace workspace => agent.Workspace;
     private readonly List<long> items = [];
     private readonly InputHistory history = new();
-    private CancellationTokenSource? streaming;
-    // The answer streaming in, for a running command's output.
+    // What runs now ("Processing...", "Running..."), null when nothing does.
+    private string? working;
+    // The answer streaming in (between AnswerStarted and AnswerEnded): its view, for a running
+    // command's output, and its stream.
+    private bool answering;
+    private string answerModel = "model";
     private TuiReplyView? live;
+    private ReplyStream? reply;
+    // The user's message the answer is to, for the paths it attached.
+    private long you;
+    // The "!command" on screen, and its hint while it runs.
+    private ShellBox? shellBox;
+    private long shellHint;
+    // The question in the picker.
+    private int asking;
     // What a pick in the open picker does.
     private Action<int>? onPick;
 
@@ -49,7 +54,7 @@ internal sealed class ChatView
     private readonly long changeView;
     // The model's todo list, right above the prompt.
     private readonly long todoView;
-    private readonly TodoWriteTool todos = new();
+    private IReadOnlyList<TodoItem> todoItems = [];
     // The model's plan, above the question whether to start it.
     private readonly long planView;
     // The panels that make up the shaded prompt box (the stars go behind all of them).
@@ -69,15 +74,12 @@ internal sealed class ChatView
     public long MentionPicker { get; }
     private IReadOnlyList<string> mentionPaths = [];
 
-    public bool Streaming => streaming != null;
+    public bool Streaming => working != null;
 
     // The mode that lets tools go on without asking (Shift+Tab), and Auto mode's judge.
-    public PermissionPolicy Permissions => tools.Policy;
+    public PermissionPolicy Permissions => agent.Permissions;
 
-    // The conversation on screen, with the running turn (what the judge reads).
-    public IReadOnlyList<ChatMessage> Recent() => session.Recent();
-
-    public string ShellFolder => shellFolder;
+    public string ShellFolder => agent.ShellFolder;
 
     // Tokens of the session on screen, as its requests go.
     public ChatUsage Usage { get; private set; } = ChatUsage.None;
@@ -86,11 +88,6 @@ internal sealed class ChatView
     public bool ShowSpeed { get; set; } = true;
     // The running answer's last speeds, shown under it once it's done.
     private ChatStats? lastSpeed;
-    // What the spinner says the model is doing.
-    private string busy = "Processing...";
-    // The model's context size once known, and when to compact before a prompt.
-    public int? ContextSize { get; set; }
-    public CompactOptions AutoCompact { get; set; } = new();
     // The model (or a "!" command) starts working for the user, and stops: done, failed, or with a
     // question for them. A stop with Esc raises no end: the user is right there.
     public event Action? TurnStarted;
@@ -99,57 +96,19 @@ internal sealed class ChatView
     // Plan mode: the model may only look, and shows a plan to approve before it changes anything.
     // A switch of its own, so a mode cycle can set it too.
     public bool PlanMode {
-        get => tools.PlanMode;
-        set => tools.PlanMode = value;
+        get => agent.PlanMode;
+        set => agent.PlanMode = value;
     }
     // On the UI thread, also when the model's plan was approved.
     public event Action? PlanModeChanged;
 
-    // Commands running in the background.
-    private readonly Jobs jobs;
-
-    public ChatView(Tui tui, long parent, Workspace workspace, SessionStore store, Jobs jobs, McpManager mcp, string userMcpPath,
-        Func<ISearchProvider> search)
+    public ChatView(Tui tui, long parent, AgentSession agent, Func<IConnection> connection)
     {
         this.tui = tui;
-        this.store = store;
-        this.workspace = workspace;
-        this.jobs = jobs;
-        this.mcp = mcp;
-        this.userMcpPath = userMcpPath;
-        shellFolder = workspace.Root;
-        monitors = new Monitors(OnMonitorEvent);
-        jobs.Ended += OnJobEnded;
-        memories = MemoryStore.For(store);
-        tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search, memories);
-        agents = new AgentTool(tools, workspace.Root);
-        tools.Add([agents]);
-        agents.Runs.Changed += () => tui.Post(ShowAgentList);
-        // A subagent's answer comes like a background command's news (never dropped); its chat is
-        // kept for the row that shows it.
-        agents.Ended += (run, news) => {
-            tui.Post(() => finished[run.Id] = run);
-            Tell(news, keep: true);
-        };
-        tools.Ask = AskOutside;
-        tools.Confirm = ConfirmChange;
-        tools.ConfirmCommand = ConfirmCommand;
-        tools.Output = (id, piece) => tui.Post(() => {
-            live?.ToolOutput(id, piece);
-            agentChat?.View.ToolOutput(id, piece);
-        });
-        tools.ConfirmMcp = ConfirmMcp;
-        tools.AskWeb = AskWeb;
-        tools.Add([todos]);
-        todos.Changed += list => tui.Post(() => ShowTodos(list, turnOver: false));
-        tools.ApprovePlan = ApprovePlan;
-        tools.PlanModeChanged += () => tui.Post(() => PlanModeChanged?.Invoke());
-        mcp.Changed += McpChanged;
-        foreach (McpServer server in mcp.Servers)
-            if (server.Status == McpStatus.Connected)
-                tools.Add(server.Tools);
-        session = NewSession(sessionId);
-        foreach (string input in store.Inputs())
+        this.agent = agent;
+        this.connection = connection;
+        agent.Agents.Changed += () => tui.Post(ShowAgentList);
+        foreach (string input in agent.Inputs())
             history.Add(input);
 
         // As tall as the messages, so the prompt sits right under the last one; once they fill the
@@ -236,7 +195,121 @@ internal sealed class ChatView
         tui.CompleterAttach(MentionPicker, Prompt);
 
         Welcome();
+        agent.Event += e => tui.Post(() => On(e));
     }
+
+    // What the session says happened, drawn (on the UI thread, in order).
+    private void On(SessionEvent e)
+    {
+        switch (e) {
+        case SessionReset reset:
+            ShowReset(reset.Entries);
+            break;
+        case EntryAdded added:
+            entries.Add(added.Entry);
+            break;
+        case PromptSent sent:
+            you = Add(tui.Message(Log, "you", palette.User), sent.Text);
+            break;
+        case PathsAttached attached:
+            ShowAttached(you, attached.Paths);
+            break;
+        case AnswerStarted started:
+            answering = true;
+            answerModel = started.Model;
+            reply = null;
+            live = null;
+            lastSpeed = null;
+            if (started.Prompt)
+                Reply();
+            break;
+        case AnswerChunk chunk when answering:
+            ShowChunk(chunk.Chunk);
+            break;
+        case AnswerEnded ended when answering:
+            EndAnswer(ended);
+            break;
+        case ToolPrinted printed:
+            live?.ToolOutput(printed.CallId, printed.Piece);
+            agentChat?.View.ToolOutput(printed.CallId, printed.Piece);
+            break;
+        case Working work:
+            ShowWorking(work.Label);
+            break;
+        case WorkStarted:
+            TurnStarted?.Invoke();
+            break;
+        case WorkEnded ended:
+            TurnEnded?.Invoke(ended.End);
+            break;
+        case Agent.UsageChanged usage:
+            ShowUsage(usage.Usage);
+            break;
+        case MessageQueued queued:
+            ShowQueued(queued.Text);
+            break;
+        case QueuedTakenBack back:
+            DropQueuedView(queuedViews.Count - 1);
+            SetPrompt(back.Text);
+            break;
+        case QueueCleared cleared:
+            while (queuedViews.Count > 0)
+                DropQueuedView(0);
+            if (cleared.Returned != null)
+                SetPrompt(string.Join("\n\n", new[] { cleared.Returned, PromptText }.Where(t => t.Length > 0)));
+            break;
+        case PromptReturned returned:
+            SetPrompt(returned.Text);
+            break;
+        case ShellStarted shell:
+            shellBox = ShellMessage(shell.Command);
+            if (!shell.Background)
+                shellHint = BackgroundHint(tui, shellBox.Message, palette);
+            break;
+        case ShellPrinted printed when shellBox != null:
+            AppendOutput(shellBox, printed.Piece);
+            break;
+        case ShellNote note when shellBox != null:
+            AppendLines(shellBox, note.Text, ToneColor(note.Tone), note.Tone == Tone.Dim ? Dim : 0);
+            break;
+        case ShellEnded:
+            if (shellHint != 0)
+                tui.Destroy(shellHint);
+            shellHint = 0;
+            break;
+        case FolderChanged:
+            ShowWelcomeInfo();
+            break;
+        case Compacted compacted:
+            ShowCompacted(compacted.Summary);
+            break;
+        case TodosChanged todos:
+            todoItems = todos.Items;
+            ShowTodos(todos.Items, todos.TurnOver);
+            break;
+        case Agent.PlanModeChanged:
+            PlanModeChanged?.Invoke();
+            break;
+        case QuestionAsked question:
+            Ask(question);
+            break;
+        case QuestionClosed closed:
+            if (asking == closed.Id && PickerAsks)
+                ClosePicker();
+            break;
+        case Notice notice:
+            tui.Toast(notice.Text, notice.Millis, notice.Tone == Tone.Plain ? Colors.Default : ToneColor(notice.Tone));
+            break;
+        }
+    }
+
+    private int ToneColor(Tone tone) => tone switch {
+        Tone.Dim => palette.Dim,
+        Tone.Added => palette.User,
+        Tone.Removed or Tone.Error => palette.Error,
+        Tone.Command => palette.Shell,
+        _ => Colors.Default,
+    };
 
     // The subagents: "main" first, then one row each. Down from the prompt gets there; Enter shows
     // that chat in the messages' place, x twice stops the one picked, Esc goes back to the prompt.
@@ -248,7 +321,6 @@ internal sealed class ChatView
         AgentList = tui.List(parent);
         tui.SetVisible(AgentList, false);
     }
-    private readonly AgentTool agents;
     private IReadOnlyList<AgentRun> listed = [];
     private int agentPicked;
     private bool onAgentList;
@@ -262,14 +334,12 @@ internal sealed class ChatView
     private readonly long agentLog;
     private AgentRun? viewing;
     private AgentChat? agentChat;
-    // Subagents that ended, by id, for their row in the main chat.
-    private readonly Dictionary<int, AgentRun> finished = [];
 
     private void ShowAgentList()
     {
         // Those that ended leave, but for the one shown: it leaves once another chat is.
-        agents.Runs.RemoveEnded(viewing);
-        listed = agents.Runs.All;
+        agent.Agents.RemoveEnded(viewing);
+        listed = agent.Agents.All;
         if (viewing != null && !listed.Contains(viewing))
             ShowMainChat();
         tui.ListClear(AgentList);
@@ -481,7 +551,7 @@ internal sealed class ChatView
 
     // A new style: the prompt box takes its colors and effect, and the messages are drawn again in
     // its colors (once the running answer is done, if there's one).
-    public void SetStyle(Palette style, IConnection connection)
+    public void SetStyle(Palette style)
     {
         foreach (long panel in shaded)
             tui.SetEffect(panel, style.Effect);
@@ -492,23 +562,23 @@ internal sealed class ChatView
             tui.SetColors(panel, Colors.Default, palette.PromptBox);
         ShowMark();
         if (Streaming)
-            restyleWith = connection;
+            restyle = true;
         else
-            Redraw(connection);
+            Redraw();
     }
 
-    private void Redraw(IConnection connection)
+    private void Redraw()
     {
         ClearScreen();
-        Replay(connection, entries);
+        Replay(entries);
     }
 
     private void RedrawIfRestyled()
     {
-        if (restyleWith is not { } connection)
+        if (!restyle)
             return;
-        restyleWith = null;
-        Redraw(connection);
+        restyle = false;
+        Redraw();
     }
 
     public void Show(bool visible)
@@ -522,163 +592,69 @@ internal sealed class ChatView
         shown = visible;
         tui.SetVisible(JobBar, visible && background.Count > 0);
         tui.SetVisible(Spinner, visible && Streaming);
-        ShowTodos(todos.Items, turnOver: !Streaming);
+        ShowTodos(todoItems, turnOver: !Streaming);
         if (visible)
             tui.Focus(Prompt);
     }
 
     // While something runs, the message waits in the queue (shown dimmed under the chat) and goes in
     // at the next step; else it starts a new answer.
-    public void Send(IConnection connection, string prompt)
+    public void Send(string prompt) => agent.Send(prompt);
+
+    // The answer's message, made when its first piece comes (at once for a prompt).
+    private ReplyStream Reply()
     {
-        if (Streaming) {
-            session.Queue(prompt);
-            queuedWith = connection;
-            ShowQueued(prompt);
-            return;
+        if (reply == null) {
+            live = new TuiReplyView(tui, Add(tui.Message(Log, answerModel, palette.Agent), ""), palette);
+            reply = new ReplyStream(live);
         }
-        // The context is nearly full: compact first. Stopped, the prompt goes back to be sent again.
-        if (session.CanCompact && Compaction.Due(Usage, ContextSize, AutoCompact)) {
-            Compact(connection, "", stopped => {
-                if (stopped)
-                    SetPrompt(prompt);
-                else
-                    SendNow(connection, prompt);
-            });
-            return;
-        }
-        SendNow(connection, prompt);
+        return reply;
     }
 
-    private void SendNow(IConnection connection, string prompt)
+    // Events that come in during an answer show as their own messages, and the answer goes on below them.
+    private void ShowChunk(ChatChunk chunk)
     {
-        paused = false;
-        long you = Add(tui.Message(Log, "you", palette.User), prompt);
-        Turn(connection, prompt, you);
+        if (chunk.Kind is not (ChunkKind.Event or ChunkKind.Steer)) {
+            Reply().Add(chunk);
+            return;
+        }
+        reply?.Finish();
+        reply = null;
+        if (chunk.Kind == ChunkKind.Event) {
+            ShowEvent(chunk.Text);
+            return;
+        }
+        // A queued message went in: it shows as the user's, and the answer goes on below it.
+        DropQueuedView(0);
+        Add(tui.Message(Log, "you", palette.User), chunk.Text);
     }
 
-    // The model's turn: for the prompt (the user's message `you`), or (null) for the events waiting.
-    // Events that come in during it show as their own messages, and the answer goes on below them.
-    private void Turn(IConnection connection, string? prompt, long you = 0)
+    private void EndAnswer(AnswerEnded ended)
     {
-        // Made when the answer's first piece comes (at once for a prompt).
-        TuiReplyView? view = null;
-        ReplyStream? reply = null;
-        ReplyStream Reply()
-        {
-            if (reply == null) {
-                view = new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), palette.Agent), ""), palette);
-                live = view;
-                reply = new ReplyStream(view);
-            }
-            return reply;
+        if (ended.Stopped) {
+            live?.StopTools();
+            Reply().Note("\n(stopped)", palette.Error, Dim);
         }
-        void Show(ChatChunk chunk)
-        {
-            if (chunk.Kind is not (ChunkKind.Event or ChunkKind.Steer)) {
-                Reply().Add(chunk);
-                return;
-            }
-            reply?.Finish();
-            reply = null;
-            if (chunk.Kind == ChunkKind.Event) {
-                ShowEvent(chunk.Text);
-                return;
-            }
-            // A queued message went in: it shows as the user's, and the answer goes on below it.
-            DropQueuedView(0);
-            Add(tui.Message(Log, "you", palette.User), chunk.Text);
-        }
-        if (prompt != null)
-            Reply();
+        if (ended.Error != null)
+            Reply().Note("\n" + ended.Error, palette.Error, 0);
+        if (ShowSpeed && lastSpeed != null && reply != null)
+            reply.Note("\n" + UsageText.Speed(lastSpeed), palette.Dim, Dim);
+        reply?.Finish();
+        answering = false;
+        reply = null;
+        live = null;
+    }
+
+    private void ShowWorking(string? label)
+    {
+        working = label;
         tui.SetText(Spinner, Processing(null));
-        lastSpeed = null;
-        tui.SetVisible(Spinner, true);
-
-        var cancel = new CancellationTokenSource();
-        streaming = cancel;
-        TurnStarted?.Invoke();
-        ChatSession talking = session;
-        _ = Task.Run(async () => {
-            string? error = null;
-            bool stopped = false;
-            try {
-                IAsyncEnumerable<ChatChunk> chunks;
-                if (prompt != null) {
-                    Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
-                    tui.Post(() => ShowAttached(you, attached.Paths));
-                    chunks = talking.SendAsync(connection, attached.ForModel, cancel.Token, prompt);
-                }
-                else
-                    chunks = talking.SendEventsAsync(connection, cancel.Token);
-                await foreach (ChatChunk chunk in chunks)
-                    tui.Post(() => Show(chunk));
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
-                stopped = true;
-                tui.Post(() => {
-                    view?.StopTools();
-                    Reply().Note("\n(stopped)", palette.Error, Dim);
-                });
-            }
-            catch (Exception e) {
-                error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
-            }
-            tui.Post(() => {
-                if (!stopped)
-                    TurnEnded?.Invoke(error != null ? TurnEnd.Failed : TurnEnd.Answered);
-                if (error != null)
-                    Reply().Note("\n" + error, palette.Error, 0);
-                if (ShowSpeed && lastSpeed != null && reply != null)
-                    reply.Note("\n" + UsageText.Speed(lastSpeed), palette.Dim, Dim);
-                reply?.Finish();
-                tui.SetVisible(Spinner, false);
-                streaming = null;
-                live = null;
-                cancel.Dispose();
-                if (talking == session)
-                    ShowTodos(todos.Items, turnOver: true);
-                if (talking == session)
-                    AfterRun(stopped || error != null);
-                RedrawIfRestyled();
-                EventsWaiting();
-            });
-        });
+        tui.SetVisible(Spinner, label != null && shown);
+        if (label == null)
+            RedrawIfRestyled();
     }
 
-    // Monitors: their events join the conversation. With the model idle, they start a turn; while it
-    // works, they join at its next step. After the user stopped an answer, they wait for the next prompt.
-    private readonly Monitors monitors;
-    private bool paused;
-    public Monitors Monitors => monitors;
-    // Where turns started by events go.
-    public Func<IConnection>? Connection { get; set; }
-
-    private void OnMonitorEvent(OutputMonitor monitor, string text) => Tell(text);
-
-    // A background command (the model's, or the user's) ended: the model hears how, like a monitor's event.
-    private void OnJobEnded(Job job)
-    {
-        if (JobNews.For(job, monitors.Watching(job)) is { } text)
-            Tell(text);
-    }
-
-    // Any thread: an event for the model.
-    private void Tell(string text, bool keep = false) => tui.Post(() => {
-        session.Notify(text, keep);
-        EventsWaiting();
-    });
-
-    private void EventsWaiting()
-    {
-        if (Streaming || !session.HasEvents || Connection == null)
-            return;
-        if (paused) {
-            tui.Toast("News from the background (a command or a subagent): it goes with your next message", 3000);
-            return;
-        }
-        Turn(Connection(), null);
-    }
+    public Monitors Monitors => agent.Monitors;
 
     // A subagent ended: one row, "Agent find it #2 completed", that opens on its whole chat (only its
     // news, when the session was loaded), in a box of its own that scrolls.
@@ -692,7 +668,7 @@ internal sealed class ChatView
         tui.SetGap(box, 1);
         tui.SetFocusable(box, false);
         int rows;
-        if (finished.TryGetValue(news.Id, out AgentRun? run)) {
+        if (agent.FinishedAgent(news.Id) is { } run) {
             var chat = new AgentChat(tui, palette, box, run);
             IReadOnlyList<ChatChunk> said = run.Said;
             foreach (ChatChunk chunk in said)
@@ -740,56 +716,7 @@ internal sealed class ChatView
     // /compact: the model sums up the conversation and goes on from the summary; the old messages
     // stay on screen above it. Esc stops it and leaves everything as it was. `then` gets whether it
     // was stopped.
-    public void Compact(IConnection connection, string focus, Action<bool>? then = null)
-    {
-        if (Streaming) {
-            tui.Toast("Still busy. Esc stops it.");
-            return;
-        }
-        if (!session.CanCompact) {
-            tui.Toast("Nothing to compact yet");
-            return;
-        }
-
-        busy = "Compacting...";
-        tui.SetText(Spinner, Processing(null));
-        tui.SetVisible(Spinner, true);
-
-        var cancel = new CancellationTokenSource();
-        streaming = cancel;
-        ChatSession compacting = session;
-        _ = Task.Run(async () => {
-            string? summary = null;
-            string? error = null;
-            try {
-                summary = await compacting.CompactAsync(connection, focus, cancel.Token);
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-            catch (Exception e) {
-                error = e is ConnectionException ? e.Message : $"{e.GetType().Name}: {e.Message}";
-            }
-            tui.Post(() => {
-                busy = "Processing...";
-                tui.SetVisible(Spinner, false);
-                tui.SetText(Spinner, Processing(null));
-                streaming = null;
-                cancel.Dispose();
-                if (compacting != session)
-                    return;
-                if (summary != null)
-                    ShowCompacted(summary);
-                else if (error != null)
-                    tui.Toast("Couldn't compact: " + error, 5000, palette.Error);
-                else
-                    tui.Toast("Compacting stopped, nothing changed", 2000);
-                then?.Invoke(summary == null && error == null);
-                // Messages typed meanwhile: sent now, or back in the prompt when it didn't work out.
-                if (!Streaming)
-                    AfterRun(summary == null);
-                EventsWaiting();
-            });
-        });
-    }
+    public void Compact(string focus) => agent.Compact(focus);
 
     // A line across the chat where the model's memory starts over; the summary folds out of it.
     private void ShowCompacted(string summary)
@@ -832,15 +759,6 @@ internal sealed class ChatView
         tui.SetSize(todoView, shown.Count + (more > 0 ? 1 : 0));
     }
 
-    // A list from a saved session (or none), shown as it was when the turn ended.
-    private void RestoreTodos(IReadOnlyList<SessionEntry> saved)
-    {
-        todos.Items = TodoList.Last(saved);
-        ShowTodos(todos.Items, turnOver: true);
-    }
-
-    // The connection of the last queued message, for sending the queue once a "!" run ends.
-    private IConnection? queuedWith;
     // The queued messages on screen, oldest first, like the session's queue.
     private readonly List<long> queuedViews = [];
 
@@ -863,130 +781,27 @@ internal sealed class ChatView
         tui.Destroy(message);
     }
 
-    // Once nothing runs: after a stop or an error, the queued messages go back in the prompt (to send
-    // again or change); else they're sent together, as one message.
-    private void AfterRun(bool broken)
-    {
-        IReadOnlyList<string> queued = session.TakeQueued();
-        while (queuedViews.Count > 0)
-            DropQueuedView(0);
-        if (queued.Count == 0)
-            return;
-        if (broken)
-            SetPrompt(string.Join("\n\n", queued.Append(PromptText).Where(t => t.Length > 0)));
-        else if (queuedWith != null)
-            Send(queuedWith, string.Join("\n\n", queued));
-    }
-
     // Up on an empty prompt: the newest queued message back in the prompt, out of the queue.
     public bool TakeBackQueued()
     {
-        if (session.TakeBack() is not { } text)
+        if (queuedViews.Count == 0)
             return false;
-        DropQueuedView(queuedViews.Count - 1);
-        SetPrompt(text);
+        agent.TakeBack();
         return true;
     }
 
     // "!command": runs in the project folder, the output streams in, and the model sees it with the next prompt.
-    public void RunShell(string command)
-    {
-        if (Shell.Background(command) is { } background) {
-            StartJob(background);
-            return;
-        }
-        if (Streaming) {
-            tui.Toast("Still busy. Esc stops it.");
-            return;
-        }
-        if (command.Length == 0) {
-            tui.Toast("Type a command after the !");
-            return;
-        }
-
-        MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
-        ShellBox output = ShellMessage(command);
-        long hint = BackgroundHint(tui, output.Message, palette);
-        string folder = shellFolder;
-        tui.SetText(Spinner, "Running... (Esc to stop)");
-        tui.SetVisible(Spinner, true);
-
-        var cancel = new CancellationTokenSource();
-        streaming = cancel;
-        TurnStarted?.Invoke();
-        ChatSession running = session;
-        _ = Task.Run(async () => {
-            ShellRun? run = null;
-            Job? moved = null;
-            string? error = null;
-            try {
-                // Moved, it's the user's job: the model hears when it ends.
-                ForegroundRun here = jobs.RunHere(command, folder,
-                    Shell.Limited(Shell.MaxOutput, piece => tui.Post(() => AppendOutput(output, piece))), job => job.ByUser = true);
-                using (cancel.Token.Register(here.Stop))
-                    await Task.WhenAny(here.Done, here.Moved);
-                if (here.Moved.IsCompleted)
-                    moved = here.Moved.Result;
-                else
-                    run = await here.Done;
-            }
-            catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
-                error = "(stopped)";
-            }
-            catch (Exception e) {
-                error = e.Message;
-            }
-            tui.Post(() => {
-                tui.Destroy(hint);
-                if (run != null) {
-                    TurnEnded?.Invoke(TurnEnd.CommandDone);
-                    running.AddShell(run);
-                    ShowExitCode(output, run.ExitCode);
-                    MoveShell(Shell.NextFolder(folder, run.EndedIn, workspace), output);
-                }
-                else if (moved != null) {
-                    TurnEnded?.Invoke(TurnEnd.CommandDone);
-                    running.AddNote(JobNews.Started(moved, moved: true));
-                    AppendLines(output, $"Moved to the background as job {moved.Id} · /jobs shows its output", palette.Dim, Dim);
-                }
-                else
-                    AppendLines(output, error ?? "", palette.Error);
-                tui.SetVisible(Spinner, false);
-                tui.SetText(Spinner, Processing(null));
-                streaming = null;
-                cancel.Dispose();
-                if (running == session)
-                    AfterRun(run == null);
-                RedrawIfRestyled();
-                EventsWaiting();
-            });
-        });
-    }
+    public void RunShell(string command) => agent.RunShell(command);
 
     // Ctrl+B: the commands running now (a "!command", the model's run_command) go on as jobs.
-    public void MoveToBackground()
-    {
-        IReadOnlyList<Job> moved = jobs.MoveToBackground();
-        tui.Toast(moved.Count == 0 ? "No command running to move to the background"
-            : $"Moved to the background: {string.Join(", ", moved.Select(j => $"job {j.Id}"))} · /jobs shows them", 3000);
-    }
-
-    // "!command &": runs in the background, as a job (/jobs shows it). The model hears when it ends.
-    private void StartJob(string command)
-    {
-        MoveShell(Shell.NextFolder(shellFolder, null, workspace), null);
-        ShellBox output = ShellMessage(command + " &");
-        Job job = jobs.Start(command, shellFolder, started => started.ByUser = true);
-        session.AddNote(JobNews.Started(job, moved: false));
-        AppendLines(output, $"Started in the background as job {job.Id} · /jobs shows its output", palette.Dim, Dim);
-    }
+    public void MoveToBackground() => agent.MoveToBackground();
 
     // The background commands and the monitors watching them, newest first (active monitors on top);
     // picking one shows it and can stop it.
     public void OpenJobs()
     {
-        var watching = monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
-        var all = jobs.All.Reverse().ToList();
+        var watching = agent.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
+        var all = agent.Jobs.All.Reverse().ToList();
         if (all.Count == 0) {
             tui.Toast("No commands in the background");
             return;
@@ -1004,7 +819,7 @@ internal sealed class ChatView
     // From the bar: only the jobs, newest first.
     public void OpenJobList()
     {
-        var all = jobs.All.Reverse().ToList();
+        var all = agent.Jobs.All.Reverse().ToList();
         if (all.Count == 0) {
             tui.Toast("No commands in the background");
             return;
@@ -1016,7 +831,7 @@ internal sealed class ChatView
     // From the bar: only the monitors, active ones on top.
     public void OpenMonitorList()
     {
-        var watching = monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
+        var watching = agent.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
         if (watching.Count == 0) {
             tui.Toast("No monitors");
             return;
@@ -1076,19 +891,8 @@ internal sealed class ChatView
 
     private const int JobLines = 12;
 
-    // `note` (the command's output) says so when the folder had to go back to the project's.
-    private void MoveShell((string Folder, bool Reset) next, ShellBox? note)
-    {
-        if (next.Reset && note != null)
-            AppendLines(note, $"Back in the project folder: {workspace.Root}", palette.Dim, Dim);
-        if (next.Folder == shellFolder)
-            return;
-        shellFolder = next.Folder;
-        ShowWelcomeInfo();
-    }
-
     // A gray line per path an @mention attached, under the user's message.
-    private void ShowAttached(long message, IReadOnlyList<(string Path, string Summary)> paths)
+    private void ShowAttached(long message, IReadOnlyList<AttachedPath> paths)
     {
         foreach (var (path, summary) in paths)
             tui.AppendStyled(message, $"\n@{path} · {summary}", palette.Dim, Dim);
@@ -1149,12 +953,6 @@ internal sealed class ChatView
     {
         if (piece.TrimEnd('\n') is { Length: > 0 } lines)
             AppendLines(box, lines, palette.Dim);
-    }
-
-    private void ShowExitCode(ShellBox box, int exitCode)
-    {
-        if (exitCode != 0)
-            AppendLines(box, $"exit code {exitCode}", palette.Error);
     }
 
     private const int Italic = 1 << 3;
@@ -1333,111 +1131,61 @@ internal sealed class ChatView
     private const int PreviewLines = 20;
 
     // Monitor events then wait for the user's next message, so they don't start the model again at once.
-    public void Stop()
-    {
-        if (streaming == null)
-            return;
-        paused = true;
-        streaming.Cancel();
-    }
+    public void Stop() => agent.Stop();
 
-    // Each session saves into its own file, even when a stopped answer lands after a switch.
-    // The session on screen, entry by entry, for going back (Esc).
+    // The session on screen, entry by entry, for going back (Esc) and drawing it again.
     private readonly List<SessionEntry> entries = [];
-
-    private ChatSession NewSession(string id)
-    {
-        // Built again for each session, so changed instructions, memories and MCP servers count.
-        systemPrompt = SystemPrompt.Build(workspace.Root, Instructions.Find(workspace.Root, Instructions.UserFolder), memories,
-            mcp.Servers.Count > 0);
-        var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id)));
-        created.HistoryIndex = () => entries.Count;
-        created.CheckpointFailed += error => tui.Post(() => tui.Toast($"Couldn't save a checkpoint: {error}", 4000, palette.Error));
-        created.Added += entry => {
-            Save(() => store.Append(id, entry));
-            tui.Post(() => {
-                if (created == session)
-                    entries.Add(entry);
-            });
-        };
-        created.Draft += entry => Save(() => store.AppendDraft(id, entry));
-        created.DraftText += text => Save(() => store.AppendDraftText(id, text));
-        created.Dropped += () => Save(() => store.AppendDropped(id));
-        created.UsageChanged += usage => tui.Post(() => {
-            if (created == session)
-                ShowUsage(usage);
-        });
-        return created;
-    }
 
     private void ShowUsage(ChatUsage usage)
     {
         Usage = usage;
         if (usage.Live != null)
             lastSpeed = usage.Live;
-        if (streaming != null)
+        if (working != null)
             tui.SetText(Spinner, Processing(usage.Live));
         UsageChanged?.Invoke();
     }
 
     private string Processing(ChatStats? live) =>
-        busy + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
+        (working ?? "Processing...") + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
 
-    private void Save(Action write)
+    // A new conversation on screen (cleared, resumed, gone back): drawn the way it looked when it streamed.
+    private void ShowReset(IReadOnlyList<SessionEntry> saved)
     {
-        try {
-            write();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            tui.Post(() => tui.Toast($"Couldn't save the session: {e.Message}", 4000, palette.Error));
-        }
+        ClearScreen();
+        answering = false;
+        reply = null;
+        live = null;
+        shellBox = null;
+        entries.Clear();
+        entries.AddRange(saved);
+        Replay(entries);
     }
 
     // A saved session, newest first, back on screen and in the model's context.
-    public void Resume(IConnection connection, string id)
-    {
-        Stop();
-        agents.Runs.DropAll();
-        finished.Clear();
-        IReadOnlyList<SessionEntry> entries = store.Load(id);
-        ClearScreen();
-        sessionId = id;
-        session = NewSession(id);
-        ShowUsage(ChatUsage.None);
-        session.Load(Compaction.ForModel(entries));
-        this.entries.Clear();
-        this.entries.AddRange(entries);
-        Replay(connection, entries);
-        RestoreTodos(entries);
-        tui.Toast("Resumed", 1500);
-    }
+    public void Resume(string id) => agent.Resume(id);
 
     // The newest saved session of this folder; false when there's none.
-    public bool ContinueLast(IConnection connection)
-    {
-        if (store.List() is not [var last, ..])
-            return false;
-        Resume(connection, last.Id);
-        return true;
-    }
+    public bool ContinueLast() => agent.ContinueLast();
 
-    public void OpenSessions(IConnection connection)
+    public void OpenSessions()
     {
-        var sessions = store.List().Where(s => s.Id != sessionId).ToList();
+        var sessions = agent.Saved().Where(s => s.Id != agent.SessionId).ToList();
         if (sessions.Count == 0) {
             tui.Toast("No other saved sessions in this folder");
             return;
         }
         OpenPicker("Sessions",
             sessions.Select(s => $"{s.Updated:dd MMM HH:mm}  {Shorten(s.Title, 50)}  · {s.Messages} messages"),
-            0, index => Resume(connection, sessions[index].Id));
+            0, index => Resume(sessions[index].Id));
     }
 
     private static string Shorten(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 
     // Draws saved messages the way they looked when they streamed.
-    private void Replay(IConnection connection, IReadOnlyList<SessionEntry> entries)
+    private void Replay(IReadOnlyList<SessionEntry> entries)
     {
+        string model = AgentSession.ModelName(connection());
         TuiReplyView? reply = null;
         foreach (SessionEntry entry in entries) {
             ChatMessage m = entry.Message;
@@ -1453,17 +1201,18 @@ internal sealed class ChatView
             case ChatRole.User when entry.Shell is { } run:
                 ShellBox output = ShellMessage(run.Command);
                 AppendOutput(output, run.Output);
-                ShowExitCode(output, run.ExitCode);
+                if (run.ExitCode != 0)
+                    AppendLines(output, $"exit code {run.ExitCode}", palette.Error);
                 reply = null;
                 break;
             case ChatRole.User:
                 long you = Add(tui.Message(Log, "you", palette.User), entry.Shown);
                 if (entry.Typed != null)
-                    ShowAttached(you, Mentions.Summaries(m.Content));
+                    ShowAttached(you, Mentions.Summaries(m.Content).Select(p => new AttachedPath(p.Path, p.Summary)).ToList());
                 reply = null;
                 break;
             case ChatRole.Assistant:
-                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, ModelName(connection), palette.Agent), ""), palette);
+                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, model, palette.Agent), ""), palette);
                 if (entry.Thinking?.Trim('\r', '\n') is { Length: > 0 } thinking) {
                     reply.BeginThought();
                     reply.AppendThought(thinking);
@@ -1474,7 +1223,7 @@ internal sealed class ChatView
                     reply.AppendText(text);
                 }
                 foreach (ToolCall call in m.ToolCalls ?? [])
-                    reply.BeginTool(call, tools.Title(call));
+                    reply.BeginTool(call, agent.ToolTitle(call));
                 break;
             case ChatRole.Tool when m.ToolCallId != null:
                 reply?.EndTool(new ToolCall(m.ToolCallId, "", ""), entry.Result ?? new ToolResult(m.Content, "", true));
@@ -1513,8 +1262,7 @@ internal sealed class ChatView
         if (text.Trim().Length == 0)
             return;
         history.Add(text);
-        string id = sessionId;
-        Save(() => store.AppendInput(id, text));
+        agent.Remember(text);
     }
 
     // Up/Down at the prompt's first/last line.
@@ -1541,8 +1289,8 @@ internal sealed class ChatView
         tui.SetSize(JobBar, 1);
         tui.SetVisible(JobBar, false);
         bottomPicker = NewPicker(parent);
-        jobs.Changed += () => tui.Post(ShowJobBar);
-        monitors.Changed += () => tui.Post(ShowJobBar);
+        agent.Jobs.Changed += () => tui.Post(ShowJobBar);
+        agent.Monitors.Changed += () => tui.Post(ShowJobBar);
     }
 
     public long JobBar { get; private set; }
@@ -1553,7 +1301,7 @@ internal sealed class ChatView
 
     private void ShowJobBar()
     {
-        background = BackgroundItems.Of(jobs, monitors);
+        background = BackgroundItems.Of(agent.Jobs, agent.Monitors);
         tui.ListClear(JobBar);
         foreach (BackgroundItem item in background)
             tui.ListAdd(JobBar, item.Label);
@@ -1595,7 +1343,7 @@ internal sealed class ChatView
     private const int HistoryRows = 10;
 
     // Esc: the user's messages, to go back to before one of them.
-    public void OpenRewind(IConnection connection)
+    public void OpenRewind()
     {
         IReadOnlyList<RewindPoint> points = RewindPoint.From(entries);
         if (points.Count == 0) {
@@ -1603,13 +1351,13 @@ internal sealed class ChatView
             return;
         }
         OpenPicker("Go back to · code: only the model's changes, not !commands",
-            points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")), points.Count - 1, index => AskRewind(connection, points[index]));
+            points.Select(p => p.Text.ReplaceLineEndings(" ⏎ ")), points.Count - 1, index => AskRewind(points[index]));
     }
 
     // How far back: the files the model changed since the message show above the question.
-    private void AskRewind(IConnection connection, RewindPoint point)
+    private void AskRewind(RewindPoint point)
     {
-        IReadOnlyList<FileRestore> files = Checked(() => session.Checkpoints?.Plan(point.Index)) ?? [];
+        IReadOnlyList<FileRestore> files = agent.RewindPlan(point.Index);
         var choices = RewindChoices.For(files.Count);
         if (files.Count > 0) {
             (string, int)[] lines = files.Select(f => (RewindChoices.Describe(f, workspace.Relative(f.Full)), f.ChangedSince ? palette.Shell : Colors.Default))
@@ -1619,49 +1367,9 @@ internal sealed class ChatView
         OpenPicker(files.Count > 0 ? "Go back to before this message?" : "Go back to before this message? What came after it is dropped.",
             choices.Select(c => c.Row), 0, answer => {
                 HideDetails();
-                if (choices[answer].Mode is { } mode)
-                    Rewind(connection, point, mode);
+                if (choices[answer].Mode is { } mode && !Streaming)
+                    agent.Rewind(point, mode);
             }, HideDetails);
-    }
-
-    // The conversation as it was before the message (which goes back in the prompt to be sent again),
-    // the files as they were, or both. Before a compaction, that's the conversation as it was then, not the summary.
-    private void Rewind(IConnection connection, RewindPoint point, RewindMode mode)
-    {
-        if (Streaming)
-            return;
-        if (mode != RewindMode.Conversation && Checked(() => session.Checkpoints?.Restore(point.Index)) is { Count: > 0 } done)
-            tui.Toast(RewindChoices.Summary(done), 4000, done.Any(d => d.Error != null || d.File.ChangedSince) ? palette.Shell : Colors.Default);
-        if (mode == RewindMode.Code)
-            return;
-        // Files changed since stay as they are, before the message sent next.
-        Checked(() => session.Checkpoints?.Detach(point.Index));
-        entries.RemoveRange(point.Index, entries.Count - point.Index);
-        session.Load(Compaction.ForModel(entries));
-        string id = sessionId;
-        Save(() => store.AppendRewind(id, point.Index));
-        ClearScreen();
-        Replay(connection, entries);
-        RestoreTodos(entries);
-        SetPrompt(point.Text);
-    }
-
-    // Reading or writing checkpoints; an error is shown and gives null.
-    private T? Checked<T>(Func<T?> run) where T : class
-    {
-        T? result = null;
-        Checked(() => { result = run(); });
-        return result;
-    }
-
-    private void Checked(Action run)
-    {
-        try {
-            run();
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            tui.Toast($"Checkpoints: {e.Message}", 4000, palette.Error);
-        }
     }
 
     public void OpenHistory()
@@ -1686,12 +1394,12 @@ internal sealed class ChatView
         });
 
     // /init: the model looks at the project and writes HXTCODE.md (the user approves it like any change).
-    public void Init(IConnection connection) => Send(connection, SystemPrompt.Init);
+    public void Init() => agent.Init();
 
     // /memory: the instructions files first, then the memories; a pick shows one.
     public void OpenMemory()
     {
-        IReadOnlyList<Memory> saved = memories.List();
+        IReadOnlyList<Memory> saved = agent.Memories.List();
         string project = Path.Combine(workspace.Root, Instructions.FileName);
         int loaded = Instructions.Find(workspace.Root, Instructions.UserFolder).Count;
         var rows = new List<string> { $"{Instructions.FileName} · {(File.Exists(project) ? "this project's" : "none yet: /init writes one")}" +
@@ -1732,7 +1440,7 @@ internal sealed class ChatView
     private void Forget(Memory memory)
     {
         try {
-            memories.Forget(memory.Name);
+            agent.Memories.Forget(memory.Name);
             tui.Toast($"Forgot \"{memory.Name}\"", 2000);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ToolException) {
@@ -1740,72 +1448,35 @@ internal sealed class ChatView
         }
     }
 
-    // A tool wants to look outside the project: the folder shows above the question.
-    // Closing it (Esc, a click elsewhere) says no; stopping the answer takes the question away.
-    private Task<Approval> AskOutside(string folder, CancellationToken cancel) =>
-        AskUser("Read outside the project?", ["Allow once", "Allow this folder until HxTCode closes", "Deny"], cancel,
-            () => ShowDetails("Folder", folder, []), HideDetails);
-
-    // A web tool wants a new domain (the URL shows above the question), or to search (the query shows).
-    private Task<Approval> AskWeb(WebAsk ask, CancellationToken cancel) => ask.Search
-        ? AskUser("Search the web?", ["Yes", "Yes, allow searches until HxTCode closes", "No"], cancel,
-            () => ShowDetails("Search · " + ask.Target, ask.Detail, []), HideDetails)
-        : AskUser($"Fetch from {ask.Target}?", ["Yes", $"Yes, allow {ask.Target} until HxTCode closes", "No"], cancel,
-            () => ShowDetails("Web", ask.Detail, []), HideDetails);
-
-    // The model wants to change a file: its full path and the diff show above the question.
-    private Task<Approval> ConfirmChange(Change change, CancellationToken cancel)
+    // A question from the session: what it's about shows above it; the first answer (here or in
+    // another UI) counts. Closing it (Esc) says no.
+    private void Ask(QuestionAsked question)
     {
-        string full = Path.GetFullPath(Path.Combine(workspace.Root, change.Path));
-        (string Line, int Color)[] diff = change.Diff.TrimEnd('\n').Split('\n')
-            .Select(line => (line, line.StartsWith('+') ? palette.User : line.StartsWith('-') ? palette.Error : palette.Dim))
-            .ToArray();
-        string title = change.Deletes ? "Delete · " + change.Summary : change.Summary;
-        string question = (change.Deletes, change.Outside != null) switch {
-            (true, true) => "Delete a file outside the project?",
-            (true, false) => "Delete this file?",
-            (false, true) => "Change a file outside the project?",
-            _ => "Make this change?",
-        };
-        return change.Outside != null
-            ? AskUser(question, ["Yes", "Yes, and allow changes in this folder until HxTCode closes", "No"],
-                cancel, () => ShowDetails(title, full, diff), HideDetails)
-            : AskUser(question, ["Yes", "Yes, and allow all changes until HxTCode closes", "No"],
-                cancel, () => ShowDetails(title, full, diff), HideDetails);
-    }
-
-    // The model wants to run a command: it shows with the folder it runs in. "Don't ask again" is
-    // offered when every part of it has a prefix to allow.
-    private Task<Approval> ConfirmCommand(CommandAsk ask, CancellationToken cancel)
-    {
-        (string, int)[] lines = ask.Command.Split('\n').Select((line, i) => ((i == 0 ? "$ " : "  ") + line.TrimEnd('\r'), palette.Shell)).ToArray();
-        void Shown() => ShowDetails(ask.Background ? "Run a command in the background" : "Run a command", ask.Folder, lines);
-        string question = ask.Background ? "Run this command in the background?" : "Run this command?";
-        if (ask.Prefixes.Count == 0)
-            return AskUser(question, ["Yes", "No"], cancel, Shown, HideDetails, [Approval.Once, Approval.Deny]);
-        string prefixes = string.Join(", ", ask.Prefixes.Select(p => $"`{p}`"));
-        return AskUser(question, ["Yes", $"Yes, and don't ask again for {prefixes} commands until HxTCode closes", "No"],
-            cancel, Shown, HideDetails);
-    }
-
-    // The model wants an MCP tool: the server, the tool and the arguments show above the question.
-    private Task<Approval> ConfirmMcp(McpTool tool, JsonObject arguments, CancellationToken cancel)
-    {
-        var pretty = new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-        (string, int)[] lines = arguments.ToJsonString(pretty)
-            .Split('\n').Select(line => (line.TrimEnd('\r'), palette.Dim)).ToArray();
-        return AskUser("Run this MCP tool?", ["Yes", "Yes, and don't ask again for this tool until HxTCode closes", "No"],
-            cancel, () => ShowDetails("MCP · " + tool.Spec.Name, $"server {tool.Server.Name} · tool {tool.Info.Name}", lines), HideDetails);
-    }
-
-    // A server connected (its tools join the model's), failed (a toast says so), or stopped (its tools leave).
-    private void McpChanged(McpServer server)
-    {
-        tools.Remove(t => t is McpTool tool && tool.Server.Name == server.Name);
-        if (server.Status == McpStatus.Connected)
-            tools.Add(server.Tools);
-        else if (server.Status == McpStatus.Failed)
-            tui.Post(() => tui.Toast($"MCP server {server.Name} failed · /mcp for details", 4000, palette.Error));
+        void Closed()
+        {
+            HideDetails();
+            tui.SetVisible(planView, false);
+        }
+        if (question.Details is { } details)
+            ShowDetails(details.Title, details.Path, details.Lines.Select(l => (l.Text, ToneColor(l.Tone))).ToArray());
+        if (question.Plan != null)
+            ShowPlan(question.Plan);
+        // Questions go above the prompt: a list open in the job bar's place closes.
+        if (atBottom)
+            ClosePicker();
+        OpenPicker(question.Title, question.Rows, 0,
+            index => {
+                Closed();
+                agent.Answer(question.Id, index);
+            },
+            () => {
+                Closed();
+                agent.Answer(question.Id, -1);
+            });
+        asking = question.Id;
+        PickerAsks = true;
+        // The focus stays in it, whatever is clicked.
+        tui.SetModal(Picker);
     }
 
     // /mcp: the servers and how they are; picking one shows it and what can be done with it.
@@ -1813,30 +1484,21 @@ internal sealed class ChatView
     public void OpenMcp(string argument = "")
     {
         if (argument.Equals("reload", StringComparison.OrdinalIgnoreCase)) {
-            ReloadMcp();
+            agent.ReloadMcp();
             return;
         }
         if (argument.Length > 0) {
             tui.Toast("/mcp shows the servers, /mcp reload reads the config again");
             return;
         }
-        IReadOnlyList<McpServer> servers = mcp.Servers;
+        IReadOnlyList<McpServer> servers = agent.Mcp.Servers;
         if (servers.Count == 0) {
-            tui.Toast($"No MCP servers. Add them to {userMcpPath} or .mcp.json in the project, then /mcp reload.", 6000);
+            tui.Toast($"No MCP servers. Add them to {agent.UserMcpPath} or .mcp.json in the project, then /mcp reload.", 6000);
             return;
         }
         int width = servers.Max(s => s.Name.Length);
         OpenPicker("MCP servers", servers.Select(s => s.Name.PadRight(width) + "  " + McpState(s)), 0,
             index => OpenMcpServer(servers[index]));
-    }
-
-    private void ReloadMcp()
-    {
-        IReadOnlyList<McpServerConfig> configs = McpConfig.Load(userMcpPath, Path.Combine(workspace.Root, ".mcp.json"));
-        tools.Remove(t => t is McpTool);
-        mcp.Reload(configs);
-        tui.Toast(configs.Count == 0 ? "MCP config read again: no servers"
-            : $"MCP config read again: {ReadFileTool.Plural(configs.Count, "server")} · /mcp shows them", 3000);
     }
 
     private static string McpState(McpServer server) => server.Status switch {
@@ -1859,17 +1521,17 @@ internal sealed class ChatView
             actions.Add(("View tools", () => OpenMcpTools(server)));
         if (server.Status == McpStatus.Disabled)
             actions.Add(("Enable", () => {
-                string? problem = mcp.Enable(server);
+                string? problem = agent.Mcp.Enable(server);
                 tui.Toast(problem == null ? $"Connecting to {server.Name}…" : $"Connecting, but couldn't save it: {problem}",
                     problem == null ? 1500 : 5000, problem == null ? Colors.Default : palette.Error);
             }));
         else {
             actions.Add(("Reconnect", () => {
-                mcp.Reconnect(server);
+                agent.Mcp.Reconnect(server);
                 tui.Toast($"Connecting to {server.Name} again…", 1500);
             }));
             actions.Add(("Disable", () => {
-                string? problem = mcp.Disable(server);
+                string? problem = agent.Mcp.Disable(server);
                 tui.Toast(problem == null ? $"Disabled {server.Name}: its tools are gone until you enable it"
                     : $"Disabled until HxTCode closes, couldn't save it: {problem}", problem == null ? 2500 : 5000,
                     problem == null ? Colors.Default : palette.Error);
@@ -1895,12 +1557,6 @@ internal sealed class ChatView
     private const int DetailRows = 15;
     // Rows the plan may take: the screen but for the question under it and the prompt.
     private static int PlanRows => Math.Max(8, ScreenHeight() - 14);
-
-    // The model's plan in plan mode: start it (Once), start it and allow every change (Always),
-    // or keep planning (Deny, also Esc): then the prompt is free to say what to change.
-    private Task<Approval> ApprovePlan(string plan, CancellationToken cancel) =>
-        AskUser("Start with this plan?", ["Yes, start", "Yes, and allow all changes until HxTCode closes", "No, keep planning"],
-            cancel, () => ShowPlan(plan), () => tui.SetVisible(planView, false));
 
     private void ShowPlan(string plan)
     {
@@ -1948,52 +1604,6 @@ internal sealed class ChatView
         }
     }
 
-    // Once, Always or Deny, as the three rows say (or as `answers` says, row by row). `shown` and
-    // `closed` go with the question.
-    private async Task<Approval> AskUser(string title, string[] rows, CancellationToken cancel, Action? shown = null, Action? closed = null,
-        Approval[]? answers = null)
-    {
-        answers ??= [Approval.Once, Approval.Always, Approval.Deny];
-        var answer = new TaskCompletionSource<Approval>(TaskCreationOptions.RunContinuationsAsynchronously);
-        // A subagent asking says so.
-        if (ToolBox.Asking is { } agent)
-            title = $"Agent \"{agent}\" asks: {title}";
-        int asked = 0;
-        tui.Post(() => {
-            shown?.Invoke();
-            // The model waits on the user now; once they answer, it works again.
-            TurnEnded?.Invoke(TurnEnd.Asking);
-            // Questions go above the prompt: a list open in the job bar's place closes.
-            if (atBottom)
-                ClosePicker();
-            asked = OpenPicker(title, rows, 0,
-                index => {
-                    closed?.Invoke();
-                    TurnStarted?.Invoke();
-                    answer.TrySetResult(index < answers.Length ? answers[index] : Approval.Deny);
-                },
-                () => {
-                    closed?.Invoke();
-                    TurnStarted?.Invoke();
-                    answer.TrySetResult(Approval.Deny);
-                });
-            PickerAsks = true;
-            // The focus stays in it, whatever is clicked.
-            tui.SetModal(Picker);
-        });
-        await using CancellationTokenRegistration stop = cancel.Register(() => {
-            answer.TrySetCanceled(cancel);
-            tui.Post(() => {
-                if (asked == pickerId)
-                    ClosePicker();
-            });
-        });
-        return await answer.Task;
-    }
-
-    // Counts the pickers opened, so a late close only closes its own.
-    private int pickerId;
-
     private long NewPicker(long parent)
     {
         long list = tui.List(parent);
@@ -2004,7 +1614,7 @@ internal sealed class ChatView
     }
 
     // `dismissed` runs when it closes without a pick.
-    private int OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
+    private void OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
     {
         if (atBottom)
             tui.SetVisible(JobBar, false);
@@ -2026,7 +1636,6 @@ internal sealed class ChatView
             else
                 dismissed?.Invoke();
         };
-        return ++pickerId;
     }
 
     // Does what the picker is for with the row; -1 just closes.
@@ -2056,18 +1665,7 @@ internal sealed class ChatView
     public void FocusPicker() => tui.Focus(Picker);
 
     // A new session; the old one stays saved.
-    public void Clear()
-    {
-        Stop();
-        agents.Runs.DropAll();
-        finished.Clear();
-        ClearScreen();
-        sessionId = SessionStore.NewId();
-        session = NewSession(sessionId);
-        entries.Clear();
-        RestoreTodos(entries);
-        ShowUsage(ChatUsage.None);
-    }
+    public void Clear() => agent.Clear();
 
     private void ClearScreen()
     {
@@ -2129,12 +1727,12 @@ internal sealed class ChatView
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         IReadOnlyList<SessionInfo> saved;
         try {
-            saved = store.List();
+            saved = agent.Saved();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
             saved = [];
         }
-        var rows = WelcomeInfo.Rows(WelcomeInfo.Version(), FolderLabel.For(shellFolder, home), saved);
+        var rows = WelcomeInfo.Rows(WelcomeInfo.Version(), FolderLabel.For(agent.ShellFolder, home), saved);
         for (int i = 0; i < rows.Count; ++i) {
             tui.AppendStyled(welcomeInfo, $" {rows[i].Label,-8}", palette.Dim);
             tui.AppendStyled(welcomeInfo, rows[i].Text + (i < rows.Count - 1 ? "\n" : ""), palette.Text);

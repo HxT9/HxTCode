@@ -1,0 +1,169 @@
+using HxTCode.Agent;
+using HxTCode.Connections;
+using HxTCode.Mcp;
+using HxTCode.Tools;
+
+namespace HxTCode.Tests;
+
+// The conversation without a screen: what it does comes out as events, in order.
+public sealed class AgentSessionTests : IDisposable
+{
+    private readonly TempWorkspace temp = new();
+    private readonly Jobs jobs = new();
+    private readonly McpManager mcp = new([]);
+    private readonly List<SessionEvent> events = [];
+    private IConnection model = new FakeConnection("Hi", " there");
+    private readonly AgentSession agent;
+
+    public AgentSessionTests()
+    {
+        var store = new SessionStore(Path.Combine(temp.Root, ".home"), temp.Root);
+        agent = new AgentSession(temp.Workspace, store, jobs, mcp, Path.Combine(temp.Root, "mcp.json"),
+            () => new DuckDuckGoSearch(), () => model);
+        agent.Event += e => {
+            lock (events)
+                events.Add(e);
+        };
+    }
+
+    public void Dispose()
+    {
+        agent.Dispose();
+        jobs.StopAll(TimeSpan.FromSeconds(5));
+        mcp.Dispose();
+        temp.Dispose();
+    }
+
+    private List<SessionEvent> Events()
+    {
+        lock (events)
+            return events.ToList();
+    }
+
+    private async Task<T> Next<T>(Func<T, bool>? fits = null) where T : SessionEvent
+    {
+        T? found = null;
+        await TestCommands.Until(() => (found = Events().OfType<T>().FirstOrDefault(e => fits?.Invoke(e) ?? true)) != null);
+        return found!;
+    }
+
+    private Task Idle() => Next<Working>(w => w.Label == null);
+
+    [Fact]
+    public async Task APromptIsAnsweredInEvents()
+    {
+        agent.Send("hello");
+        await Idle();
+
+        List<SessionEvent> all = Events();
+        Assert.Equal(Enumerable.Range(1, all.Count).Select(i => (long)i), all.Select(e => e.Seq));
+        Assert.Equal("hello", Assert.Single(all.OfType<PromptSent>()).Text);
+        Assert.True(Assert.Single(all.OfType<AnswerStarted>()).Prompt);
+        Assert.Equal("Hi there", string.Concat(all.OfType<AnswerChunk>().Where(c => c.Chunk.Kind == ChunkKind.Text).Select(c => c.Chunk.Text)));
+        Assert.Equal(TurnEnd.Answered, Assert.Single(all.OfType<WorkEnded>()).End);
+        AnswerEnded ended = Assert.Single(all.OfType<AnswerEnded>());
+        Assert.False(ended.Stopped);
+        Assert.Null(ended.Error);
+        Assert.True(all.IndexOf(all.OfType<AnswerChunk>().Last()) < all.IndexOf(ended));
+        Assert.False(agent.Busy);
+    }
+
+    [Fact]
+    public async Task EveryListenerHearsTheSame()
+    {
+        var other = new List<long>();
+        agent.Event += e => {
+            lock (other)
+                other.Add(e.Seq);
+        };
+
+        agent.Send("hello");
+        await Idle();
+
+        lock (other)
+            Assert.Equal(Events().Select(e => e.Seq), other);
+    }
+
+    [Fact]
+    public async Task AMessageWhileBusyIsQueuedAndGoesBackWhenStopped()
+    {
+        model = new FakeConnection("thinking hard") { HangAfter = true };
+        agent.Send("first");
+        await Next<AnswerChunk>();
+
+        agent.Send("second");
+        await Next<MessageQueued>(q => q.Text == "second");
+        agent.Stop();
+
+        QueueCleared cleared = await Next<QueueCleared>();
+        Assert.Equal("second", cleared.Returned);
+        Assert.True((await Next<AnswerEnded>()).Stopped);
+    }
+
+    [Fact]
+    public async Task AQuestionWaitsForTheFirstAnswer()
+    {
+        var call = new ToolCall("c1", "run_command", "{\"command\":\"echo asked\"}");
+        model = new FakeConnection { Script = [[ChatChunk.ToolUse(call)], [ChatChunk.Answer("done")]] };
+
+        agent.Send("run it");
+        QuestionAsked question = await Next<QuestionAsked>();
+        Assert.Equal("Run this command?", question.Title);
+        Assert.Contains(question.Details!.Lines, l => l.Text == "$ echo asked" && l.Tone == Tone.Command);
+        agent.Answer(question.Id, 0);
+        // Another UI's late answer counts for nothing.
+        agent.Answer(question.Id, 2);
+        await Idle();
+
+        Assert.Single(Events().OfType<QuestionClosed>(), c => c.Id == question.Id);
+        AnswerChunk result = Assert.Single(Events().OfType<AnswerChunk>(), c => c.Chunk.Kind == ChunkKind.ToolResult);
+        Assert.True(result.Chunk.Result!.Ok);
+        Assert.Contains("asked", result.Chunk.Text);
+    }
+
+    [Fact]
+    public async Task StoppingTakesTheQuestionAway()
+    {
+        var call = new ToolCall("c1", "run_command", "{\"command\":\"echo asked\"}");
+        model = new FakeConnection { Script = [[ChatChunk.ToolUse(call)]] };
+
+        agent.Send("run it");
+        QuestionAsked question = await Next<QuestionAsked>();
+        agent.Stop();
+
+        await Next<QuestionClosed>(c => c.Id == question.Id);
+        Assert.True((await Next<AnswerEnded>()).Stopped);
+    }
+
+    [Fact]
+    public async Task AShellCommandShowsItsOutputAndIsSaved()
+    {
+        agent.RunShell("echo from-shell");
+        await Next<ShellEnded>();
+        await Idle();
+
+        Assert.False(Assert.Single(Events().OfType<ShellStarted>()).Background);
+        Assert.Contains("from-shell", string.Concat(Events().OfType<ShellPrinted>().Select(p => p.Piece)));
+        Assert.Equal(TurnEnd.CommandDone, Assert.Single(Events().OfType<WorkEnded>()).End);
+        await Next<EntryAdded>(e => e.Entry.Shell?.Command == "echo from-shell");
+    }
+
+    [Fact]
+    public async Task ClearAndResumeStartTheScreenOver()
+    {
+        agent.Send("hello");
+        await Idle();
+        await Next<EntryAdded>(e => e.Entry.Message.Role == ChatRole.Assistant);
+        string first = agent.SessionId;
+
+        agent.Clear();
+        SessionReset cleared = await Next<SessionReset>();
+        Assert.Empty(cleared.Entries);
+        Assert.NotEqual(first, cleared.SessionId);
+
+        agent.Resume(first);
+        SessionReset resumed = await Next<SessionReset>(r => r.SessionId == first);
+        Assert.Contains(resumed.Entries, e => e.Message.Role == ChatRole.User && e.Shown == "hello");
+        Assert.Contains(resumed.Entries, e => e.Message.Role == ChatRole.Assistant);
+    }
+}
