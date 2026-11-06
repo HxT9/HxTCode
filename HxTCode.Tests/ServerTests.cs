@@ -1,0 +1,177 @@
+using HxTCode.Agent;
+using HxTCode.Client;
+using HxTCode.Connections;
+using HxTCode.Mcp;
+using HxTCode.Server;
+using HxTCode.Tools;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace HxTCode.Tests;
+
+// A real server on a free port, its sessions on a fake model, and UIs attached through SignalR.
+public sealed class ServerTests : IAsyncLifetime
+{
+    private readonly TempWorkspace temp = new();
+    private readonly Jobs jobs = new();
+    private IConnection model = new FakeConnection("Hi", " there");
+    private WebApplication app = null!;
+    private string url = "";
+    private readonly List<RemoteHost> hosts = [];
+
+    public async Task InitializeAsync()
+    {
+        app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], folder => {
+            var mcp = new McpManager([]);
+            var store = new SessionStore(Path.Combine(temp.Root, ".home"), folder);
+            return (new AgentSession(new Workspace(folder), store, jobs, mcp, Path.Combine(temp.Root, "mcp.json"),
+                () => new DuckDuckGoSearch(), () => model), mcp);
+        }, idleTimeout: TimeSpan.FromMinutes(5));
+        await app.StartAsync();
+        url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+    }
+
+    public async Task DisposeAsync()
+    {
+        foreach (RemoteHost host in hosts)
+            await host.DisposeAsync();
+        await app.StopAsync();
+        await app.DisposeAsync();
+        jobs.StopAll(TimeSpan.FromSeconds(5));
+        temp.Dispose();
+    }
+
+    private async Task<RemoteHost> Ui()
+    {
+        RemoteHost host = await RemoteHost.ConnectAsync(url);
+        hosts.Add(host);
+        return host;
+    }
+
+    // What a UI heard.
+    private sealed class Heard
+    {
+        private readonly List<SessionEvent> events = [];
+
+        public void Add(SessionEvent e)
+        {
+            lock (events)
+                events.Add(e);
+        }
+
+        public List<SessionEvent> All()
+        {
+            lock (events)
+                return events.ToList();
+        }
+
+        public async Task<T> Next<T>(Func<T, bool>? fits = null) where T : SessionEvent
+        {
+            T? found = null;
+            await TestCommands.Until(() => (found = All().OfType<T>().FirstOrDefault(e => fits?.Invoke(e) ?? true)) != null);
+            return found!;
+        }
+    }
+
+    [Fact]
+    public async Task AUiStartsASessionAndHearsTheAnswer()
+    {
+        RemoteHost ui = await Ui();
+        IAgentSession session = await ui.StartAsync(temp.Root);
+        var heard = new Heard();
+        using IDisposable listening = session.Listen(heard.Add);
+
+        session.Send("hello");
+        await heard.Next<Working>(w => w.Label == null);
+
+        List<SessionEvent> all = heard.All();
+        Assert.Equal(Enumerable.Range(1, all.Count).Select(i => (long)i), all.Select(e => e.Seq));
+        Assert.Equal("hello", Assert.Single(all.OfType<PromptSent>()).Text);
+        Assert.Equal("Hi there", string.Concat(all.OfType<AnswerChunk>().Where(c => c.Chunk.Kind == ChunkKind.Text).Select(c => c.Chunk.Text)));
+        HostedSession hosted = Assert.Single(await ui.ListAsync());
+        Assert.Equal(1, hosted.Attached);
+        Assert.Equal(Path.GetFullPath(temp.Root), hosted.Folder);
+    }
+
+    [Fact]
+    public async Task ASecondUiCatchesUpAndBothSeeTheSame()
+    {
+        RemoteHost first = await Ui();
+        IAgentSession one = await first.StartAsync(temp.Root);
+        var heardOne = new Heard();
+        using IDisposable a = one.Listen(heardOne.Add);
+        one.Send("first");
+        await heardOne.Next<Working>(w => w.Label == null);
+
+        RemoteHost second = await Ui();
+        IAgentSession two = await second.AttachAsync((await second.ListAsync())[0].Key);
+        var heardTwo = new Heard();
+        using IDisposable b = two.Listen(heardTwo.Add);
+        await heardTwo.Next<PromptSent>(p => p.Text == "first");
+        two.Send("second");
+        await heardOne.Next<PromptSent>(p => p.Text == "second");
+        await TestCommands.Until(() => heardOne.All().Count(e => e is Working { Label: null }) == 2
+            && heardTwo.All().Count == heardOne.All().Count);
+
+        Assert.Equal(heardOne.All().Select(e => e.Seq), heardTwo.All().Select(e => e.Seq));
+        Assert.Equal(2, (await first.ListAsync())[0].Attached);
+    }
+
+    [Fact]
+    public async Task AQuestionAnsweredInOneUiClosesInTheOther()
+    {
+        var call = new ToolCall("c1", "run_command", "{\"command\":\"echo asked\"}");
+        model = new FakeConnection { Script = [[ChatChunk.ToolUse(call)], [ChatChunk.Answer("done")]] };
+        RemoteHost first = await Ui(), second = await Ui();
+        IAgentSession one = await first.StartAsync(temp.Root);
+        IAgentSession two = await second.AttachAsync((await second.ListAsync())[0].Key);
+        var heardOne = new Heard();
+        var heardTwo = new Heard();
+        using IDisposable a = one.Listen(heardOne.Add);
+        using IDisposable b = two.Listen(heardTwo.Add);
+
+        one.Send("run it");
+        QuestionAsked question = await heardTwo.Next<QuestionAsked>();
+        two.Answer(question.Id, 0);
+
+        await heardOne.Next<QuestionClosed>(c => c.Id == question.Id);
+        AnswerChunk result = await heardOne.Next<AnswerChunk>(c => c.Chunk.Kind == ChunkKind.ToolResult);
+        Assert.Contains("asked", result.Chunk.Text);
+    }
+
+    [Fact]
+    public void ASessionNobodyWatchesClosesAfterTheIdleTime()
+    {
+        var time = new FakeTime();
+        using var registry = new SessionRegistry(folder => {
+            var mcp = new McpManager([]);
+            return (new AgentSession(new Workspace(folder), new SessionStore(Path.Combine(temp.Root, ".home"), folder), jobs, mcp,
+                Path.Combine(temp.Root, "mcp.json"), () => new DuckDuckGoSearch(), () => model), mcp);
+        }, TimeSpan.FromMinutes(10), time, checkEvery: TimeSpan.FromDays(1));
+        string key = registry.Start(temp.Root);
+        registry.Attach(key, "ui1");
+
+        time.Now += TimeSpan.FromHours(1);
+        registry.CloseIdle();
+        Assert.Single(registry.List());
+
+        registry.Detach(key, "ui1");
+        time.Now += TimeSpan.FromMinutes(9);
+        registry.CloseIdle();
+        Assert.Single(registry.List());
+
+        time.Now += TimeSpan.FromMinutes(1);
+        registry.CloseIdle();
+        Assert.Empty(registry.List());
+    }
+
+    [Fact]
+    public async Task AttachingToNothingFails()
+    {
+        RemoteHost ui = await Ui();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ui.AttachAsync("nope"));
+    }
+}

@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HxTCode\HxTCode.csproj" />
+    <ProjectReference Include="..\HxTCode.Server\HxTCode.Server.csproj" />
+    <ProjectReference Include="..\HxTCode.Client\HxTCode.Client.csproj" />
   </ItemGroup>
 
 </Project>

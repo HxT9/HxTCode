@@ -11,7 +11,7 @@ namespace HxTCode.Agent;
 // queued meanwhile, "!commands", the background's news, questions for the user, compaction,
 // going back, resuming. No screen: whatever happens comes out as a SessionEvent, and a UI calls
 // the methods. Its state changes one thing at a time, in its mailbox.
-public sealed class AgentSession : IDisposable
+public sealed class AgentSession : IAgentSession, IDisposable
 {
     private readonly Mailbox mailbox = new();
     private readonly Lock emitting = new();

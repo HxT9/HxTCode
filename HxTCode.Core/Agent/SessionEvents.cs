@@ -1,12 +1,43 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using HxTCode.Connections;
 using HxTCode.Tools;
 
 namespace HxTCode.Agent;
 
 // Everything that happens in an AgentSession, in order: a UI draws these (and a late one catches up
-// on them). Seq counts them, from 1.
+// on them). Seq counts them, from 1. As JSON (SessionJson), "type" says which one it is.
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(SessionReset), "sessionReset")]
+[JsonDerivedType(typeof(EntryAdded), "entryAdded")]
+[JsonDerivedType(typeof(PromptSent), "promptSent")]
+[JsonDerivedType(typeof(PathsAttached), "pathsAttached")]
+[JsonDerivedType(typeof(AnswerStarted), "answerStarted")]
+[JsonDerivedType(typeof(AnswerChunk), "answerChunk")]
+[JsonDerivedType(typeof(AnswerEnded), "answerEnded")]
+[JsonDerivedType(typeof(ToolPrinted), "toolPrinted")]
+[JsonDerivedType(typeof(Working), "working")]
+[JsonDerivedType(typeof(WorkStarted), "workStarted")]
+[JsonDerivedType(typeof(WorkEnded), "workEnded")]
+[JsonDerivedType(typeof(UsageChanged), "usageChanged")]
+[JsonDerivedType(typeof(MessageQueued), "messageQueued")]
+[JsonDerivedType(typeof(QueuedTakenBack), "queuedTakenBack")]
+[JsonDerivedType(typeof(QueueCleared), "queueCleared")]
+[JsonDerivedType(typeof(PromptReturned), "promptReturned")]
+[JsonDerivedType(typeof(ShellStarted), "shellStarted")]
+[JsonDerivedType(typeof(ShellPrinted), "shellPrinted")]
+[JsonDerivedType(typeof(ShellNote), "shellNote")]
+[JsonDerivedType(typeof(ShellEnded), "shellEnded")]
+[JsonDerivedType(typeof(FolderChanged), "folderChanged")]
+[JsonDerivedType(typeof(Compacted), "compacted")]
+[JsonDerivedType(typeof(TodosChanged), "todosChanged")]
+[JsonDerivedType(typeof(PlanModeChanged), "planModeChanged")]
+[JsonDerivedType(typeof(QuestionAsked), "questionAsked")]
+[JsonDerivedType(typeof(QuestionClosed), "questionClosed")]
+[JsonDerivedType(typeof(Notice), "notice")]
 public abstract record SessionEvent
 {
+    [JsonInclude]
     public long Seq { get; internal set; }
 }
 
@@ -91,3 +122,16 @@ public enum Tone { Plain, Dim, Added, Removed, Command, Error }
 
 // A short note for the user (a toast in the CLI).
 public sealed record Notice(string Text, Tone Tone = Tone.Plain, int Millis = 2000) : SessionEvent;
+
+// Events as JSON, for a UI on the other side of a connection.
+public static class SessionJson
+{
+    public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    public static string Write(SessionEvent e) => JsonSerializer.Serialize(e, Options);
+
+    public static SessionEvent Read(string json) =>
+        JsonSerializer.Deserialize<SessionEvent>(json, Options) ?? throw new JsonException("No event.");
+}
