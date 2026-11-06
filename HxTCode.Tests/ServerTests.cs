@@ -348,6 +348,17 @@ public sealed class ServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public void ANewSessionIsOfferedTheFolderInTheSettings()
+    {
+        Assert.Equal(@"C:\started", ServerRows.StartFolder(new ServerOptions(), @"C:\started"));
+        Assert.Equal(@"G:\Work", ServerRows.StartFolder(new ServerOptions { Folder = @" G:\Work " }, @"C:\started"));
+
+        string path = Path.Combine(temp.Root, "settings.json");
+        new Settings { Server = { Folder = @"G:\Work" } }.Save(path);
+        Assert.Equal(@"G:\Work", Settings.Load(path).Server.Folder);
+    }
+
+    [Fact]
     public void TheListShowsAConversationByItsFirstMessage()
     {
         var relay = new SessionRelay("s1");

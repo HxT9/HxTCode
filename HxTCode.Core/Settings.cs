@@ -102,6 +102,9 @@ public sealed class ServerOptions
 
     public bool Link { get; set; } = true;
     public string Url { get; set; } = DefaultUrl;
+    // Where the server's screen starts a new session (n) unless changed there; "" for the folder
+    // the server was started in.
+    public string Folder { get; set; } = "";
 }
 
 public sealed class Settings

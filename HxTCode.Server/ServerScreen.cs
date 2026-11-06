@@ -144,7 +144,7 @@ internal sealed class ServerScreen : IDisposable
         tui.SetVisible(help, !asking);
         tui.SetVisible(folderBox, asking);
         if (asking) {
-            tui.SetText(folderBox, Environment.CurrentDirectory);
+            tui.SetText(folderBox, ServerRows.StartFolder(settings.Server, Environment.CurrentDirectory));
             tui.Focus(folderBox);
             tui.Toast("The folder it works in (Enter starts it, Esc goes back)", 3000);
         }
@@ -249,6 +249,9 @@ internal static class ServerRows
 
     public static string Uptime(TimeSpan up) =>
         up.TotalDays >= 1 ? $"{(int)up.TotalDays}d {up.Hours}h" : up.TotalHours >= 1 ? $"{(int)up.TotalHours}h {up.Minutes:00}m" : $"{up.Minutes}m {up.Seconds:00}s";
+
+    // The folder a new session is offered: the one in the settings, else `current`.
+    public static string StartFolder(ServerOptions options, string current) => options.Folder.Trim() is { Length: > 0 } folder ? folder : current;
 
     public static string Count(int n, string thing) => $"{n} {thing}{(n == 1 ? "" : "s")}";
 
