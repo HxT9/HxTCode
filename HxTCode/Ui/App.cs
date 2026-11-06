@@ -34,6 +34,10 @@ internal sealed class App
 
     private readonly Jobs jobs;
     private readonly AgentSession agent;
+    // The session in this app, for the server link.
+    public AgentSession Agent => agent;
+    // On the server (other UIs can attach), or taken over by it.
+    private string linked = "";
 
     public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast,
         McpManager mcp, string userMcpPath, PermissionMode? mode = null)
@@ -143,6 +147,13 @@ internal sealed class App
         chat.SetStyle(palette);
     }
 
+    // The server link changed: the model's line says so.
+    public void ShowLink(bool linked, bool takenOver)
+    {
+        this.linked = takenOver ? " · the server took this session over" : linked ? " · on the server" : "";
+        ShowStatus();
+    }
+
     private void ShowStatus()
     {
         string model = settings.Connection is IOpenAiConnection c
@@ -150,7 +161,7 @@ internal sealed class App
             : $" {settings.Connection.DisplayType}";
         if (settings.Connection is LocalOpenAiConnection { Thinking: not ThinkingLevel.Default } thinks)
             model += " · " + Thinking.Label(thinks.Thinking) + (thinks.ThinkingRefused ? " (the server said no)" : "");
-        tui.SetText(status, model);
+        tui.SetText(status, model + linked);
         // What runs in the background shows in the bar above the model.
         tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
         tui.StatusRight(tokens, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");

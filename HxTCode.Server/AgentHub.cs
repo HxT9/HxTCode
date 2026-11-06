@@ -7,8 +7,9 @@ namespace HxTCode.Server;
 
 // What a UI calls on the server. Attach starts "Event"(attachment, json) messages to the caller:
 // the session's kept events after `after`, then the new ones, in order. The rest are the session's
-// commands, by its key.
-public sealed class AgentHub(SessionRegistry sessions, Attachments attachments) : Hub
+// commands, by its key. A CLI also registers the session it runs, publishes its events, gets the
+// commands for it as "Command"(key, name, arguments), and hands it over when it closes.
+public sealed class AgentHub(SessionRegistry sessions, Attachments attachments, IHubContext<AgentHub> hub) : Hub
 {
     public IReadOnlyList<HostedSession> List() => sessions.List();
 
@@ -24,10 +25,20 @@ public sealed class AgentHub(SessionRegistry sessions, Attachments attachments) 
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         attachments.DetachAll(Context.ConnectionId);
+        sessions.OwnerLeft(Context.ConnectionId);
         return base.OnDisconnectedAsync(exception);
     }
 
-    private AgentSession Session(string key) => sessions.Get(key) ?? throw new HubException($"No session {key}");
+    // The number of the CLI's last event the server has (it publishes from there on), or -1 when
+    // the server took the session over meanwhile.
+    public long Register(string key, string folder, string sessionId) =>
+        sessions.Register(key, folder, sessionId, Context.ConnectionId, new OwnerProxy(hub, Context.ConnectionId, key));
+
+    public void Publish(string key, string json) => sessions.Publish(key, Context.ConnectionId, SessionJson.Read(json));
+
+    public void HandOver(string key) => sessions.HandOver(key, Context.ConnectionId);
+
+    private IAgentSession Session(string key) => sessions.Get(key) ?? throw new HubException($"No session {key}");
 
     public void Send(string key, string prompt) => Session(key).Send(prompt);
     public void Stop(string key) => Session(key).Stop();
@@ -97,4 +108,27 @@ public sealed class Attachments(SessionRegistry sessions, IHubContext<AgentHub> 
             if (attachment.Connection == connection)
                 Detach(id);
     }
+}
+
+// A CLI's session, as the server sends it the commands from other UIs.
+internal sealed class OwnerProxy(IHubContext<AgentHub> hub, string connection, string key) : IAgentSession
+{
+    public string SessionId => "";
+
+    public IDisposable Listen(Action<SessionEvent> listener, long after = 0) => throw new NotSupportedException();
+
+    private void Command(string name, params string[] arguments) =>
+        _ = hub.Clients.Client(connection).SendAsync("Command", key, name, arguments);
+
+    public void Send(string prompt) => Command("Send", prompt);
+    public void Stop() => Command("Stop");
+    public void Answer(int id, int row) => Command("Answer", id.ToString(), row.ToString());
+    public void RunShell(string command) => Command("RunShell", command);
+    public void MoveToBackground() => Command("MoveToBackground");
+    public void Compact(string focus) => Command("Compact", focus);
+    public void TakeBack() => Command("TakeBack");
+    public void Clear() => Command("Clear");
+    public void Resume(string id) => Command("Resume", id);
+    public void Rewind(RewindPoint point, RewindMode mode) => Command("Rewind", point.Index.ToString(), point.Text, mode.ToString());
+    public void Init() => Command("Init");
 }

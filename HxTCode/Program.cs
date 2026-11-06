@@ -1,4 +1,5 @@
 using HxTCode;
+using HxTCode.Client;
 using HxTCode.Mcp;
 using HxTCode.Native;
 using HxTCode.Tools;
@@ -36,8 +37,14 @@ AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSecon
 // MCP servers: the user's (next to settings.json) and the project's (.mcp.json). They stop when the app does.
 string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 using var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
-_ = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mcp, userMcp, mode);
+var app = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mcp, userMcp, mode);
 mcp.Start();
+// Shown on the HxTCode server once it's there (other UIs can attach); closing hands it over.
+HubLink? link = settings.Server.Link ? new HubLink(settings.Server.Url, app.Agent, folder) : null;
+if (link != null)
+    link.Changed += () => tui.Post(() => app.ShowLink(link.Linked, link.TakenOver));
 tui.Run();
+if (link != null)
+    await link.DisposeAsync();
 jobs.StopAll(TimeSpan.FromSeconds(3));
 return 0;

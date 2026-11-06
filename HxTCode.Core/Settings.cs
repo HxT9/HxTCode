@@ -95,6 +95,15 @@ public sealed class WebOptions
     public string SearxngUrl { get; set; } = "";
 }
 
+// The HxTCode server this CLI shows its session on (when it's running), so other UIs can attach.
+public sealed class ServerOptions
+{
+    public const string DefaultUrl = "http://127.0.0.1:9340";
+
+    public bool Link { get; set; } = true;
+    public string Url { get; set; } = DefaultUrl;
+}
+
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
@@ -105,6 +114,7 @@ public sealed class Settings
     public CompactOptions Compact { get; set; } = new();
     public PermissionOptions Permissions { get; set; } = new();
     public WebOptions Web { get; set; } = new();
+    public ServerOptions Server { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

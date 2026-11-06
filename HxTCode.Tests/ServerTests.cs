@@ -28,7 +28,7 @@ public sealed class ServerTests : IAsyncLifetime
             var store = new SessionStore(Path.Combine(temp.Root, ".home"), folder);
             return (new AgentSession(new Workspace(folder), store, jobs, mcp, Path.Combine(temp.Root, "mcp.json"),
                 () => new DuckDuckGoSearch(), () => model), mcp);
-        }, idleTimeout: TimeSpan.FromMinutes(5));
+        }, idleTimeout: TimeSpan.FromMinutes(5), grace: TimeSpan.FromMilliseconds(300));
         await app.StartAsync();
         url = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
     }
@@ -173,5 +173,132 @@ public sealed class ServerTests : IAsyncLifetime
         RemoteHost ui = await Ui();
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => ui.AttachAsync("nope"));
+    }
+
+    // A session run here (like the CLI's), linked to the server.
+    private (AgentSession Session, HubLink Link) Cli(string? at = null)
+    {
+        var session = new AgentSession(temp.Workspace, new SessionStore(Path.Combine(temp.Root, ".home"), temp.Root), jobs, new McpManager([]),
+            Path.Combine(temp.Root, "mcp.json"), () => new DuckDuckGoSearch(), () => model);
+        return (session, new HubLink(at ?? url, session, temp.Root, TimeSpan.FromMilliseconds(100)));
+    }
+
+    [Fact]
+    public async Task ACliSessionShowsOnTheServerAndOtherUisDriveIt()
+    {
+        var (session, link) = Cli();
+        await using HubLink _ = link;
+        await TestCommands.Until(() => link.Linked);
+        RemoteHost ui = await Ui();
+        HostedSession hosted = Assert.Single(await ui.ListAsync());
+        Assert.Equal("cli", hosted.Owner);
+        IAgentSession remote = await ui.AttachAsync(hosted.Key);
+        var heard = new Heard();
+        using IDisposable listening = remote.Listen(heard.Add);
+        var here = new Heard();
+        using IDisposable local = session.Listen(here.Add);
+
+        session.Send("typed in the cli");
+        await heard.Next<PromptSent>(p => p.Text == "typed in the cli");
+        remote.Send("typed in another ui");
+
+        await here.Next<PromptSent>(p => p.Text == "typed in another ui");
+        await heard.Next<PromptSent>(p => p.Text == "typed in another ui");
+        await TestCommands.Until(() => heard.All().Count(e => e is Working { Label: null }) == 2);
+        Assert.Equal(here.All().Select(e => e.GetType()), heard.All().Select(e => e.GetType()));
+    }
+
+    [Fact]
+    public async Task AClosingCliHandsItsSessionToTheServer()
+    {
+        var (session, link) = Cli();
+        await TestCommands.Until(() => link.Linked);
+        session.Send("before");
+        var here = new Heard();
+        using (session.Listen(here.Add))
+            await here.Next<EntryAdded>(e => e.Entry.Message.Role == ChatRole.Assistant);
+        RemoteHost ui = await Ui();
+        IAgentSession remote = await ui.AttachAsync((await ui.ListAsync())[0].Key);
+        var heard = new Heard();
+        using IDisposable listening = remote.Listen(heard.Add);
+        await heard.Next<PromptSent>(p => p.Text == "before");
+
+        await link.DisposeAsync();
+        session.Dispose();
+
+        // At once, not after the grace a dropped CLI gets.
+        Assert.Equal(SessionRegistry.ServerOwner, (await ui.ListAsync())[0].Owner);
+        SessionReset reset = await heard.Next<SessionReset>();
+        Assert.Contains(reset.Entries, e => e.Shown == "before");
+        Assert.Equal(SessionRegistry.ServerOwner, (await ui.ListAsync())[0].Owner);
+        remote.Send("after");
+        await heard.Next<AnswerChunk>(c => heard.All().IndexOf(c) > heard.All().FindIndex(e => e is PromptSent { Text: "after" })
+            && heard.All().Any(e => e is PromptSent { Text: "after" }));
+    }
+
+    [Fact]
+    public async Task ACliThatVanishesIsTakenOverAfterTheGrace()
+    {
+        var (session, link) = Cli();
+        await TestCommands.Until(() => link.Linked);
+        session.Send("before");
+        RemoteHost ui = await Ui();
+        IAgentSession remote = await ui.AttachAsync((await ui.ListAsync())[0].Key);
+        var heard = new Heard();
+        using IDisposable listening = remote.Listen(heard.Add);
+        await heard.Next<Working>(w => w.Label == null);
+
+        await link.VanishAsync();
+        session.Dispose();
+
+        await heard.Next<SessionReset>();
+        Assert.Equal(SessionRegistry.ServerOwner, (await ui.ListAsync())[0].Owner);
+    }
+
+    [Fact]
+    public async Task ACliStartedBeforeTheServerLinksOnceItIsUp()
+    {
+        int port;
+        using (var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0)) {
+            probe.Start();
+            port = ((System.Net.IPEndPoint)probe.LocalEndpoint).Port;
+        }
+        string later = $"http://127.0.0.1:{port}";
+        var (session, link) = Cli(later);
+        await Task.Delay(300);
+        Assert.False(link.Linked);
+
+        WebApplication server = ServerApp.Build(["--urls", later], folder => throw new InvalidOperationException());
+        await server.StartAsync();
+        try {
+            await TestCommands.Until(() => link.Linked);
+            await using RemoteHost ui = await RemoteHost.ConnectAsync(later);
+            Assert.Equal("cli", Assert.Single(await ui.ListAsync()).Owner);
+        }
+        finally {
+            // Gone before the server stops, which else waits for them.
+            await link.VanishAsync();
+            session.Dispose();
+            await server.StopAsync();
+            await server.DisposeAsync();
+        }
+    }
+
+    // Regression: a take-over that failed threw on a timer and brought the whole server down.
+    [Fact]
+    public async Task ATakeOverThatFailsTellsTheUisAndTheServerGoesOn()
+    {
+        using var registry = new SessionRegistry(_ => throw new IOException("disk full"), TimeSpan.FromMinutes(10),
+            grace: TimeSpan.FromMilliseconds(50));
+        var owner = new SessionRelay("s1");
+        registry.Register("k1", temp.Root, "s1", "conn1", owner);
+        var heard = new Heard();
+        using IDisposable listening = registry.Get("k1")!.Listen(heard.Add);
+
+        registry.OwnerLeft("conn1");
+
+        Notice notice = await heard.Next<Notice>();
+        Assert.Contains("disk full", notice.Text);
+        await TestCommands.Until(() => registry.List().Count == 0);
     }
 }

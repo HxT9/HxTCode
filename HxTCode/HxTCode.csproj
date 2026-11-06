@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\HxTCode.Core\HxTCode.Core.csproj" />
+    <ProjectReference Include="..\HxTCode.Client\HxTCode.Client.csproj" />
   </ItemGroup>
 
   <!-- The native UI library, built by HxTTui.vcxproj into the solution's output folder. -->
