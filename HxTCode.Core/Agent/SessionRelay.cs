@@ -1,3 +1,5 @@
+using HxTCode.Connections;
+
 namespace HxTCode.Agent;
 
 // A session as a server shows it: its own numbering and kept events, fed by whoever runs it now
@@ -15,6 +17,8 @@ public sealed class SessionRelay(string sessionId) : IAgentSession
     public string SessionId { get; private set; } = sessionId;
     // Something runs (by the last Working event).
     public bool Busy { get; private set; }
+    // The conversation's first message of the user's ("" before one).
+    public string Title { get; private set; } = "";
     // The runner's number of the last event fed in: where it goes on from after a break.
     public long Fed { get; private set; }
 
@@ -58,6 +62,10 @@ public sealed class SessionRelay(string sessionId) : IAgentSession
             case SessionReset reset:
                 log.Clear();
                 SessionId = reset.SessionId;
+                Title = reset.Entries.FirstOrDefault(entry => entry.Message.Role == ChatRole.User && !entry.Event)?.Shown ?? "";
+                break;
+            case PromptSent sent when Title.Length == 0:
+                Title = sent.Text;
                 break;
             case Working working:
                 Busy = working.Label != null;

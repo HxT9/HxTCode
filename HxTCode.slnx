@@ -7,6 +7,11 @@
     <Platform Solution="*|x64" Project="x64" />
     <Platform Solution="*|x86" Project="x86" />
   </Project>
+  <Project Path="HxTCode.Tui/HxTCode.Tui.csproj">
+    <BuildDependency Project="HxTTui/HxTTui.vcxproj" />
+    <Platform Solution="*|x64" Project="x64" />
+    <Platform Solution="*|x86" Project="x86" />
+  </Project>
   <Project Path="HxTCode.Server/HxTCode.Server.csproj">
     <Platform Solution="*|x64" Project="x64" />
     <Platform Solution="*|x86" Project="x86" />
@@ -15,7 +20,7 @@
     <Platform Solution="*|x64" Project="x64" />
     <Platform Solution="*|x86" Project="x86" />
   </Project>
-  <Project Path="HxTCode/HxTCode.csproj">
+  <Project Path="HxTCode.Cli/HxTCode.Cli.csproj">
     <BuildDependency Project="HxTTui/HxTTui.vcxproj" />
     <Platform Solution="*|x64" Project="x64" />
     <Platform Solution="*|x86" Project="x86" />

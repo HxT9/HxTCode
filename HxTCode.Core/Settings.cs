@@ -98,7 +98,7 @@ public sealed class WebOptions
 // The HxTCode server this CLI shows its session on (when it's running), so other UIs can attach.
 public sealed class ServerOptions
 {
-    public const string DefaultUrl = "http://127.0.0.1:9340";
+    public const string DefaultUrl = "http://127.0.0.1:9440";
 
     public bool Link { get; set; } = true;
     public string Url { get; set; } = DefaultUrl;

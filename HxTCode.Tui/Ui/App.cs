@@ -6,7 +6,7 @@ using HxTCode.Tools;
 
 namespace HxTCode.Ui;
 
-internal sealed class App
+internal sealed class App : IDisposable
 {
     private readonly Tui tui;
     private readonly Settings settings;
@@ -34,28 +34,32 @@ internal sealed class App
 
     private readonly Jobs jobs;
     private readonly AgentSession agent;
-    // The session in this app, for the server link.
-    public AgentSession Agent => agent;
     // On the server (other UIs can attach), or taken over by it.
     private string linked = "";
+    // /quit and Ctrl+C twice: what they do, and what the toast calls it.
+    private readonly Action leave;
+    private readonly string leaving;
+    private bool closed;
 
-    public App(Tui tui, Settings settings, string settingsPath, Workspace workspace, SessionStore sessions, Jobs jobs, bool continueLast,
-        McpManager mcp, string userMcpPath, PermissionMode? mode = null)
+    // The screen of `agent`, inside `root`. The permission mode is the session's unless `mode` says.
+    public App(Tui tui, long root, Settings settings, string settingsPath, AgentSession agent, Jobs jobs, bool continueLast,
+        PermissionMode? mode, Action leave, string leaving = "quit")
     {
         this.tui = tui;
         this.settings = settings;
         this.settingsPath = settingsPath;
         this.jobs = jobs;
-        projectRoot = workspace.Root;
+        this.agent = agent;
+        this.leave = leave;
+        this.leaving = leaving;
+        projectRoot = agent.Workspace.Root;
 
-        long root = tui.Root;
-        // Monitor events start turns on their own, with the connection of the moment.
-        agent = new AgentSession(workspace, sessions, jobs, mcp, userMcpPath, () => SearchProviders.From(settings.Web), () => settings.Connection);
         chat = new ChatView(tui, root, agent, () => settings.Connection);
         chat.FillCommands(LoadCommands());
-        jobs.Changed += () => tui.Post(ShowStatus);
-        chat.Monitors.Changed += () => tui.Post(ShowStatus);
-        chat.Permissions.Mode = mode ?? settings.Permissions.Mode;
+        jobs.Changed += JobsChanged;
+        chat.Monitors.Changed += JobsChanged;
+        if (mode != null)
+            chat.Permissions.Mode = mode.Value;
         savedMode = settings.Permissions.Mode;
         chat.PlanModeChanged += ShowMode;
         chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), agent.Recent);
@@ -107,6 +111,23 @@ internal sealed class App
         ShowChat();
         if (continueLast && !chat.ContinueLast())
             tui.Toast("No saved session in this folder yet");
+    }
+
+    private void JobsChanged() => tui.Post(() => {
+        if (!closed)
+            ShowStatus();
+    });
+
+    // Stops drawing the session (it goes on); the caller destroys `root`.
+    public void Dispose()
+    {
+        if (closed)
+            return;
+        closed = true;
+        tui.Event -= OnEvent;
+        jobs.Changed -= JobsChanged;
+        chat.Monitors.Changed -= JobsChanged;
+        chat.Dispose();
     }
 
     private void ShowChat()
@@ -216,7 +237,7 @@ internal sealed class App
         _ = Task.Run(async () => {
             int? size = await asked.ContextSizeAsync();
             tui.Post(() => {
-                if (asked != settings.Connection)
+                if (closed || asked != settings.Connection)
                     return;
                 contextSize = size;
                 agent.ContextSize = size;
@@ -274,9 +295,9 @@ internal sealed class App
             if (chat.Streaming)
                 chat.Stop();
             else if (quit.Press())
-                tui.Stop();
+                leave();
             else
-                tui.Toast("Press Ctrl+C again to quit", 2000);
+                tui.Toast($"Press Ctrl+C again to {leaving}", 2000);
             return;
         }
 
@@ -381,7 +402,7 @@ internal sealed class App
         _ = Task.Run(async () => {
             bool can = await connection.CanThinkAsync();
             tui.Post(() => {
-                if (connection != settings.Connection)
+                if (closed || connection != settings.Connection)
                     return;
                 if (!can) {
                     tui.Toast(connection is OpenRouterConnection ? $"{connection.Model} doesn't think on OpenRouter"
@@ -456,7 +477,7 @@ internal sealed class App
             chat.OpenMemory();
             break;
         case Command.Quit:
-            tui.Stop();
+            leave();
             break;
         case Command.Unknown when CustomCommands.Find(LoadCommands(), text) is { } own:
             RunOwn(own, CustomCommands.Parse(text)!.Value.Arguments);

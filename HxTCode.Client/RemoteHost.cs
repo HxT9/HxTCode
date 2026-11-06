@@ -24,7 +24,7 @@ public sealed class RemoteHost : IAgentHost, IAsyncDisposable
         };
     }
 
-    // `url` is the server's address (e.g. http://127.0.0.1:9340).
+    // `url` is the server's address (e.g. http://127.0.0.1:9440).
     public static async Task<RemoteHost> ConnectAsync(string url, CancellationToken cancel = default)
     {
         HubConnection hub = new HubConnectionBuilder()

@@ -10,7 +10,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="HxTCode.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\HxTCode.Core\HxTCode.Core.csproj" />
+    <ProjectReference Include="..\HxTCode.Tui\HxTCode.Tui.csproj" />
   </ItemGroup>
 
 </Project>

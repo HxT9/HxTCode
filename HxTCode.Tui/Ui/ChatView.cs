@@ -11,7 +11,7 @@ namespace HxTCode.Ui;
 
 // The default view: messages on top, a borderless "> " prompt at the bottom. It draws what its
 // AgentSession says happens, and hands it what the user does.
-internal sealed class ChatView
+internal sealed class ChatView : IDisposable
 {
     // The colors things are drawn in (see SetStyle).
     private Palette palette = UiStyles.Classic;
@@ -102,12 +102,16 @@ internal sealed class ChatView
     // On the UI thread, also when the model's plan was approved.
     public event Action? PlanModeChanged;
 
+    // Its session's events; gone with Dispose (the session goes on).
+    private IDisposable? listening;
+    private bool closed;
+
     public ChatView(Tui tui, long parent, AgentSession agent, Func<IConnection> connection)
     {
         this.tui = tui;
         this.agent = agent;
         this.connection = connection;
-        agent.Agents.Changed += () => tui.Post(ShowAgentList);
+        agent.Agents.Changed += AgentsChanged;
         foreach (string input in agent.Inputs())
             history.Add(input);
 
@@ -195,7 +199,28 @@ internal sealed class ChatView
         tui.CompleterAttach(MentionPicker, Prompt);
 
         Welcome();
-        agent.Listen(e => tui.Post(() => On(e)));
+        listening = agent.Listen(e => Later(() => On(e)));
+    }
+
+    // On the UI thread, unless the view is gone by then.
+    private void Later(Action action) => tui.Post(() => {
+        if (!closed)
+            action();
+    });
+
+    private void AgentsChanged() => Later(ShowAgentList);
+    private void JobsChanged() => Later(ShowJobBar);
+
+    public void Dispose()
+    {
+        if (closed)
+            return;
+        closed = true;
+        listening?.Dispose();
+        agent.Agents.Changed -= AgentsChanged;
+        agent.Jobs.Changed -= JobsChanged;
+        agent.Monitors.Changed -= JobsChanged;
+        viewing?.Unwatch();
     }
 
     // What the session says happened, drawn (on the UI thread, in order).
@@ -1289,8 +1314,8 @@ internal sealed class ChatView
         tui.SetSize(JobBar, 1);
         tui.SetVisible(JobBar, false);
         bottomPicker = NewPicker(parent);
-        agent.Jobs.Changed += () => tui.Post(ShowJobBar);
-        agent.Monitors.Changed += () => tui.Post(ShowJobBar);
+        agent.Jobs.Changed += JobsChanged;
+        agent.Monitors.Changed += JobsChanged;
     }
 
     public long JobBar { get; private set; }

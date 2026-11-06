@@ -10,13 +10,18 @@ public static class ServerApp
     public const string DefaultUrl = ServerOptions.DefaultUrl;
 
     // The server: the hub at /hub. `make` builds its sessions (the real thing when null); `grace` is
-    // how long a CLI that dropped has to come back before its sessions are taken over.
-    public static WebApplication Build(string[] args, SessionRegistry.Factory? make = null, TimeSpan? idleTimeout = null, TimeSpan? grace = null)
+    // how long a CLI that dropped has to come back before its sessions are taken over. `quiet` writes
+    // no log to the console (the server's own screen is there).
+    public static WebApplication Build(string[] args, SessionRegistry.Factory? make = null, TimeSpan? idleTimeout = null, TimeSpan? grace = null,
+        bool quiet = false)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         if (builder.Configuration["urls"] == null)
             builder.WebHost.UseUrls(DefaultUrl);
-        builder.Services.AddSingleton(_ => new SessionRegistry(make ?? RealSessions(), idleTimeout ?? TimeSpan.FromMinutes(30), grace: grace));
+        if (quiet)
+            builder.Logging.ClearProviders();
+        builder.Services.AddSingleton(_ => new SessionRegistry(make ?? RealSessions(() => Settings.Load(Settings.DefaultPath), ServerJobs()),
+            idleTimeout ?? TimeSpan.FromMinutes(30), grace: grace));
         builder.Services.AddSingleton<Attachments>();
         builder.Services.AddSignalR(hub => hub.MaximumReceiveMessageSize = 4 * 1024 * 1024);
         WebApplication app = builder.Build();
@@ -26,17 +31,23 @@ public static class ServerApp
         return app;
     }
 
-    // Sessions like the CLI's: the user's settings, sessions, MCP servers; one set of background
-    // jobs for the whole server.
-    private static SessionRegistry.Factory RealSessions()
+    // One set of background jobs for the whole server.
+    public static Jobs ServerJobs()
     {
         string logs = Path.Combine(SessionStore.DefaultRoot, "server-jobs");
         Jobs.CleanLogs(logs, DateTime.Now);
         var jobs = new Jobs(logs);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSeconds(3));
+        return jobs;
+    }
+
+    // Sessions like the CLI's: the user's settings (`settingsFor` gives them to each new session),
+    // sessions, MCP servers, and the server's `jobs`.
+    public static SessionRegistry.Factory RealSessions(Func<Settings> settingsFor, Jobs jobs)
+    {
         string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
         return folder => {
-            Settings settings = Settings.Load(Settings.DefaultPath);
+            Settings settings = settingsFor();
             var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
             var session = new AgentSession(new Workspace(folder), new SessionStore(SessionStore.DefaultRoot, folder), jobs, mcp, userMcp,
                 () => SearchProviders.From(settings.Web), () => settings.Connection);

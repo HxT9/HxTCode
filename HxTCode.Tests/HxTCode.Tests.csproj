@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -25,7 +25,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\HxTCode\HxTCode.csproj" />
+    <ProjectReference Include="..\HxTCode.Cli\HxTCode.Cli.csproj" />
+    <ProjectReference Include="..\HxTCode.Tui\HxTCode.Tui.csproj" />
     <ProjectReference Include="..\HxTCode.Server\HxTCode.Server.csproj" />
     <ProjectReference Include="..\HxTCode.Client\HxTCode.Client.csproj" />
   </ItemGroup>

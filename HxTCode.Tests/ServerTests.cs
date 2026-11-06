@@ -301,4 +301,69 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Contains("disk full", notice.Text);
         await TestCommands.Until(() => registry.List().Count == 0);
     }
+
+    [Fact]
+    public void TheServersScreenOpensAndClosesOnlyTheServersOwnSessions()
+    {
+        var registry = app.Services.GetRequiredService<SessionRegistry>();
+        string own = registry.Start(temp.Root);
+        registry.Register("cli1", temp.Root, "s1", "conn1", new SessionRelay("s1"));
+
+        Assert.NotNull(registry.Local(own));
+        Assert.Null(registry.Local("cli1"));
+        Assert.Null(registry.Local("nope"));
+
+        Assert.False(registry.Close("cli1"));
+        Assert.True(registry.Close(own));
+        Assert.Equal(["cli1"], registry.List().Select(s => s.Key));
+    }
+
+    // Regression: Visual Studio's launch profile had the server on its own ports, so no CLI found it.
+    [Fact]
+    public void StartedFromVisualStudioTheServerIsWhereTheClisLook()
+    {
+        string profiles = Path.Combine(SourceFolder(), "..", "HxTCode.Server", "Properties", "launchSettings.json");
+        Assert.True(File.Exists(profiles));
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(profiles));
+        foreach (var profile in json.RootElement.GetProperty("profiles").EnumerateObject())
+            if (profile.Value.TryGetProperty("applicationUrl", out var urls))
+                Assert.Equal(ServerApp.DefaultUrl, urls.GetString());
+    }
+
+    // The tests' own source folder (they may run from anywhere).
+    private static string SourceFolder([System.Runtime.CompilerServices.CallerFilePath] string file = "") => Path.GetDirectoryName(file)!;
+
+    [Fact]
+    public void TheHomeScreenSaysWhatRunsAndWhere()
+    {
+        HostedSession working = new("k1", @"C:\Users\me\app", "s1", SessionRegistry.ServerOwner, 2, true, "fix\nthe build");
+        HostedSession cli = new("k2", @"D:\other", "s2", "cli", 1, false);
+
+        Assert.Equal(@"● fix the build · server · 2 UIs · ~\app", ServerRows.Row(working, @"C:\Users\me"));
+        Assert.Equal(@"○ (no message yet) · CLI · 1 UI · D:\other", ServerRows.Row(cli, @"C:\Users\me"));
+        Assert.Equal(" HxTCode server at http://x · up 1h 05m\n 2 sessions (1 working, 1 run by a CLI) · 3 UIs attached",
+            ServerRows.Header("http://x", TimeSpan.FromMinutes(65), [working, cli]));
+        Assert.Equal("2d 3h", ServerRows.Uptime(TimeSpan.FromHours(51)));
+        Assert.Equal("0m 09s", ServerRows.Uptime(TimeSpan.FromSeconds(9)));
+    }
+
+    [Fact]
+    public void TheListShowsAConversationByItsFirstMessage()
+    {
+        var relay = new SessionRelay("s1");
+        Assert.Equal("", relay.Title);
+
+        relay.Feed(new PromptSent("fix the build"));
+        relay.Feed(new PromptSent("and the tests"));
+        Assert.Equal("fix the build", relay.Title);
+
+        relay.Feed(new SessionReset("s2", [
+            new SessionEntry(new ChatMessage(ChatRole.User, "remembered"), Event: true),
+            new SessionEntry(new ChatMessage(ChatRole.User, "an old one")),
+        ]));
+        Assert.Equal("an old one", relay.Title);
+
+        relay.Feed(new SessionReset("s3", []));
+        Assert.Equal("", relay.Title);
+    }
 }

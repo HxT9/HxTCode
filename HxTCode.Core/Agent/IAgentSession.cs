@@ -34,5 +34,5 @@ public interface IAgentHost
 }
 
 // A running session: its key (the same for as long as it runs), the folder it works in, its
-// conversation's title, who runs it, and how many UIs are attached.
-public sealed record HostedSession(string Key, string Folder, string SessionId, string Owner, int Attached, bool Busy);
+// conversation's id, who runs it, how many UIs are attached, and its first message ("" before one).
+public sealed record HostedSession(string Key, string Folder, string SessionId, string Owner, int Attached, bool Busy, string Title = "");

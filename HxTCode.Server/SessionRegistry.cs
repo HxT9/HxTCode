@@ -47,7 +47,7 @@ public sealed class SessionRegistry : IDisposable
         // When the last UI left (or it started).
         public DateTimeOffset Alone { get; set; }
 
-        public HostedSession Info => new(Key, Folder, Relay.SessionId, Owner == ServerOwner ? ServerOwner : "cli", Attached.Count, Relay.Busy);
+        public HostedSession Info => new(Key, Folder, Relay.SessionId, Owner == ServerOwner ? ServerOwner : "cli", Attached.Count, Relay.Busy, Relay.Title);
     }
 
     public IReadOnlyList<HostedSession> List()
@@ -76,6 +76,26 @@ public sealed class SessionRegistry : IDisposable
     {
         lock (sessions)
             return sessions.GetValueOrDefault(key)?.Relay;
+    }
+
+    // Session `key` itself when the server runs it (null when a CLI does, or there's none).
+    public AgentSession? Local(string key)
+    {
+        lock (sessions)
+            return sessions.GetValueOrDefault(key) is { Owner: ServerOwner } hosted ? hosted.Local : null;
+    }
+
+    // Closes session `key` when the server runs it; false when it doesn't (a CLI's stays with it).
+    public bool Close(string key)
+    {
+        Hosted? hosted;
+        lock (sessions) {
+            if (!sessions.TryGetValue(key, out hosted) || hosted.Owner != ServerOwner)
+                return false;
+            sessions.Remove(key);
+        }
+        Close(hosted);
+        return true;
     }
 
     // A CLI runs session `key` and says so (again, after a break): `owner` takes its commands. The

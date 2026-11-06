@@ -1,4 +1,5 @@
 using HxTCode;
+using HxTCode.Agent;
 using HxTCode.Client;
 using HxTCode.Mcp;
 using HxTCode.Native;
@@ -37,10 +38,12 @@ AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSecon
 // MCP servers: the user's (next to settings.json) and the project's (.mcp.json). They stop when the app does.
 string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
 using var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
-var app = new App(tui, settings, path, new Workspace(folder), sessions, jobs, continueLast, mcp, userMcp, mode);
+// Monitor events start turns on their own, with the connection of the moment.
+using var agent = new AgentSession(new Workspace(folder), sessions, jobs, mcp, userMcp, () => SearchProviders.From(settings.Web), () => settings.Connection);
+var app = new App(tui, tui.Root, settings, path, agent, jobs, continueLast, mode ?? settings.Permissions.Mode, tui.Stop);
 mcp.Start();
 // Shown on the HxTCode server once it's there (other UIs can attach); closing hands it over.
-HubLink? link = settings.Server.Link ? new HubLink(settings.Server.Url, app.Agent, folder) : null;
+HubLink? link = settings.Server.Link ? new HubLink(settings.Server.Url, agent, folder) : null;
 if (link != null)
     link.Changed += () => tui.Post(() => app.ShowLink(link.Linked, link.TakenOver));
 tui.Run();

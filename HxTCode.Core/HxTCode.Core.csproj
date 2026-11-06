@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="HxTCode" />
+    <InternalsVisibleTo Include="HxTCode.Tui" />
+    <InternalsVisibleTo Include="HxTCode.Server" />
     <InternalsVisibleTo Include="HxTCode.Tests" />
   </ItemGroup>
 
