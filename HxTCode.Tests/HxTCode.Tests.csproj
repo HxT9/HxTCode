@@ -29,6 +29,7 @@
     <ProjectReference Include="..\HxTCode.Tui\HxTCode.Tui.csproj" />
     <ProjectReference Include="..\HxTCode.Server\HxTCode.Server.csproj" />
     <ProjectReference Include="..\HxTCode.Client\HxTCode.Client.csproj" />
+    <ProjectReference Include="..\HxTCode.Telegram\HxTCode.Telegram.csproj" />
   </ItemGroup>
 
 </Project>

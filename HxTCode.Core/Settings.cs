@@ -107,6 +107,14 @@ public sealed class ServerOptions
     public string Folder { get; set; } = "";
 }
 
+// The server's Telegram bot: on when there's a token (from @BotFather); only the Telegram user ids
+// in Users may use it (it runs commands on this computer).
+public sealed class TelegramOptions
+{
+    public string Token { get; set; } = "";
+    public List<long> Users { get; set; } = [];
+}
+
 public sealed class Settings
 {
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
@@ -118,6 +126,7 @@ public sealed class Settings
     public PermissionOptions Permissions { get; set; } = new();
     public WebOptions Web { get; set; } = new();
     public ServerOptions Server { get; set; } = new();
+    public TelegramOptions Telegram { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 

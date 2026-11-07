@@ -11,9 +11,10 @@ public static class ServerApp
 
     // The server: the hub at /hub. `make` builds its sessions (the real thing when null); `grace` is
     // how long a CLI that dropped has to come back before its sessions are taken over. `quiet` writes
-    // no log to the console (the server's own screen is there).
+    // no log to the console (the server's own screen is there). With `settings` that have a Telegram
+    // token, the Telegram bot runs too.
     public static WebApplication Build(string[] args, SessionRegistry.Factory? make = null, TimeSpan? idleTimeout = null, TimeSpan? grace = null,
-        bool quiet = false)
+        bool quiet = false, Settings? settings = null)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
         if (builder.Configuration["urls"] == null)
@@ -23,6 +24,10 @@ public static class ServerApp
         builder.Services.AddSingleton(_ => new SessionRegistry(make ?? RealSessions(() => Settings.Load(Settings.DefaultPath), ServerJobs()),
             idleTimeout ?? TimeSpan.FromMinutes(30), grace: grace));
         builder.Services.AddSingleton<Attachments>();
+        if (settings is { Telegram.Token.Length: > 0 }) {
+            builder.Services.AddSingleton(settings);
+            builder.Services.AddHostedService<TelegramService>();
+        }
         builder.Services.AddSignalR(hub => hub.MaximumReceiveMessageSize = 4 * 1024 * 1024);
         WebApplication app = builder.Build();
         app.MapHub<AgentHub>("/hub");

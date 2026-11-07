@@ -39,6 +39,9 @@ public sealed class RemoteHost : IAgentHost, IAsyncDisposable
     public Task<IReadOnlyList<HostedSession>> ListAsync(CancellationToken cancel = default) =>
         hub.InvokeAsync<IReadOnlyList<HostedSession>>("List", cancel);
 
+    public Task<IReadOnlyList<SessionInfo>> SavedAsync(string folder, CancellationToken cancel = default) =>
+        hub.InvokeAsync<IReadOnlyList<SessionInfo>>("Saved", folder, cancel);
+
     public async Task<IAgentSession> StartAsync(string folder, CancellationToken cancel = default) =>
         await AttachAsync(await hub.InvokeAsync<string>("Start", folder, cancel), cancel);
 

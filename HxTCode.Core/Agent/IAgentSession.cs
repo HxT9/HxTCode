@@ -25,10 +25,12 @@ public interface IAgentSession
     void Init();
 }
 
-// Where sessions run: a list of them, a new one in a folder, or one to attach to by its key.
+// Where sessions run: a list of them, a new one in a folder, or one to attach to by its key; and
+// the conversations saved for a folder (newest first), to resume one.
 public interface IAgentHost
 {
     Task<IReadOnlyList<HostedSession>> ListAsync(CancellationToken cancel = default);
+    Task<IReadOnlyList<SessionInfo>> SavedAsync(string folder, CancellationToken cancel = default);
     Task<IAgentSession> StartAsync(string folder, CancellationToken cancel = default);
     Task<IAgentSession> AttachAsync(string key, CancellationToken cancel = default);
 }

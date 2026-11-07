@@ -1,0 +1,272 @@
+using HxTCode.Agent;
+using HxTCode.Connections;
+using HxTCode.Mcp;
+using HxTCode.Server;
+using HxTCode.Telegram;
+using HxTCode.Tools;
+
+namespace HxTCode.Tests;
+
+// The bot against the server's sessions, with a Telegram that only keeps what it was sent.
+public sealed class TelegramBotTests : IDisposable
+{
+    private const long Chat = 7;
+    private const long Me = 42;
+
+    private readonly TempWorkspace temp = new();
+    private readonly Jobs jobs = new();
+    private IConnection model = new FakeConnection("Hi", " there");
+    private SessionRegistry registry;
+    private readonly FakeTelegram telegram = new();
+    private TelegramBot bot;
+
+    public TelegramBotTests()
+    {
+        registry = Registry();
+        bot = Bot(TimeSpan.FromHours(1));
+    }
+
+    private string Home => Path.Combine(temp.Root, ".home");
+
+    private SessionRegistry Registry() => new(folder => {
+        var mcp = new McpManager([]);
+        return (new AgentSession(new Workspace(folder), new SessionStore(Home, folder), jobs, mcp, Path.Combine(temp.Root, "mcp.json"),
+            () => new DuckDuckGoSearch(), () => model), mcp);
+    }, TimeSpan.FromMinutes(5), saved: folder => new SessionStore(Home, folder).List());
+
+    private TelegramBot Bot(TimeSpan longTurn) =>
+        new(telegram, new RegistryHost(registry, "telegram"), [Me], () => temp.Root, editEvery: TimeSpan.FromMilliseconds(20), longTurn: longTurn,
+            memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")));
+
+    public void Dispose()
+    {
+        bot.Dispose();
+        registry.Dispose();
+        jobs.StopAll(TimeSpan.FromSeconds(5));
+        temp.Dispose();
+    }
+
+    private Task Type(string text) => bot.HandleAsync(new Incoming(Chat, Me, text));
+
+    private Task Press(string data) => bot.HandleAsync(new Incoming(Chat, Me, null, "press" + data, data));
+
+    private async Task<FakeTelegram.Sent> Shown(Func<string, bool> fits)
+    {
+        FakeTelegram.Sent? found = null;
+        await TestCommands.Until(() => (found = telegram.All().FirstOrDefault(m => fits(m.Text))) != null);
+        return found!;
+    }
+
+    private Task Idle(string key) => TestCommands.Until(() => registry.List().Single(s => s.Key == key) is { Busy: false, Title.Length: > 0 });
+
+    [Fact]
+    public async Task SomeoneNotInTheListIsToldTheirIdAndNothingElse()
+    {
+        await bot.HandleAsync(new Incoming(Chat, 99, "/new"));
+
+        Assert.Contains("Your Telegram id is 99", Assert.Single(telegram.All()).Text);
+        Assert.Empty(registry.List());
+    }
+
+    [Fact]
+    public async Task NewStartsASessionAndItsAnswerComesBack()
+    {
+        await Type("/new");
+        await Shown(t => t.StartsWith("📎 (no message yet)") && t.Contains(temp.Root));
+        Assert.Equal(1, Assert.Single(registry.List()).Attached);
+
+        await Type("hello");
+
+        await Shown(t => t == "Hi there");
+        // What the chat sent doesn't come back to it.
+        Assert.DoesNotContain(telegram.All(), m => m.Text.Contains("hello"));
+    }
+
+    [Fact]
+    public async Task AQuestionHasAButtonPerChoiceAndAPressAnswersIt()
+    {
+        var call = new ToolCall("c1", "run_command", "{\"command\":\"echo asked\"}");
+        model = new FakeConnection { Script = [[ChatChunk.ToolUse(call, "Run echo asked")], [ChatChunk.Answer("done")]] };
+        await Type("/new");
+        await Type("run it");
+
+        FakeTelegram.Sent question = await Shown(t => t.StartsWith("❓ Run this command?"));
+        Assert.Contains("$ echo asked", question.Text);
+        Assert.Contains(question.Buttons!, b => b.Text == "✖ No");
+        await Press(question.Buttons![0].Data);
+
+        await Shown(t => t.EndsWith("✔ Answered"));
+        await Shown(t => t == "done");
+        Assert.Contains("press" + question.Buttons[0].Data, telegram.Presses());
+        Assert.Contains(telegram.All(), m => m.Text.Contains("🔧 Run echo asked"));
+    }
+
+    [Fact]
+    public async Task OpeningASessionTellsWhereItIsAtThenShowsWhatOthersDo()
+    {
+        string key = registry.Start(temp.Root);
+        IAgentSession other = registry.Get(key)!;
+        other.Send("from the cli");
+        await Idle(key);
+
+        await Type("/sessions");
+        FakeTelegram.Sent list = await Shown(t => t.StartsWith("Sessions on the server"));
+        Button open = Assert.Single(list.Buttons!, b => b.Data == "open:" + key);
+        Assert.Contains("from the cli", open.Text);
+        await Press(open.Data);
+
+        FakeTelegram.Sent note = await Shown(t => t.StartsWith("📎 from the cli"));
+        Assert.Contains("Last answer:\nHi there", note.Text);
+
+        other.Send("and more");
+        await Shown(t => t == "💬 and more");
+    }
+
+    [Fact]
+    public async Task AfterARestartTheChatGoesOnWithItsConversation()
+    {
+        await Type("/new");
+        await Type("hello");
+        await Shown(t => t == "Hi there");
+        string key = Assert.Single(registry.List()).Key;
+        await Idle(key);
+        string id = registry.List()[0].SessionId;
+
+        // The server (and the bot) start again: nothing runs, the chat just writes.
+        bot.Dispose();
+        registry.Dispose();
+        registry = Registry();
+        bot = Bot(TimeSpan.FromHours(1));
+        await Type("again");
+
+        HostedSession back = Assert.Single(registry.List());
+        await Idle(back.Key);
+        Assert.Equal(id, registry.List()[0].SessionId);
+        Assert.Equal("hello", registry.List()[0].Title);
+        Assert.Equal(2, telegram.All().Count(m => m.Text == "Hi there"));
+    }
+
+    [Fact]
+    public async Task ResumeListsTheSavedConversationsAndGoesBackToOne()
+    {
+        await Type("/new");
+        await Type("first");
+        string key = Assert.Single(registry.List()).Key;
+        await Idle(key);
+        string first = registry.List()[0].SessionId;
+        await Type("/clear");
+        await Shown(t => t.StartsWith("🆕"));
+        await Type("second");
+        await TestCommands.Until(() => registry.List()[0] is { Busy: false, Title: "second" });
+
+        await Type("/resume");
+        FakeTelegram.Sent list = await Shown(t => t.StartsWith("Saved conversations in"));
+        Button pick = Assert.Single(list.Buttons!, b => b.Text.Contains("first"));
+        Assert.Contains(list.Buttons!, b => b.Text.Contains("second"));
+        await Press(pick.Data);
+
+        await Shown(t => t.StartsWith("↩ Back to a conversation"));
+        Assert.Equal(first, Assert.Single(registry.List()).SessionId);
+    }
+
+    [Fact]
+    public async Task DetachingLeavesTheSessionGoingOn()
+    {
+        await Type("/new");
+        await Shown(t => t.StartsWith("📎"));
+
+        await Type("/detach");
+        await Shown(t => t.StartsWith("Detached"));
+
+        HostedSession left = Assert.Single(registry.List());
+        Assert.Equal(0, left.Attached);
+        // It's forgotten too: nothing comes back on its own.
+        await Type("hello");
+        await Shown(t => t.StartsWith("No session yet"));
+    }
+
+    [Fact]
+    public async Task ALongAnswerGoesOnInMoreMessages()
+    {
+        string[] pieces = [.. Enumerable.Range(0, 900).Select(i => $"line {i:000}\n")];
+        model = new FakeConnection(pieces);
+        await Type("/new");
+        await Type("talk");
+
+        await Shown(t => t.EndsWith("line 899"));
+        List<FakeTelegram.Sent> parts = [.. telegram.All().Where(m => m.Text.StartsWith("line "))];
+        Assert.True(parts.Count >= 2);
+        Assert.All(parts, p => Assert.True(p.Text.Length <= TelegramBot.MaxText));
+        Assert.Equal(string.Concat(pieces).TrimEnd('\n'), string.Join('\n', parts.Select(p => p.Text)));
+    }
+
+    [Fact]
+    public async Task ALongTurnEndsWithAMessageOfItsOwn()
+    {
+        bot.Dispose();
+        bot = Bot(TimeSpan.Zero);
+        await Type("/new");
+        await Type("hello");
+
+        await Shown(t => t.StartsWith("✅ Done in"));
+    }
+
+    [Fact]
+    public async Task ACommandUnknownToTheBotSaysSo()
+    {
+        await Type("/plan@HxTCodeBot");
+        await Shown(t => t.StartsWith("No command /plan:"));
+
+        Assert.Contains("/sessions", TelegramBot.Help("x"));
+        Assert.Equal("1m 05s", TelegramBot.Took(TimeSpan.FromSeconds(65)));
+        Assert.Equal("2h 00m", TelegramBot.Took(TimeSpan.FromHours(2)));
+    }
+}
+
+// Keeps what the bot sent, and changes it as the bot edits it.
+internal sealed class FakeTelegram : ITelegram
+{
+    public sealed record Sent(int Id, long Chat, string Text, IReadOnlyList<Button>? Buttons);
+
+    private readonly List<Sent> sent = [];
+    private readonly List<string> presses = [];
+
+    public List<Sent> All()
+    {
+        lock (sent)
+            return [.. sent];
+    }
+
+    public List<string> Presses()
+    {
+        lock (presses)
+            return [.. presses];
+    }
+
+    public Task<int> SendAsync(long chat, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
+    {
+        Assert.InRange(text.Length, 1, 4096);
+        lock (sent) {
+            sent.Add(new Sent(sent.Count + 1, chat, text, buttons));
+            return Task.FromResult(sent.Count);
+        }
+    }
+
+    public Task EditAsync(long chat, int message, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
+    {
+        Assert.InRange(text.Length, 1, 4096);
+        lock (sent) {
+            // Telegram refuses an edit that changes nothing.
+            Assert.NotEqual(text, sent[message - 1].Text);
+            sent[message - 1] = sent[message - 1] with { Text = text, Buttons = buttons };
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task PressedAsync(string pressId, string? text = null, CancellationToken cancel = default)
+    {
+        lock (presses)
+            presses.Add(pressId);
+        return Task.CompletedTask;
+    }
+}

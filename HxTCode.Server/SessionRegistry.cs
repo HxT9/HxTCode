@@ -14,6 +14,7 @@ public sealed class SessionRegistry : IDisposable
     public const string ServerOwner = "server";
 
     private readonly Factory make;
+    private readonly Func<string, IReadOnlyList<SessionInfo>> saved;
     private readonly TimeProvider time;
     private readonly Dictionary<string, Hosted> sessions = [];
     private readonly ITimer? reaper;
@@ -22,9 +23,12 @@ public sealed class SessionRegistry : IDisposable
     public TimeSpan IdleTimeout { get; }
     public TimeSpan Grace { get; }
 
-    public SessionRegistry(Factory make, TimeSpan idleTimeout, TimeProvider? time = null, TimeSpan? checkEvery = null, TimeSpan? grace = null)
+    // `saved` lists a folder's saved conversations (the user's, when null).
+    public SessionRegistry(Factory make, TimeSpan idleTimeout, TimeProvider? time = null, TimeSpan? checkEvery = null, TimeSpan? grace = null,
+        Func<string, IReadOnlyList<SessionInfo>>? saved = null)
     {
         this.make = make;
+        this.saved = saved ?? (folder => new SessionStore(SessionStore.DefaultRoot, folder).List());
         this.time = time ?? TimeProvider.System;
         IdleTimeout = idleTimeout;
         Grace = grace ?? TimeSpan.FromSeconds(30);
@@ -71,6 +75,8 @@ public sealed class SessionRegistry : IDisposable
             sessions[key] = hosted;
         return key;
     }
+
+    public IReadOnlyList<SessionInfo> Saved(string folder) => saved(folder);
 
     public IAgentSession? Get(string key)
     {

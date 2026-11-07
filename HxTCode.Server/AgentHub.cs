@@ -15,6 +15,8 @@ public sealed class AgentHub(SessionRegistry sessions, Attachments attachments, 
 
     public string Start(string folder) => sessions.Start(folder);
 
+    public IReadOnlyList<SessionInfo> Saved(string folder) => sessions.Saved(folder);
+
     // `attachment` is the caller's name for this stream (so events that come before this returns
     // already have a home). False when there's no such session.
     public bool Attach(string attachment, string key, long after) =>
