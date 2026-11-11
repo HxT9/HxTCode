@@ -5,10 +5,11 @@ namespace HxTCode.Connections;
 public sealed class ConnectionDrafts
 {
     // In this order in the Type choice.
-    public static readonly string[] Names = ["OpenAI-compatible", "OpenRouter"];
+    public static readonly string[] Names = ["OpenAI-compatible", "OpenRouter", "HxT Model Engine"];
     public const int OpenRouter = 1;
+    public const int ModelEngine = 2;
 
-    private readonly LocalOpenAiConnection[] drafts = [new(), new OpenRouterConnection()];
+    private readonly LocalOpenAiConnection[] drafts = [new(), new OpenRouterConnection(), new HxtModelEngineConnection()];
 
     public ConnectionDrafts(Settings settings)
     {
@@ -17,7 +18,11 @@ public sealed class ConnectionDrafts
                 Copy(known, drafts[TypeOf(known)]);
     }
 
-    public static int TypeOf(IConnection connection) => connection is OpenRouterConnection ? OpenRouter : 0;
+    public static int TypeOf(IConnection connection) => connection switch {
+        OpenRouterConnection => OpenRouter,
+        HxtModelEngineConnection => ModelEngine,
+        _ => 0,
+    };
 
     public LocalOpenAiConnection this[int type] => drafts[type];
 
@@ -28,7 +33,12 @@ public sealed class ConnectionDrafts
         settings.OtherConnections = drafts.Where((_, i) => i != type).Select(d => (IConnection)Copy(d, Fresh(TypeOf(d)))).ToList();
     }
 
-    private static LocalOpenAiConnection Fresh(int type) => type == OpenRouter ? new OpenRouterConnection() : new LocalOpenAiConnection();
+    // A new connection of `type`, with its defaults.
+    public static LocalOpenAiConnection Fresh(int type) => type switch {
+        OpenRouter => new OpenRouterConnection(),
+        ModelEngine => new HxtModelEngineConnection(),
+        _ => new LocalOpenAiConnection(),
+    };
 
     private static LocalOpenAiConnection Copy(LocalOpenAiConnection from, LocalOpenAiConnection to)
     {

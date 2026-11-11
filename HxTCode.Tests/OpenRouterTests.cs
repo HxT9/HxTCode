@@ -112,7 +112,7 @@ public class ConnectionDraftsTests
 
         var openRouter = Assert.IsType<OpenRouterConnection>(settings.Connection);
         Assert.Equal("sk-or-1", openRouter.ApiKey);
-        var local = Assert.IsType<LocalOpenAiConnection>(Assert.Single(settings.OtherConnections));
+        var local = Assert.IsType<LocalOpenAiConnection>(Assert.Single(settings.OtherConnections, c => c.GetType() == typeof(LocalOpenAiConnection)));
         Assert.Equal(("http://box:1", "m", "local-key"), (local.Url, local.Model, local.ApiKey));
 
         // Back again, from a fresh /settings: each still has its own.

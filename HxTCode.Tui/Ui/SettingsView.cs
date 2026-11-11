@@ -552,7 +552,7 @@ internal sealed class SettingsView
     {
         Stash();
         if (drafts[shownType].Url.Length == 0)
-            drafts[shownType].Url = shownType == ConnectionDrafts.OpenRouter ? OpenRouterConnection.ApiUrl : LocalOpenAiConnection.DefaultUrl;
+            drafts[shownType].Url = ConnectionDrafts.Fresh(shownType).Url;
         drafts.Keep(settings, shownType);
         Write();
     }
