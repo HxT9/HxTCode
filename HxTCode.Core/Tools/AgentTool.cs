@@ -148,20 +148,62 @@ public sealed class AgentTool(ToolBox tools, string root) : IAsyncTool
         }
     }
 
+    // A subagent for a workflow: listed with the others, but its answer goes back to the workflow (no
+    // news), and nobody writes to it. Stopped (by `cancel` or on the screen), it throws.
+    public async Task<string> AskAsync(string kind, string label, string task, ToolRun run, CancellationToken cancel)
+    {
+        if (kind is not (Explore or General))
+            throw new ToolException($"type must be \"{Explore}\" or \"{General}\".");
+        ToolBox box = tools.Subset(kind == Explore ? LookingTools : CodingTools, label, run.Changed);
+        var child = new ChatSession(box, SystemPrompt(kind, root));
+        using var own = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        AgentRun shown = Runs.Start($"{Capital(kind)} agent: {label}", task, own);
+        var progress = new AgentProgress(shown.Report);
+        child.UsageChanged += usage => progress.Tokens(usage.Context);
+        progress.Report();
+        try {
+            await foreach (ChatChunk chunk in child.SendAsync(run.Connection, task, own.Token)) {
+                shown.Add(chunk);
+                if (chunk.Kind == ChunkKind.ToolCall)
+                    progress.Tool(chunk.Text);
+            }
+        }
+        catch (OperationCanceledException) when (own.IsCancellationRequested) {
+            shown.End(AgentState.Stopped);
+            throw new OperationCanceledException($"agent \"{label}\" was stopped");
+        }
+        catch (Exception e) {
+            shown.Report("failed: " + e.Message);
+            shown.End(AgentState.Failed);
+            throw;
+        }
+        progress.Report();
+        shown.End(AgentState.Done);
+        return Answer(child.Messages);
+    }
+
     // The subagents, for the screen (to show their chat and stop one).
     public AgentRuns Runs { get; } = new();
 
     // A subagent ended (any thread): the news for the main conversation, "[agent 2 done] ...".
     public event Action<AgentRun, string>? Ended;
 
-    // The subagent's last answer, with a line of stats under it.
-    public static ToolResult Result(IReadOnlyList<ChatMessage> messages, string stats)
+    // Something else listed in Runs (a workflow) ended: its news goes like a subagent's.
+    internal void Finish(AgentRun run, AgentState state, string news)
     {
-        string answer = messages.LastOrDefault(m => m.Role == ChatRole.Assistant)?.Content.Trim() ?? "";
-        if (answer.Length == 0)
-            answer = "(the subagent gave no answer)";
-        return new ToolResult($"{answer}\n\n({stats})", stats, true);
+        if (!run.Quiet)
+            Ended?.Invoke(run, news);
+        run.End(state);
     }
+
+    // The subagent's last answer, with a line of stats under it.
+    public static ToolResult Result(IReadOnlyList<ChatMessage> messages, string stats) =>
+        new($"{Answer(messages)}\n\n({stats})", stats, true);
+
+    private static string Answer(IReadOnlyList<ChatMessage> messages) =>
+        messages.LastOrDefault(m => m.Role == ChatRole.Assistant)?.Content.Trim() is { Length: > 0 } answer
+            ? answer
+            : "(the subagent gave no answer)";
 
     private static string Kind(JsonObject arguments) =>
         ToolBox.Text(arguments, "type")?.Trim().ToLowerInvariant() is { Length: > 0 } kind ? kind : General;

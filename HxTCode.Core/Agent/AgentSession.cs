@@ -64,7 +64,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
         memories = MemoryStore.For(store);
         tools = ToolBox.Coding(workspace, () => shellFolder, jobs, monitors, search, memories);
         agents = new AgentTool(tools, workspace.Root);
-        tools.Add([agents]);
+        tools.Add([agents, new WorkflowTool(agents, workspace.Root)]);
         // A subagent's answer comes like a background command's news (never dropped); its chat is
         // kept for the row that shows it.
         agents.Ended += (run, news) => {

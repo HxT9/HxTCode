@@ -173,11 +173,12 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         return new ToolBox(tools, workspace, web);
     }
 
-    // Looking and changing files with the user's OK, and handing work to subagents.
+    // Looking and changing files with the user's OK, and handing work to subagents (and workflows).
     public static ToolBox WithAgents(Workspace workspace)
     {
         ToolBox box = Coding(workspace);
-        box.Add([new AgentTool(box, workspace.Root)]);
+        var agents = new AgentTool(box, workspace.Root);
+        box.Add([agents, new WorkflowTool(agents, workspace.Root)]);
         return box;
     }
 
