@@ -20,7 +20,7 @@ public sealed class ReadFileTool(Workspace workspace) : IReadOnlyTool
             ("offset", "integer", "First line to read, from 1. Default 1."),
             ("limit", "integer", $"How many lines to read. Default {DefaultLimit}.")));
 
-    public string Title(JsonObject arguments) => "Read " + (ToolBox.Text(arguments, "path") ?? "?");
+    public string Title(JsonObject arguments) => "Read " + workspace.Shown(ToolBox.Text(arguments, "path"));
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel)
     {
@@ -77,10 +77,10 @@ public sealed class GlobTool(Workspace workspace) : IReadOnlyTool
             ("pattern", "string", "Glob pattern, e.g. \"**/*.cs\" or \"src/**/Test*.py\"."),
             ("path", "string", "Folder to search in, relative to the workspace or absolute. Default: the whole workspace.")));
 
-    public string Title(JsonObject arguments) => "Glob " + (ToolBox.Text(arguments, "pattern") ?? "?") + In(arguments);
+    public string Title(JsonObject arguments) => "Glob " + (ToolBox.Text(arguments, "pattern") ?? "?") + In(workspace, arguments);
 
-    internal static string In(JsonObject arguments) =>
-        ToolBox.Text(arguments, "path") is { Length: > 0 } path && path != "." ? " in " + path : "";
+    internal static string In(Workspace workspace, JsonObject arguments) =>
+        ToolBox.Text(arguments, "path") is { Length: > 0 } path && path != "." ? " in " + workspace.Shown(path) : "";
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel)
     {
@@ -131,7 +131,7 @@ public sealed class GrepTool(Workspace workspace) : IReadOnlyTool
             ("ignore_case", "boolean", "Match upper and lower case alike. Default false.")));
 
     public string Title(JsonObject arguments) =>
-        $"Grep \"{ToolBox.Text(arguments, "pattern") ?? "?"}\"" + GlobTool.In(arguments);
+        $"Grep \"{ToolBox.Text(arguments, "pattern") ?? "?"}\"" + GlobTool.In(workspace, arguments);
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel)
     {

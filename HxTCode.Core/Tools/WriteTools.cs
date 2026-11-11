@@ -85,7 +85,7 @@ public sealed class EditFileTool(Workspace workspace) : IChangeTool
             ("new_text", "string", "The text to put in its place."),
             ("replace_all", "boolean", "Replace every place old_text is, not just one. Default false.")));
 
-    public string Title(JsonObject arguments) => "Edit " + (ToolBox.Text(arguments, "path") ?? "?");
+    public string Title(JsonObject arguments) => "Edit " + workspace.Shown(ToolBox.Text(arguments, "path"));
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel) =>
         throw new ToolException("edit_file needs the user's OK.");
@@ -140,7 +140,7 @@ public sealed class WriteFileTool(Workspace workspace) : IChangeTool
             ("path", "string", "File path, relative to the workspace, or absolute."),
             ("content", "string", "The whole content of the file.")));
 
-    public string Title(JsonObject arguments) => "Write " + (ToolBox.Text(arguments, "path") ?? "?");
+    public string Title(JsonObject arguments) => "Write " + workspace.Shown(ToolBox.Text(arguments, "path"));
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel) =>
         throw new ToolException("write_file needs the user's OK.");
@@ -174,7 +174,7 @@ public sealed class DeleteFileTool(Workspace workspace) : IChangeTool
         ToolBox.Schema(["path"],
             ("path", "string", "File path, relative to the workspace, or absolute.")));
 
-    public string Title(JsonObject arguments) => "Delete " + (ToolBox.Text(arguments, "path") ?? "?");
+    public string Title(JsonObject arguments) => "Delete " + workspace.Shown(ToolBox.Text(arguments, "path"));
 
     public ToolResult Run(JsonObject arguments, CancellationToken cancel) =>
         throw new ToolException("delete_file needs the user's OK.");

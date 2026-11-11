@@ -107,6 +107,20 @@ public sealed class Workspace
         return relative.Length == 0 ? "." : relative;
     }
 
+    // A path the model gave, for the screen: from the project folder inside it, in full outside it.
+    public string Shown(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return "?";
+        try {
+            string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(Root, path)));
+            return Within(full, Root) ? Relative(full) : full;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) {
+            return path;
+        }
+    }
+
     // Every file under `folder`, as workspace-relative paths with '/', in a stable order.
     public IEnumerable<string> Files(string folder, CancellationToken cancel = default)
     {

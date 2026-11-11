@@ -291,6 +291,23 @@ public class ReadOnlyToolTests : IDisposable
         Assert.Equal("glob", tools.Title(new ToolCall("c", "glob", "not json")));
         Assert.Equal("rm", tools.Title(new ToolCall("c", "rm", "{}")));
     }
+
+    // A path inside the project shows from the project folder, one outside it in full.
+    [Fact]
+    public void TitlesShowPathsFromTheProjectOrInFull()
+    {
+        string inside = JsonValue.Create(Path.Combine(temp.Root, "src", "a.cs"))!.ToJsonString();
+        string outside = Path.Combine(Path.GetTempPath(), "elsewhere", "b.cs");
+        string far = JsonValue.Create(outside)!.ToJsonString();
+        var all = ToolBox.WithAgents(temp.Workspace);
+
+        Assert.Equal("Read src/a.cs", tools.Title(new ToolCall("c", "read_file", $"{{\"path\":{inside}}}")));
+        Assert.Equal("Read " + outside, tools.Title(new ToolCall("c", "read_file", $"{{\"path\":{far}}}")));
+        Assert.Equal("Glob *.cs in " + outside, tools.Title(new ToolCall("c", "glob", $"{{\"pattern\":\"*.cs\",\"path\":{far}}}")));
+        Assert.Equal("Edit src/a.cs", all.Title(new ToolCall("c", "edit_file", $"{{\"path\":{inside}}}")));
+        Assert.Equal("Write " + outside, all.Title(new ToolCall("c", "write_file", $"{{\"path\":{far}}}")));
+        Assert.Equal("Delete src/a.cs", all.Title(new ToolCall("c", "delete_file", $"{{\"path\":{inside}}}")));
+    }
 }
 
 public class ToolCallAssemblerTests
