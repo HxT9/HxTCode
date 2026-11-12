@@ -62,4 +62,96 @@ public class HxtModelEngineTests
         Assert.Equal(["e"], await engine.ListModelsAsync());
         Assert.Equal("http://engine:9000/v1/models", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
     }
+
+    private static (HxtModelEngineConnection Engine, FakeHandler Handler) Engine(string answer = "{}")
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text(answer));
+        return (new HxtModelEngineConnection(new HttpClient(handler)) { Url = "http://engine:9000", ApiKey = "k" }, handler);
+    }
+
+    [Fact]
+    public async Task UnloadAllPostsToTheModelsUnload()
+    {
+        var (engine, handler) = Engine();
+
+        await engine.UnloadAllAsync();
+
+        var (request, _) = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://engine:9000/v1/models/unload", request.RequestUri!.AbsoluteUri);
+        Assert.Equal("Bearer k", request.Headers.Authorization?.ToString());
+    }
+
+    [Fact]
+    public async Task UnloadOnePostsToThatModel()
+    {
+        var (engine, handler) = Engine();
+
+        await engine.UnloadAsync("qwen 3");
+
+        var (request, _) = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://engine:9000/v1/models/qwen%203/unload", request.RequestUri!.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task TheLiveOptionsComeFromTheModel()
+    {
+        var (engine, handler) = Engine("{\"skip_miss_percent\":30,\"max_draft\":4,\"kv_type\":\"f16\"}");
+
+        var options = await engine.OptionsAsync("e");
+
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Request.Method);
+        Assert.Equal("http://engine:9000/v1/models/e/options", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
+        Assert.Equal(4, options["max_draft"]!.GetValue<int>());
+        Assert.Equal("f16", options["kv_type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task OptionsWrappedInAnObjectAreFoundToo()
+    {
+        var (engine, _) = Engine("{\"id\":\"e\",\"options\":{\"max_draft\":4}}");
+
+        Assert.Equal(4, (await engine.OptionsAsync("e"))["max_draft"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task ChangedOptionsArePosted()
+    {
+        var (engine, handler) = Engine();
+
+        await engine.SetOptionsAsync("e", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 2 });
+
+        var (request, body) = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://engine:9000/v1/models/e/options", request.RequestUri!.AbsoluteUri);
+        Assert.Equal("{\"max_draft\":2}", body);
+    }
+
+    [Fact]
+    public void OnlyWhatChangedIsSent()
+    {
+        var live = System.Text.Json.Nodes.JsonNode.Parse("{\"skip_miss_percent\":30,\"max_draft\":4,\"kv_type\":\"f16\"}")!.AsObject();
+        var typed = new Dictionary<string, string> { ["skip_miss_percent"] = "30", ["max_draft"] = " 2 ", ["kv_type"] = "fp8" };
+
+        Assert.Equal("{\"max_draft\":2,\"kv_type\":\"fp8\"}", HxtModelEngineConnection.Changes(live, typed).ToJsonString());
+    }
+
+    [Fact]
+    public void EmptyBoxesAreLeftOut()
+    {
+        var typed = new Dictionary<string, string> { ["skip_miss_percent"] = "", ["max_draft"] = "1.5", ["kv_type"] = "  " };
+
+        Assert.Equal("{\"max_draft\":1.5}", HxtModelEngineConnection.Changes([], typed).ToJsonString());
+    }
+
+    [Fact]
+    public void OptionsShowOnePerLine()
+    {
+        var live = System.Text.Json.Nodes.JsonNode.Parse("{\"max_draft\":4,\"kv_type\":\"f16\"}")!.AsObject();
+
+        Assert.Equal("max_draft: 4\nkv_type: f16", HxtModelEngineConnection.Describe(live));
+        Assert.Equal("f16", HxtModelEngineConnection.Value(live, "kv_type"));
+        Assert.Equal("", HxtModelEngineConnection.Value(live, "skip_miss_percent"));
+    }
 }

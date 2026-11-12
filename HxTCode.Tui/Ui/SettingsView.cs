@@ -23,6 +23,12 @@ internal sealed class SettingsView
     private readonly long model;
     private readonly long thinkingFormat;
     private readonly long buttons;
+    private readonly long engine;
+    private readonly long engineInfo;
+    private readonly long[] optionBoxes;
+    private readonly long engineButtons;
+    // The picked model's options as the engine last said them.
+    private System.Text.Json.Nodes.JsonObject liveOptions = [];
     private readonly long style;
     private readonly long styles;
     private readonly long styleButtons;
@@ -132,6 +138,28 @@ internal sealed class SettingsView
         tui.SetSize(buttons, 1);
         tui.ListAdd(buttons, "Save");
         tui.ListAdd(buttons, "Cancel");
+
+        // Only for the HxT Model Engine, under everything: the picked model's live options, and unloading.
+        engine = tui.Panel(endpoint);
+        tui.SetBorder(engine, true);
+        tui.SetTitle(engine, "HxT Model Engine: the picked model, live (no Save needed)");
+        tui.SetSize(engine, NativeMethods.SizeFit);
+        engineInfo = tui.TextView(engine);
+        tui.SetSize(engineInfo, NativeMethods.SizeFit);
+        tui.SetFocusable(engineInfo, false);
+        long boxes = tui.Panel(engine, row: true);
+        tui.SetSize(boxes, 3);
+        optionBoxes = HxtModelEngineConnection.OptionNames.Select(name => {
+            long box = Field(boxes, name);
+            tui.SetSize(box, 0, 1);
+            return box;
+        }).ToArray();
+        engineButtons = tui.Buttons(engine);
+        tui.SetSize(engineButtons, 1);
+        tui.ListAdd(engineButtons, "Apply options");
+        tui.ListAdd(engineButtons, "Reload options");
+        tui.ListAdd(engineButtons, "Unload this model");
+        tui.ListAdd(engineButtons, "Unload all models");
 
         (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Labels, multi: false);
         (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
@@ -334,6 +362,20 @@ internal sealed class SettingsView
             LogIn();
             return true;
         }
+        if (e.Type == EventType.Activate && e.Handle == engineButtons) {
+            EngineAction(e.Index);
+            return true;
+        }
+        if (e.Type == EventType.Submit && optionBoxes.Contains(e.Handle)) {
+            // The box empties itself on Enter: put the value back.
+            tui.SetText(e.Handle, e.Text ?? "");
+            return true;
+        }
+        if (e.Type == EventType.Select && e.Handle == model) {
+            if (shownType == ConnectionDrafts.ModelEngine)
+                LoadOptions();
+            return true;
+        }
         if (e.Type == EventType.Submit && e.Handle == apiKey) {
             tui.SetText(apiKey, e.Text ?? "");
             LoadModels(tui.GetText(url), e.Text ?? "");
@@ -380,6 +422,8 @@ internal sealed class SettingsView
         LocalOpenAiConnection draft = drafts[shownType];
         tui.SetVisible(login, shownType == ConnectionDrafts.OpenRouter);
         tui.SetVisible(thinkingFormat, shownType != ConnectionDrafts.OpenRouter);
+        tui.SetVisible(engine, shownType == ConnectionDrafts.ModelEngine);
+        ShowOptions([], "");
         tui.ChoiceCheck(thinkingFormat, (int)draft.ThinkingFormat);
         tui.SetText(url, draft.Url);
         tui.SetText(apiKey, draft.ApiKey);
@@ -521,6 +565,101 @@ internal sealed class SettingsView
                 FillModels(keep);
                 if (error != null)
                     tui.Toast($"Models: {error}", 5000, palette.Error);
+                else if (shownType == ConnectionDrafts.ModelEngine)
+                    LoadOptions();
+            });
+        });
+    }
+
+    // The engine as typed on screen, saved or not.
+    private HxtModelEngineConnection EngineOnScreen() =>
+        new() { Url = tui.GetText(url).Trim(), ApiKey = tui.GetText(apiKey).Trim() };
+
+    private void ShowOptions(System.Text.Json.Nodes.JsonObject options, string note)
+    {
+        liveOptions = options;
+        string text = HxtModelEngineConnection.Describe(options);
+        tui.SetText(engineInfo, " " + (text.Length > 0 ? text.Replace("\n", "\n ") : note));
+        for (int i = 0; i < optionBoxes.Length; ++i)
+            tui.SetText(optionBoxes[i], HxtModelEngineConnection.Value(options, HxtModelEngineConnection.OptionNames[i]));
+    }
+
+    // Asks the engine for the picked model's options.
+    private void LoadOptions()
+    {
+        string name = ChosenModel();
+        if (name.Length == 0) {
+            ShowOptions([], "Pick a model to see its options.");
+            return;
+        }
+        int id = loadId;
+        ShowOptions([], "Loading the options...");
+        EngineCall(async (probe, cancel) => await probe.OptionsAsync(name, cancel), options => {
+            if (id == loadId && name == ChosenModel())
+                ShowOptions(options, "The engine sent no options.");
+        }, "Options");
+    }
+
+    // Apply options, Reload options, Unload this model, Unload all models.
+    private void EngineAction(int index)
+    {
+        string name = ChosenModel();
+        if (index is 0 or 1 or 2 && name.Length == 0) {
+            tui.Toast("Pick a model first", 3000, palette.Dim);
+            return;
+        }
+        if (index == 0) {
+            var typed = HxtModelEngineConnection.OptionNames.Select((o, i) => (o, tui.GetText(optionBoxes[i])))
+                .ToDictionary(p => p.o, p => p.Item2);
+            var changes = HxtModelEngineConnection.Changes(liveOptions, typed);
+            if (changes.Count == 0) {
+                tui.Toast("Nothing changed", 3000, palette.Dim);
+                return;
+            }
+            EngineCall(async (probe, cancel) => {
+                await probe.SetOptionsAsync(name, changes, cancel);
+                return true;
+            }, _ => {
+                tui.Toast($"Options changed: {string.Join(", ", changes.Select(c => c.Key))}", 3000, palette.User);
+                LoadOptions();
+            }, "Options");
+        }
+        else if (index == 1)
+            LoadOptions();
+        else if (index == 2)
+            EngineCall(async (probe, cancel) => {
+                await probe.UnloadAsync(name, cancel);
+                return true;
+            }, _ => tui.Toast($"Unloaded {name}", 3000, palette.User), "Unload");
+        else if (index == 3)
+            EngineCall(async (probe, cancel) => {
+                await probe.UnloadAllAsync(cancel);
+                return true;
+            }, _ => tui.Toast("Unloaded all models", 3000, palette.User), "Unload");
+    }
+
+    // Runs `call` on the engine off the UI thread; `done` gets its answer back on it, errors become a toast.
+    private void EngineCall<T>(Func<HxtModelEngineConnection, CancellationToken, Task<T>> call, Action<T> done, string what)
+    {
+        HxtModelEngineConnection probe = EngineOnScreen();
+        _ = Task.Run(async () => {
+            T? answer = default;
+            string? error = null;
+            try {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                answer = await call(probe, timeout.Token);
+            }
+            catch (OperationCanceledException) {
+                error = "the engine didn't answer in time";
+            }
+            catch (ConnectionException e) {
+                error = e.Message;
+            }
+            tui.Post(() => {
+                if (error != null)
+                    tui.Toast($"{what}: {error}", 5000, palette.Error);
+                else if (EndpointOpen && shownType == ConnectionDrafts.ModelEngine)
+                    done(answer!);
             });
         });
     }

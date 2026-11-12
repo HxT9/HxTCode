@@ -238,7 +238,7 @@ public class LocalOpenAiConnection : IOpenAiConnection
     private static string ErrorText(JsonNode error) =>
         error is JsonValue ? error.ToString() : error["message"]?.ToString() ?? error.ToJsonString();
 
-    private async Task<HttpResponseMessage> Send(HttpMethod method, string path, JsonNode? body,
+    protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, JsonNode? body,
         HttpCompletionOption completion, CancellationToken cancel)
     {
         string url = ApiRoot(Url) + path;
@@ -281,7 +281,7 @@ public class LocalOpenAiConnection : IOpenAiConnection
         return request;
     }
 
-    private static async Task<JsonNode?> ReadJson(HttpResponseMessage response, CancellationToken cancel)
+    protected static async Task<JsonNode?> ReadJson(HttpResponseMessage response, CancellationToken cancel)
     {
         try {
             return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel));
