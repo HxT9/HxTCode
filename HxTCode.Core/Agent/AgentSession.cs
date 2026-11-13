@@ -235,7 +235,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
                     Attached attached = await Mentions.AttachAsync(prompt, tools, workspace, cancel.Token);
                     if (attached.Paths.Count > 0)
                         Emit(new PathsAttached(attached.Paths.Select(p => new AttachedPath(p.Path, p.Summary)).ToList()));
-                    chunks = talking.SendAsync(talkTo, attached.ForModel, cancel.Token, prompt);
+                    chunks = talking.SendAsync(talkTo, attached.ForModel, cancel.Token, prompt, attached.Images);
                 }
                 else
                     chunks = talking.SendEventsAsync(talkTo, cancel.Token);

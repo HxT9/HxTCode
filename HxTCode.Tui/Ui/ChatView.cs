@@ -1427,6 +1427,37 @@ internal sealed class ChatView : IDisposable
         PromptChanged(PromptText);
     }
 
+    // Alt+V (or Ctrl+V, when the terminal lets it through): copied files go in as @mentions, a
+    // picture is saved and goes in as "[Image #N]", text as a paste.
+    public void PasteClipboard()
+    {
+        ClipboardReader.Content content = ClipboardReader.Read();
+        string? insert = null;
+        if (content.Files.Count > 0)
+            insert = string.Join(" ", content.Files.Select(f => Mentions.Quote(workspace.Relative(f)))) + " ";
+        else if (content.Png is { } png) {
+            try {
+                string folder = Path.Combine(SessionStore.DefaultRoot, "images");
+                Directory.CreateDirectory(folder);
+                string file = Path.Combine(folder, $"paste-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
+                File.WriteAllBytes(file, png);
+                insert = pastes.AddImage(file) + " ";
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                tui.Toast($"Couldn't save the picture: {e.Message}", 5000, palette.Error);
+                return;
+            }
+        }
+        else if (content.Text is { Length: > 0 } text)
+            insert = PastedTexts.Folds(text) ? pastes.Add(text) : text;
+        if (insert == null) {
+            tui.Toast("Nothing to paste: copy a picture or a file first", 3000);
+            return;
+        }
+        tui.Insert(Prompt, insert);
+        PromptChanged(PromptText);
+    }
+
     // What was sent, with each "[Pasted Text #N]" back to its text.
     public string ExpandPastes(string text) => pastes.Expand(text);
 

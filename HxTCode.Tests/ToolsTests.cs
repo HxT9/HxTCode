@@ -153,11 +153,11 @@ public class ReadOnlyToolTests : IDisposable
     [Theory]
     [InlineData("missing.txt", "does not exist")]
     [InlineData("src", "is a folder")]
-    [InlineData("pic.png", "not a text file")]
+    [InlineData("data.bin", "not a text file")]
     [InlineData("../x.txt", "outside the workspace")]
     public async Task ReadExplainsWhatWentWrong(string path, string why)
     {
-        temp.With("src/a.cs", "").WithBytes("pic.png", [0x89, 0x50, 0x00, 0x01]);
+        temp.With("src/a.cs", "").WithBytes("data.bin", [0x89, 0x50, 0x00, 0x01]);
 
         ToolResult result = await Run("read_file", new() { ["path"] = path });
 

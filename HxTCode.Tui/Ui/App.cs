@@ -335,6 +335,8 @@ internal sealed class App : IDisposable
 
         if (e.Type == EventType.Paste && e.Handle == chat.Prompt)
             chat.FoldPaste(e.Text ?? "");
+        else if (e.Type == EventType.Key && e.Handle == chat.Prompt && Keys.IsPaste(e.Key, e.Modifiers))
+            chat.PasteClipboard();
         else if (e.Type == EventType.Submit && e.Handle == chat.Prompt)
             Submit(chat.ExpandPastes(e.Text ?? ""));
         else if (e.Type == EventType.Key && e.Handle == chat.Prompt && e.Key == Keys.Up && (e.Modifiers & Keys.Shift) != 0)

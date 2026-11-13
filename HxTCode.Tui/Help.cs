@@ -12,6 +12,7 @@ public static class Help
             "(and undo the file changes since); twice clears the prompt.\n");
         text.Append("- **Shift+Up** brings back what you typed before.\n");
         text.Append("- `@path` attaches a file or a folder; `!command` runs a shell command (`!command &` in the background).\n");
+        text.Append("- **Alt+V** pastes a copied picture (sent to the model as an image) or copied files (as `@path`s).\n");
         text.Append("- **Shift+Tab** changes what the tools may do without asking.\n");
         text.Append("- **Down** from the prompt goes to the subagents: **Enter** opens one's chat (you can write to it), " +
             "**x** twice stops it, **Esc** goes back.\n");

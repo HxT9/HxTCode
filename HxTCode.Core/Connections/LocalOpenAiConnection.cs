@@ -143,7 +143,8 @@ public class LocalOpenAiConnection : IOpenAiConnection
 
     internal static JsonNode MessageJson(ChatMessage message)
     {
-        var json = new JsonObject { ["role"] = RoleName(message.Role), ["content"] = message.Content };
+        var json = new JsonObject { ["role"] = RoleName(message.Role), ["content"] = message.Images is { Count: > 0 } images
+            ? ContentParts(message.Content, images) : message.Content };
         if (message.ToolCalls is { Count: > 0 } calls)
             json["tool_calls"] = new JsonArray(calls.Select(c => (JsonNode)new JsonObject {
                 ["id"] = c.Id,
@@ -153,6 +154,27 @@ public class LocalOpenAiConnection : IOpenAiConnection
         if (message.ToolCallId != null)
             json["tool_call_id"] = message.ToolCallId;
         return json;
+    }
+
+    // The text, then each picture as a data URL; one that can't be read any more becomes a note.
+    private static JsonArray ContentParts(string text, IReadOnlyList<ChatImage> images)
+    {
+        var parts = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text });
+        foreach (ChatImage image in images) {
+            byte[]? bytes = null;
+            try {
+                if (new FileInfo(image.Path) is { Exists: true, Length: <= Images.MaxBytes })
+                    bytes = File.ReadAllBytes(image.Path);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            parts.Add(bytes == null
+                ? new JsonObject { ["type"] = "text", ["text"] = $"(The image {image.Path} can't be read any more.)" }
+                : new JsonObject {
+                    ["type"] = "image_url",
+                    ["image_url"] = new JsonObject { ["url"] = $"data:{image.MediaType};base64,{Convert.ToBase64String(bytes)}" },
+                });
+        }
+        return parts;
     }
 
     // One line of the server-sent event stream: "data: {json}" carries a delta, "data: [DONE]" ends it.

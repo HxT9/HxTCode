@@ -167,22 +167,23 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // when the prompt holds more (the files their @mentions attached); the screen shows that.
     // Events waiting come in at the start of each step (each shown as an Event chunk), then queued
     // messages (a Steer chunk each); those the model never got stay queued.
+    // `images` go with the prompt as pictures.
     public IAsyncEnumerable<ChatChunk> SendAsync(IConnection connection, string prompt, CancellationToken cancel = default,
-        string? typed = null) =>
-        TurnAsync(connection, prompt, cancel, typed);
+        string? typed = null, IReadOnlyList<ChatImage>? images = null) =>
+        TurnAsync(connection, prompt, cancel, typed, images);
 
     // A turn that starts from the events waiting (nothing happens when there are none).
     public IAsyncEnumerable<ChatChunk> SendEventsAsync(IConnection connection, CancellationToken cancel = default) =>
         TurnAsync(connection, null, cancel);
 
     private async IAsyncEnumerable<ChatChunk> TurnAsync(IConnection connection, string? prompt,
-        [EnumeratorCancellation] CancellationToken cancel = default, string? typed = null)
+        [EnumeratorCancellation] CancellationToken cancel = default, string? typed = null, IReadOnlyList<ChatImage>? images = null)
     {
         var turn = new List<ChatMessage>();
         // The turn's messages that are events.
         var events = new HashSet<int>();
         if (prompt != null)
-            turn.Add(new ChatMessage(ChatRole.User, prompt));
+            turn.Add(new ChatMessage(ChatRole.User, prompt, Images: images is { Count: > 0 } ? images : null));
         else if (!HasEvents)
             yield break;
         running = turn;
@@ -441,7 +442,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         // Shell runs are user messages of their own; chat templates want user and assistant to take turns.
         foreach (ChatMessage m in messages.Concat(turn)) {
             if (m.Role == ChatRole.User && request is [.., { Role: ChatRole.User } last] && last.ToolCalls == null)
-                request[^1] = last with { Content = last.Content + "\n\n" + m.Content };
+                request[^1] = last with {
+                    Content = last.Content + "\n\n" + m.Content,
+                    Images = last.Images is null ? m.Images : m.Images is null ? last.Images : [.. last.Images, .. m.Images],
+                };
             else
                 request.Add(m);
         }

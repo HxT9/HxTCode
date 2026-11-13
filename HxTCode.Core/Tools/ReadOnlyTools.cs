@@ -30,6 +30,11 @@ public sealed class ReadFileTool(Workspace workspace) : IReadOnlyTool
             throw new ToolException($"{path} is a folder. Use glob to list its files.");
         if (!File.Exists(full))
             throw new ToolException($"{path} does not exist.");
+        if (Images.MediaType(full) != null) {
+            string size = Images.Summary(new FileInfo(full).Length);
+            return new ToolResult($"{path} is an image ({size}): it can't be read as text. The user can attach it to a message with @{path}.",
+                size, true);
+        }
         if (!Workspace.IsText(full))
             throw new ToolException($"{path} is not a text file.");
 

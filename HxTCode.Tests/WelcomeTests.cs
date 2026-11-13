@@ -24,7 +24,7 @@ public class HelpTests
     {
         string help = Help.Text();
 
-        foreach (string part in new[] { "Esc", "Shift+Up", "Shift+Tab", "@path", "!command", ".hxtcode/commands", "$ARGUMENTS", "HXTCODE.md" })
+        foreach (string part in new[] { "Esc", "Shift+Up", "Shift+Tab", "Alt+V", "@path", "!command", ".hxtcode/commands", "$ARGUMENTS", "HXTCODE.md" })
             Assert.Contains(part, help);
     }
 }

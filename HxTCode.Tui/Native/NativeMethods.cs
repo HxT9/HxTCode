@@ -23,7 +23,13 @@ internal static class Keys
     public const int Tab = '\t';
     // In UiEvent.Modifiers.
     public const int Shift = 1;
+    public const int Alt = 2;
     public const int Ctrl = 4;
+    public const int CtrlV = 0x16;
+
+    // Alt+V, or Ctrl+V as a control char or a whole key.
+    public static bool IsPaste(int key, int modifiers) =>
+        key == CtrlV || ((key == 'v' || key == 'V') && (modifiers & (Ctrl | Alt)) != 0);
 
     // The control char, or b with Ctrl (terminals that report keys whole).
     public static bool IsCtrlB(int key, int modifiers) =>

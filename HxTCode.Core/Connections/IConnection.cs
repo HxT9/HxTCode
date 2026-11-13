@@ -6,7 +6,12 @@ namespace HxTCode.Connections;
 public enum ChatRole { System, User, Assistant, Tool }
 
 // An assistant message may ask for tools; a tool message answers one of those asks by its id.
-public sealed record ChatMessage(ChatRole Role, string Content, IReadOnlyList<ToolCall>? ToolCalls = null, string? ToolCallId = null);
+// A user message may carry pictures, read from disk each time it's sent.
+public sealed record ChatMessage(ChatRole Role, string Content, IReadOnlyList<ToolCall>? ToolCalls = null, string? ToolCallId = null,
+    IReadOnlyList<ChatImage>? Images = null);
+
+// A picture on disk and its type ("image/png").
+public sealed record ChatImage(string Path, string MediaType);
 
 // The model asking to run a tool. Arguments is the raw JSON the model wrote.
 public sealed record ToolCall(string Id, string Name, string Arguments);
