@@ -97,6 +97,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_text_area_create")]
     public static partial CLong TextAreaCreate(nint app, CLong parent);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_text_area_fold_pastes")]
+    public static partial void TextAreaFoldPastes(nint app, CLong area, int lines);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_text_area_insert", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void TextAreaInsert(nint app, CLong area, string text);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_list_create")]
     public static partial CLong ListCreate(nint app, CLong parent);
 

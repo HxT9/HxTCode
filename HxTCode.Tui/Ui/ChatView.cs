@@ -189,6 +189,7 @@ internal sealed class ChatView : IDisposable
         tui.AppendStyled(mark, " >", palette.Agent, attrs: 1);
         Prompt = Shade(tui.TextArea(PromptRow));
         tui.SetSize(Prompt, 0, 1);
+        tui.FoldPastes(Prompt, PastedTexts.FoldOver);
         // Shift+Tab changes the permission mode.
         tui.SetShiftTabToApp(Prompt, true);
         // "/" commands: pops up right under the prompt.
@@ -1416,6 +1417,18 @@ internal sealed class ChatView : IDisposable
         tui.AppendStyled(mark, shellMode ? " #" : " >", shellMode ? palette.User : palette.Agent, attrs: 1);
         tui.SetColors(Prompt, shellMode ? palette.User : Colors.Default, palette.PromptBox);
     }
+
+    private readonly PastedTexts pastes = new();
+
+    // A long paste: its marker goes in at the caret.
+    public void FoldPaste(string text)
+    {
+        tui.Insert(Prompt, pastes.Add(text));
+        PromptChanged(PromptText);
+    }
+
+    // What was sent, with each "[Pasted Text #N]" back to its text.
+    public string ExpandPastes(string text) => pastes.Expand(text);
 
     // Everything sent from the prompt, commands too. Saved with the session, so it's there next time.
     public void Remember(string text)

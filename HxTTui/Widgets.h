@@ -34,7 +34,9 @@ struct UiEvent {
         // trigger and `source` is the completer, so the app can refill its items.
         Query,
         // Text area: typing or a paste changed the text, `text` holds it (setText doesn't raise it).
-        Change
+        Change,
+        // Text area: a paste longer than its foldPastesOver lines, `text` holds it; it wasn't typed in.
+        Paste
     };
 
     Kind kind = Kind::Terminal;
@@ -273,6 +275,10 @@ public:
     void setText(std::string_view utf8);
     std::string text() const;
     int cursorPos() const { return caret; }
+    // Types `utf8` at the caret, over what's marked. Like setText, it raises no Change.
+    void insert(std::string_view utf8);
+    // Pastes with more lines than this go to the app as a Paste event instead (0: never).
+    int foldPastesOver = 0;
     // What Shift+arrows marked, empty when nothing is.
     std::string selectedText() const;
     std::string copyText() const override { return selectedText(); }

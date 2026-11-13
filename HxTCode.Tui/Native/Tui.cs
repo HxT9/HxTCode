@@ -100,6 +100,9 @@ internal sealed unsafe class Tui : IDisposable
     public long TextBox(long parent) => (long)NativeMethods.TextBoxCreate(app, H(parent)).Value;
     public void TextBoxHidden(long box, bool hidden) => NativeMethods.TextBoxSetHidden(app, H(box), hidden ? 1 : 0);
     public long TextArea(long parent) => (long)NativeMethods.TextAreaCreate(app, H(parent)).Value;
+    // Pastes with more than `lines` lines raise a Paste event on the area instead of being typed in.
+    public void FoldPastes(long area, int lines) => NativeMethods.TextAreaFoldPastes(app, H(area), lines);
+    public void Insert(long area, string text) => NativeMethods.TextAreaInsert(app, H(area), text);
     public long List(long parent) => (long)NativeMethods.ListCreate(app, H(parent)).Value;
     public long Spinner(long parent) => (long)NativeMethods.SpinnerCreate(app, H(parent)).Value;
     public long ScrollView(long parent) => (long)NativeMethods.ScrollViewCreate(app, H(parent)).Value;

@@ -336,6 +336,88 @@ public:
         Assert::AreEqual(std::string(), area.text());
     }
 
+    // With pastes folded over 2 lines, a longer paste goes to the app as one event and isn't typed in.
+    TEST_METHOD(ALongPasteGoesToTheAppWhenFolded)
+    {
+        TextArea area(2);
+        area.foldPastesOver = 2;
+        area.setText("x");
+        UiEvents out;
+
+        Assert::IsTrue(area.onPaste("a\r\nb\nc", out));
+
+        Assert::AreEqual(std::string("x"), area.text());
+        Assert::AreEqual<size_t>(1, out.size());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Paste);
+        Assert::AreEqual(2L, out[0].source);
+        Assert::AreEqual(std::string("a\nb\nc"), out[0].text);
+    }
+
+    TEST_METHOD(AShortPasteIsTypedInEvenWhenFolded)
+    {
+        TextArea area(2);
+        area.foldPastesOver = 2;
+        UiEvents out;
+
+        // A last newline doesn't make one more line.
+        area.onPaste("a\nb\n", out);
+
+        Assert::AreEqual(std::string("a\nb\n"), area.text());
+        Assert::IsTrue(out[0].kind == UiEvent::Kind::Change);
+    }
+
+    TEST_METHOD(BackspaceRightAfterAPasteMarkerErasesAllOfIt)
+    {
+        TextArea area(2);
+        area.setText("a [Pasted Text #12]");
+        UiEvents out;
+
+        area.onKey(keyEvent('\b'), out);
+
+        Assert::AreEqual(std::string("a "), area.text());
+        Assert::AreEqual(2, area.cursorPos());
+    }
+
+    TEST_METHOD(DeleteRightBeforeAPasteMarkerErasesAllOfIt)
+    {
+        TextArea area(2);
+        area.setText("[Pasted Text #3]b");
+        UiEvents out;
+        area.onKey(keyEvent(Key::Home, Modifier::Ctrl), out);
+
+        area.onKey(keyEvent(Key::Delete), out);
+
+        Assert::AreEqual(std::string("b"), area.text());
+        Assert::AreEqual(0, area.cursorPos());
+    }
+
+    TEST_METHOD(InsideOrNearATextLikeAMarkerKeysEraseOneChar)
+    {
+        TextArea area(2);
+        UiEvents out;
+
+        area.setText("[Pasted Text #]");
+        area.onKey(keyEvent('\b'), out);
+        Assert::AreEqual(std::string("[Pasted Text #"), area.text());
+
+        area.setText("[Pasted Text #1]x");
+        area.onKey(keyEvent('\b'), out);
+        Assert::AreEqual(std::string("[Pasted Text #1]"), area.text());
+    }
+
+    TEST_METHOD(InsertTypesAtTheCaret)
+    {
+        TextArea area(2);
+        area.setText("ab");
+        UiEvents out;
+        area.onKey(keyEvent(Key::Left), out);
+
+        area.insert("[x]");
+
+        Assert::AreEqual(std::string("a[x]b"), area.text());
+        Assert::AreEqual(4, area.cursorPos());
+    }
+
     TEST_METHOD(ClickMovesTheCaretInATextBox)
     {
         TextBox box(2);

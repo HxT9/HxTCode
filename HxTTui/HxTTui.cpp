@@ -88,6 +88,10 @@ namespace {
 			event.type = HXTTUI_EVENT_CHANGE;
 			event.text = source.text.c_str();
 			return event;
+		case UiEvent::Kind::Paste:
+			event.type = HXTTUI_EVENT_PASTE;
+			event.text = source.text.c_str();
+			return event;
 		case UiEvent::Kind::Terminal:
 			break;
 		}
@@ -357,6 +361,18 @@ long HxTTui_text_area_create(HxTTuiApp* app, long parent) {
 
 	TextArea* area = app->ui.create<TextArea>(parent);
 	return area ? area->id() : 0;
+}
+
+void HxTTui_text_area_fold_pastes(HxTTuiApp* app, long area, int lines) {
+	if (TextArea* view = findAs<TextArea>(app, area))
+		view->foldPastesOver = std::max(0, lines);
+}
+
+void HxTTui_text_area_insert(HxTTuiApp* app, long area, const char* text) {
+	if (TextArea* view = findAs<TextArea>(app, area)) {
+		view->insert(text ? text : "");
+		app->ui.markDirty();
+	}
 }
 
 long HxTTui_list_create(HxTTuiApp* app, long parent) {

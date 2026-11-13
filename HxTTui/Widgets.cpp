@@ -1162,6 +1162,33 @@ bool TextArea::onKey(const TerminalEvent& event, UiEvents& out)
     return used;
 }
 
+namespace {
+    // The length of a "[Pasted Text #N]" marker ending at `at` (`before`) or starting there; 0 when there's none.
+    int pasteMarkerAt(const std::u32string& content, int at, bool before)
+    {
+        static const std::u32string_view head = U"[Pasted Text #";
+        if (before) {
+            if (at < 1 || content[at - 1] != U']')
+                return 0;
+            int digits = at - 1;
+            while (digits > 0 && content[digits - 1] >= U'0' && content[digits - 1] <= U'9')
+                --digits;
+            int start = digits - static_cast<int>(head.size());
+            if (digits == at - 1 || start < 0 || std::u32string_view(content).substr(start, head.size()) != head)
+                return 0;
+            return at - start;
+        }
+        if (std::u32string_view(content).substr(at, head.size()) != head)
+            return 0;
+        size_t end = at + head.size();
+        while (end < content.size() && content[end] >= U'0' && content[end] <= U'9')
+            ++end;
+        if (end == at + head.size() || end >= content.size() || content[end] != U']')
+            return 0;
+        return static_cast<int>(end + 1) - at;
+    }
+}
+
 bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
 {
     int size = static_cast<int>(content.size());
@@ -1181,6 +1208,18 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
         return true;
     case '\b':
     case Key::Delete:
+        // A "[Pasted Text #N]" marker goes in one press, from its end or start.
+        if (anchor < 0 && !(event.modifiers & (Modifier::Ctrl | Modifier::Alt))) {
+            int length = pasteMarkerAt(content, caret, event.key == '\b');
+            if (length > 0) {
+                int from = event.key == '\b' ? caret - length : caret;
+                content.erase(from, length);
+                caret = from;
+                return true;
+            }
+        }
+        editAt(content, caret, anchor, event.key, event.modifiers);
+        return true;
     case Key::Left:
     case Key::Right:
         editAt(content, caret, anchor, event.key, event.modifiers);
@@ -1215,9 +1254,26 @@ bool TextArea::editKey(const TerminalEvent& event, UiEvents& out)
     return false;
 }
 
-bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
+void TextArea::insert(std::string_view utf8)
 {
     insertText(content, caret, anchor, sanitize(utf8));
+}
+
+bool TextArea::onPaste(const std::string& utf8, UiEvents& out)
+{
+    std::u32string text = sanitize(utf8);
+    if (foldPastesOver > 0) {
+        std::u32string_view body(text);
+        if (!body.empty() && body.back() == U'\n')
+            body.remove_suffix(1);
+        if (std::count(body.begin(), body.end(), U'\n') + 1 > foldPastesOver) {
+            UiEvent e = widgetEvent(UiEvent::Kind::Paste, id());
+            e.text = Utf8::encode(text);
+            out.push_back(std::move(e));
+            return true;
+        }
+    }
+    insertText(content, caret, anchor, text);
     completersQuiet = false;
     changed(out);
     updateCompleters(&out);

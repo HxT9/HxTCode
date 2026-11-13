@@ -27,6 +27,7 @@ extern "C" {
 		// A list item was activated (Enter, or a click on the selected item): `index` is the item.
 		HXTTUI_EVENT_ACTIVATE,
 		// Text was pasted and no widget took it (text boxes and text areas do): `text` holds it, newlines as \n.
+		// Also a long paste a text area folds (see HxTTui_text_area_fold_pastes), with `handle` the area.
 		HXTTUI_EVENT_PASTE,
 		// Ctrl+C copied the selected text (a text view's mouse selection, or an input's marked text):
 		// `text` holds it, already on the clipboard.
@@ -233,6 +234,10 @@ extern "C" {
 	// Multi-line wrapping input; Enter raises HXTTUI_EVENT_SUBMIT, Shift+Enter / Ctrl+Enter add a newline.
 	// Up/Down on the first/last line reach the app (e.g. for prompt history).
 	HXTTUI_API long HxTTui_text_area_create(HxTTuiApp* app, long parent);
+	// Pastes with more than `lines` lines aren't typed in: they raise HXTTUI_EVENT_PASTE on the area (0: never).
+	HXTTUI_API void HxTTui_text_area_fold_pastes(HxTTuiApp* app, long area, int lines);
+	// Types `text` at the caret, over what's marked. Raises no HXTTUI_EVENT_CHANGE.
+	HXTTUI_API void HxTTui_text_area_insert(HxTTuiApp* app, long area, const char* text);
 	// Selectable list; raises HXTTUI_EVENT_SELECT and HXTTUI_EVENT_ACTIVATE.
 	HXTTUI_API long HxTTui_list_create(HxTTuiApp* app, long parent);
 	// Animated activity indicator with a label (set with HxTTui_set_text). Starts active.
