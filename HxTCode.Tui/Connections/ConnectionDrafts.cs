@@ -47,6 +47,9 @@ public sealed class ConnectionDrafts
         to.ApiKey = from.ApiKey;
         to.Thinking = from.Thinking;
         to.ThinkingFormat = from.ThinkingFormat;
+        if (from is HxtModelEngineConnection engine && to is HxtModelEngineConnection copy)
+            foreach (string model in engine.ModelOptions.Keys.ToList())
+                copy.Remember(model, engine.Remembered(model));
         return to;
     }
 }

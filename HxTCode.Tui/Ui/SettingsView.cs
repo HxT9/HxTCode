@@ -25,10 +25,12 @@ internal sealed class SettingsView
     private readonly long buttons;
     private readonly long engine;
     private readonly long engineInfo;
-    private readonly long[] optionBoxes;
+    // The settings table: one row each, the name then a box or (for set values) a dropdown.
+    private readonly long optionTable;
     private readonly long engineButtons;
-    // The picked model's options as the engine last said them.
-    private System.Text.Json.Nodes.JsonObject liveOptions = [];
+    // The picked model's settings as the engine last said them, and their rows in the table.
+    private EngineOptions liveOptions = new(null, []);
+    private List<(EngineOption Option, long Row, long Name, long Input)> optionRows = [];
     private readonly long style;
     private readonly long styles;
     private readonly long styleButtons;
@@ -147,13 +149,8 @@ internal sealed class SettingsView
         engineInfo = tui.TextView(engine);
         tui.SetSize(engineInfo, NativeMethods.SizeFit);
         tui.SetFocusable(engineInfo, false);
-        long boxes = tui.Panel(engine, row: true);
-        tui.SetSize(boxes, 3);
-        optionBoxes = HxtModelEngineConnection.OptionNames.Select(name => {
-            long box = Field(boxes, name);
-            tui.SetSize(box, 0, 1);
-            return box;
-        }).ToArray();
+        optionTable = tui.Panel(engine);
+        tui.SetSize(optionTable, NativeMethods.SizeFit);
         engineButtons = tui.Buttons(engine);
         tui.SetSize(engineButtons, 1);
         tui.ListAdd(engineButtons, "Apply options");
@@ -366,7 +363,7 @@ internal sealed class SettingsView
             EngineAction(e.Index);
             return true;
         }
-        if (e.Type == EventType.Submit && optionBoxes.Contains(e.Handle)) {
+        if (e.Type == EventType.Submit && optionRows.Any(r => r.Input == e.Handle)) {
             // The box empties itself on Enter: put the value back.
             tui.SetText(e.Handle, e.Text ?? "");
             return true;
@@ -423,7 +420,7 @@ internal sealed class SettingsView
         tui.SetVisible(login, shownType == ConnectionDrafts.OpenRouter);
         tui.SetVisible(thinkingFormat, shownType != ConnectionDrafts.OpenRouter);
         tui.SetVisible(engine, shownType == ConnectionDrafts.ModelEngine);
-        ShowOptions([], "");
+        ShowOptions(NoOptions, "");
         tui.ChoiceCheck(thinkingFormat, (int)draft.ThinkingFormat);
         tui.SetText(url, draft.Url);
         tui.SetText(apiKey, draft.ApiKey);
@@ -575,25 +572,101 @@ internal sealed class SettingsView
     private HxtModelEngineConnection EngineOnScreen() =>
         new() { Url = tui.GetText(url).Trim(), ApiKey = tui.GetText(apiKey).Trim() };
 
-    private void ShowOptions(System.Text.Json.Nodes.JsonObject options, string note)
+    private static readonly EngineOptions NoOptions = new(null, []);
+    // The model the table is for.
+    private string optionsModel = "";
+
+    private void ShowOptions(EngineOptions options, string note)
     {
         liveOptions = options;
-        string text = HxtModelEngineConnection.Describe(options);
-        tui.SetText(engineInfo, " " + (text.Length > 0 ? text.Replace("\n", "\n ") : note));
-        for (int i = 0; i < optionBoxes.Length; ++i)
-            tui.SetText(optionBoxes[i], HxtModelEngineConnection.Value(options, HxtModelEngineConnection.OptionNames[i]));
+        IReadOnlyList<EngineOption> shown = options.All;
+        if (shown.Count == 0)
+            tui.SetText(engineInfo, " " + note);
+        else {
+            var lines = new List<string>();
+            if (options.Loaded == false)
+                lines.Add("Not loaded: these are the values it will load with.");
+            lines.AddRange(shown.Where(o => o.Description.Length > 0).Select(o => $"{o.Name}: {o.Description}"));
+            tui.SetText(engineInfo, " " + string.Join("\n ", lines));
+        }
+        tui.SetVisible(engineInfo, shown.Count == 0 || tui.GetText(engineInfo).Trim().Length > 0);
+
+        // The same settings as before keep their rows (and the focus): only the values change.
+        bool same = shown.Count == optionRows.Count &&
+            shown.Zip(optionRows).All(p => p.First.Name == p.Second.Option.Name && SamePicks(p.First.Picks, p.Second.Option.Picks) &&
+                p.First.DefaultText == p.Second.Option.DefaultText);
+        if (!same) {
+            foreach (var row in optionRows)
+                tui.Destroy(row.Row);
+            int width = shown.Count == 0 ? 0 : shown.Max(o => NameColumn(o).Length) + 2;
+            optionRows = [.. shown.Select(o => OptionRow(o, width))];
+        }
+        else
+            optionRows = [.. shown.Zip(optionRows).Select(p => (p.First, p.Second.Row, p.Second.Name, p.Second.Input))];
+        foreach (var (option, _, name, input) in optionRows) {
+            // A value other than the default stands out.
+            tui.SetText(name, "");
+            tui.AppendStyled(name, " " + option.Name, option.Changed ? palette.Warning : palette.Text, option.Changed ? 1 : 0);
+            if (option.DefaultText is { } fallback)
+                tui.AppendStyled(name, $" (default {fallback})", palette.Dim);
+            if (option.Picks is { } picks) {
+                int index = picks.ToList().IndexOf(option.Text);
+                for (int i = 0; i < picks.Count; ++i)
+                    tui.ChoiceCheck(input, i, i == index);
+            }
+            else
+                tui.SetText(input, option.Text);
+        }
+        tui.SetVisible(optionTable, optionRows.Count > 0);
     }
+
+    private static bool SamePicks(IReadOnlyList<string>? a, IReadOnlyList<string>? b) =>
+        a is null ? b is null : b is not null && a.SequenceEqual(b);
+
+    // What the name column says: the name, and the default when there is one.
+    private static string NameColumn(EngineOption option) =>
+        " " + option.Name + (option.DefaultText is { } fallback ? $" (default {fallback})" : "");
+
+    // A table row: the setting's name, then a box to type in or a dropdown of what it takes (its default marked).
+    private (EngineOption, long, long, long) OptionRow(EngineOption option, int nameWidth)
+    {
+        long row = tui.Panel(optionTable, row: true);
+        tui.SetSize(row, NativeMethods.SizeFit);
+        long name = tui.TextView(row);
+        tui.SetSize(name, nameWidth);
+        tui.SetFocusable(name, false);
+        long input;
+        if (option.Picks is { } picks) {
+            input = tui.Choice(row);
+            tui.ChoiceDropdown(input, true);
+            foreach (string pick in picks)
+                tui.ChoiceAdd(input, pick == option.DefaultText ? pick + " (default)" : pick);
+        }
+        else
+            input = tui.TextBox(row);
+        tui.SetSize(input, 0, 1);
+        return (option, row, name, input);
+    }
+
+    // What each row holds now.
+    private Dictionary<string, string> TypedOptions() =>
+        optionRows.ToDictionary(r => r.Option.Name, r => r.Option.Picks is { } picks
+            ? Enumerable.Range(0, picks.Count).Where(i => tui.ChoiceChecked(r.Input, i)).Select(i => picks[i]).FirstOrDefault() ?? ""
+            : tui.GetText(r.Input));
 
     // Asks the engine for the picked model's options.
     private void LoadOptions()
     {
         string name = ChosenModel();
         if (name.Length == 0) {
-            ShowOptions([], "Pick a model to see its options.");
+            ShowOptions(NoOptions, "Pick a model to see its options.");
             return;
         }
         int id = loadId;
-        ShowOptions([], "Loading the options...");
+        // The same model's table stays while it loads, so a reload after Apply keeps the focus where it was.
+        if (name != optionsModel || optionRows.Count == 0)
+            ShowOptions(NoOptions, "Loading the options...");
+        optionsModel = name;
         EngineCall(async (probe, cancel) => await probe.OptionsAsync(name, cancel), options => {
             if (id == loadId && name == ChosenModel())
                 ShowOptions(options, "The engine sent no options.");
@@ -609,9 +682,12 @@ internal sealed class SettingsView
             return;
         }
         if (index == 0) {
-            var typed = HxtModelEngineConnection.OptionNames.Select((o, i) => (o, tui.GetText(optionBoxes[i])))
-                .ToDictionary(p => p.o, p => p.Item2);
-            var changes = HxtModelEngineConnection.Changes(liveOptions, typed);
+            var problems = new List<string>();
+            var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(), problems);
+            if (problems.Count > 0) {
+                tui.Toast("Not sent. " + string.Join("; ", problems), 6000, palette.Error);
+                return;
+            }
             if (changes.Count == 0) {
                 tui.Toast("Nothing changed", 3000, palette.Dim);
                 return;
@@ -620,6 +696,7 @@ internal sealed class SettingsView
                 await probe.SetOptionsAsync(name, changes, cancel);
                 return true;
             }, _ => {
+                RememberOptions(name, changes);
                 tui.Toast($"Options changed: {string.Join(", ", changes.Select(c => c.Key))}", 3000, palette.User);
                 LoadOptions();
             }, "Options");
@@ -630,12 +707,35 @@ internal sealed class SettingsView
             EngineCall(async (probe, cancel) => {
                 await probe.UnloadAsync(name, cancel);
                 return true;
-            }, _ => tui.Toast($"Unloaded {name}", 3000, palette.User), "Unload");
+            }, _ => {
+                tui.Toast($"Unloaded {name}", 3000, palette.User);
+                LoadOptions();
+            }, "Unload");
         else if (index == 3)
             EngineCall(async (probe, cancel) => {
                 await probe.UnloadAllAsync(cancel);
                 return true;
-            }, _ => tui.Toast("Unloaded all models", 3000, palette.User), "Unload");
+            }, _ => {
+                tui.Toast("Unloaded all models", 3000, palette.User);
+                LoadOptions();
+            }, "Unload");
+    }
+
+    // Keeps what was applied (on screen and in the saved engine connections), so each time the model
+    // loads again it gets it first. Saved right away, like the change itself.
+    private void RememberOptions(string model, System.Text.Json.Nodes.JsonObject changes)
+    {
+        string engineUrl = tui.GetText(url).Trim();
+        ((HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine]).Remember(model, changes);
+        foreach (IConnection saved in settings.OtherConnections.Append(settings.Connection))
+            if (saved is HxtModelEngineConnection engine && engine.Url == engineUrl)
+                engine.Remember(model, changes);
+        try {
+            settings.Save(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            tui.Toast($"Couldn't save: {e.Message}", 5000, palette.Error);
+        }
     }
 
     // Runs `call` on the engine off the UI thread; `done` gets its answer back on it, errors become a toast.

@@ -3,6 +3,34 @@ using System.Text.Json.Nodes;
 
 namespace HxTCode.Connections;
 
+// One setting of a model that can change while it runs, as the engine lists it. Type is "integer",
+// "number", "boolean" or "string"; Values, when set, are all it takes. The engine lists only the ones
+// the model has. Default: what the configuration gives (null: it gives none, the engine picks).
+public sealed record EngineOption(string Name, JsonNode? Value, string Type, double? Min, double? Max,
+    IReadOnlyList<string>? Values, string Description, JsonNode? Default = null)
+{
+    // The value as a box shows it.
+    public string Text => Shown(Value);
+
+    // The default as shown; null when there is none.
+    public string? DefaultText => Default is null ? null : Shown(Default);
+
+    // The value is not the default.
+    public bool Changed => Default is not null && Value?.ToJsonString() != Default.ToJsonString();
+
+    private static string Shown(JsonNode? node) => node switch {
+        null => "",
+        JsonValue value when value.TryGetValue(out string? text) => text,
+        _ => node.ToJsonString(),
+    };
+
+    // What a dropdown offers: the listed values, or yes and no; null for a box to type in.
+    public IReadOnlyList<string>? Picks => Values ?? (Type == "boolean" ? ["true", "false"] : null);
+}
+
+// A model's settings. Loaded: whether it is loaded now (null when the engine doesn't say).
+public sealed record EngineOptions(bool? Loaded, IReadOnlyList<EngineOption> All);
+
 // HxT Model Engine: speaks the OpenAI API like any local server, but has its own type in /settings,
 // so its URL, model and key stay apart from the usual llama.cpp one. It can also unload models and
 // change a loaded model's options live.
@@ -10,9 +38,6 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
 {
     public new const string TypeName = "hxt-model-engine";
     public new const string DefaultUrl = "http://localhost:8080";
-
-    // The options /settings has a box for.
-    public static readonly string[] OptionNames = ["skip_miss_percent", "max_draft", "kv_type"];
 
     public HxtModelEngineConnection() => Url = DefaultUrl;
 
@@ -27,13 +52,12 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
     public async Task UnloadAsync(string model, CancellationToken cancel = default) =>
         (await Send(HttpMethod.Post, ModelPath(model, "unload"), null, HttpCompletionOption.ResponseContentRead, cancel)).Dispose();
 
-    // The model's live options; some answers wrap them in "options".
-    public async Task<JsonObject> OptionsAsync(string model, CancellationToken cancel = default)
+    // The model's settings, with their values now and what each takes.
+    public async Task<EngineOptions> OptionsAsync(string model, CancellationToken cancel = default)
     {
         using HttpResponseMessage response = await Send(HttpMethod.Get, ModelPath(model, "options"), null,
             HttpCompletionOption.ResponseContentRead, cancel);
-        JsonNode? body = await ReadJson(response, cancel);
-        return (body?["options"] as JsonObject ?? body as JsonObject)?.DeepClone().AsObject() ?? [];
+        return ParseOptions(await ReadJson(response, cancel));
     }
 
     // Only the options in `changes` are touched.
@@ -42,34 +66,142 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
 
     private static string ModelPath(string model, string what) => $"/models/{Uri.EscapeDataString(model)}/{what}";
 
-    // What was typed that differs from `live`: numbers as numbers, empty boxes left out.
-    public static JsonObject Changes(JsonObject live, IReadOnlyDictionary<string, string> typed)
+    // The settings set in /settings, per model. The engine forgets them when a model unloads, so they are
+    // sent again, all at once, before each chat that would load it.
+    public Dictionary<string, JsonObject> ModelOptions { get; set; } = [];
+
+    private readonly Lock optionsLock = new();
+
+    // Adds `changes` to what is kept for `model`.
+    public void Remember(string model, JsonObject changes)
+    {
+        lock (optionsLock) {
+            if (!ModelOptions.TryGetValue(model, out JsonObject? kept))
+                ModelOptions[model] = kept = [];
+            foreach (var (name, value) in changes)
+                kept[name] = value?.DeepClone();
+        }
+    }
+
+    // What is kept for `model`, as a copy; empty for none.
+    public JsonObject Remembered(string model)
+    {
+        lock (optionsLock)
+            return ModelOptions.TryGetValue(model, out JsonObject? kept) ? kept.DeepClone().AsObject() : [];
+    }
+
+    // Whether the engine has the model loaded now: "true" / "false", or {"loaded": ...}.
+    public async Task<bool> IsLoadedAsync(string model, CancellationToken cancel = default)
+    {
+        using HttpResponseMessage response = await Send(HttpMethod.Get, ModelPath(model, "loaded"), null,
+            HttpCompletionOption.ResponseContentRead, cancel);
+        JsonNode? body = await ReadJson(response, cancel);
+        JsonNode? flag = body is JsonObject ? body["loaded"] : body;
+        return flag is JsonValue v && v.TryGetValue(out bool loaded) ? loaded
+            : throw new ConnectionException("The engine didn't say whether the model is loaded.");
+    }
+
+    // A model that isn't loaded gets our settings first, so it loads with them.
+    protected override async Task BeforeChatAsync(CancellationToken cancel)
+    {
+        JsonObject kept = Remembered(Model);
+        if (kept.Count == 0)
+            return;
+        bool loaded;
+        try {
+            loaded = await IsLoadedAsync(Model, cancel);
+        }
+        catch (ConnectionException) {
+            // An engine that can't say: chat on with what it has.
+            return;
+        }
+        if (loaded)
+            return;
+        try {
+            await SetOptionsAsync(Model, kept, cancel);
+        }
+        catch (ConnectionException e) {
+            throw new ConnectionException($"The engine refused {Model}'s settings before loading it: {e.Message}. " +
+                "Change them in /settings.", e) { Status = e.Status };
+        }
+    }
+
+    // The "options" list; an engine without one has its values at the top, each a box to type in.
+    public static EngineOptions ParseOptions(JsonNode? body)
+    {
+        bool? loaded = body?["loaded"] is JsonValue l && l.TryGetValue(out bool b) ? b : null;
+        if (body?["options"] is JsonArray list)
+            return new EngineOptions(loaded, [.. list.OfType<JsonObject>().Where(o => Str(o["name"]) is not null).Select(o =>
+                new EngineOption(Str(o["name"])!, o["value"]?.DeepClone(), Str(o["type"]) ?? "", Num(o["min"]), Num(o["max"]),
+                    o["values"] is JsonArray values ? [.. values.Select(v => v is null ? "" : Str(v) ?? v.ToJsonString())] : null,
+                    Str(o["description"]) ?? "", o["default"]?.DeepClone()))]);
+        return new EngineOptions(loaded, body is JsonObject top
+            ? [.. top.Where(p => p.Key is not ("id" or "loaded") && p.Value is not (JsonObject or JsonArray))
+                .Select(p => new EngineOption(p.Key, p.Value?.DeepClone(), "", null, null, null, ""))]
+            : []);
+    }
+
+    private static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue(out string? s) ? s : null;
+
+    private static double? Num(JsonNode? node) => node is JsonValue v && v.TryGetValue(out double d) ? d : null;
+
+    // What was typed that differs from the value now, as the setting's type. Empty boxes are left out;
+    // a value the setting doesn't take goes in `problems` ("name: what it takes") instead.
+    public static JsonObject Changes(IReadOnlyList<EngineOption> options, IReadOnlyDictionary<string, string> typed, List<string> problems)
     {
         var changes = new JsonObject();
         foreach (var (name, text) in typed) {
             string value = text.Trim();
-            if (value.Length == 0)
+            EngineOption? option = options.FirstOrDefault(o => o.Name == name);
+            if (value.Length == 0 || option is null)
                 continue;
-            JsonNode node = long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long whole) ? JsonValue.Create(whole)
-                : double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) ? JsonValue.Create(number)
-                : bool.TryParse(value, out bool flag) ? JsonValue.Create(flag)
-                : JsonValue.Create(value);
-            if (live[name]?.ToJsonString() != node.ToJsonString())
+            JsonNode? node = Parse(option, value);
+            if (node is null) {
+                problems.Add($"{name}: {Takes(option)}");
+                continue;
+            }
+            if (option.Value?.ToJsonString() != node.ToJsonString())
                 changes[name] = node;
         }
         return changes;
     }
 
-    // One "name: value" line per option.
-    public static string Describe(JsonObject options) =>
-        string.Join("\n", options.Select(o => $"{o.Key}: {Text(o.Value)}"));
+    // `value` as the setting takes it; null when it doesn't.
+    private static JsonNode? Parse(EngineOption option, string value)
+    {
+        if (option.Values is { } values)
+            return values.Contains(value) ? JsonValue.Create(value) : null;
+        bool inRange(double n) => (option.Min is not { } min || n >= min) && (option.Max is not { } max || n <= max);
+        switch (option.Type) {
+            case "integer":
+                return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long whole) && inRange(whole)
+                    ? JsonValue.Create(whole) : null;
+            case "number":
+                return double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number) && inRange(number)
+                    ? JsonValue.Create(number) : null;
+            case "boolean":
+                return value is "true" or "false" ? JsonValue.Create(value == "true") : null;
+            case "string":
+                return JsonValue.Create(value);
+        }
+        // Not listed: a number if it reads as one.
+        return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long n) ? JsonValue.Create(n)
+            : double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? JsonValue.Create(d)
+            : bool.TryParse(value, out bool flag) ? JsonValue.Create(flag)
+            : JsonValue.Create(value);
+    }
 
-    // An option's value as a box shows it; empty when the model doesn't say.
-    public static string Value(JsonObject options, string name) => Text(options[name]);
-
-    private static string Text(JsonNode? node) => node switch {
-        null => "",
-        JsonValue value when value.TryGetValue(out string? text) => text,
-        _ => node.ToJsonString(),
-    };
+    // What a setting takes, in words.
+    private static string Takes(EngineOption option)
+    {
+        if (option.Picks is { } picks)
+            return "one of " + string.Join(", ", picks);
+        string kind = option.Type == "integer" ? "a whole number" : "a number";
+        return (option.Min, option.Max) switch {
+            ({ } min, { } max) => $"{kind} from {min.ToString(CultureInfo.InvariantCulture)} to {max.ToString(CultureInfo.InvariantCulture)}",
+            ({ } min, null) => $"{kind} from {min.ToString(CultureInfo.InvariantCulture)}",
+            (null, { } max) => $"{kind} up to {max.ToString(CultureInfo.InvariantCulture)}",
+            _ => kind,
+        };
+    }
 }

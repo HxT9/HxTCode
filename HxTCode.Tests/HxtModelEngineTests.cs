@@ -94,25 +94,64 @@ public class HxtModelEngineTests
         Assert.Equal("http://engine:9000/v1/models/qwen%203/unload", request.RequestUri!.AbsoluteUri);
     }
 
+    // What the engine answers: the values, and every setting with what it takes.
+    private const string Listed = """
+        {"id":"e","loaded":true,"skip_miss_percent":0,"max_draft":2,"kv_type":"q8_0","options":[
+          {"name":"max_draft","value":2,"default":4,"type":"integer","min":-1,"max":2,"values":null,"description":"Guessed tokens. 0 = as loaded, -1 = off."},
+          {"name":"kv_type","value":"q8_0","default":"q8_0","type":"string","min":null,"max":null,"values":["q8_0","fp8","f16"],
+           "description":"Attention cache format."},
+          {"name":"skip_miss_percent","value":0,"type":"integer","min":0,"max":100,"values":null,"description":"MoE only."},
+          {"name":"fast","value":true,"default":null,"type":"boolean","description":""}]}
+        """;
+
     [Fact]
-    public async Task TheLiveOptionsComeFromTheModel()
+    public async Task EverySettingComesWithWhatItTakes()
     {
-        var (engine, handler) = Engine("{\"skip_miss_percent\":30,\"max_draft\":4,\"kv_type\":\"f16\"}");
+        var (engine, handler) = Engine(Listed);
 
         var options = await engine.OptionsAsync("e");
 
         Assert.Equal(HttpMethod.Get, handler.Requests[0].Request.Method);
         Assert.Equal("http://engine:9000/v1/models/e/options", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
-        Assert.Equal(4, options["max_draft"]!.GetValue<int>());
-        Assert.Equal("f16", options["kv_type"]!.GetValue<string>());
+        Assert.True(options.Loaded);
+        Assert.Equal(["max_draft", "kv_type", "skip_miss_percent", "fast"], options.All.Select(o => o.Name));
+        var draft = options.All[0];
+        Assert.Equal(("2", "integer", -1.0, 2.0), (draft.Text, draft.Type, draft.Min, draft.Max));
+        Assert.Null(draft.Picks);
+        Assert.Equal("Guessed tokens. 0 = as loaded, -1 = off.", draft.Description);
+        Assert.Equal(["q8_0", "fp8", "f16"], options.All[1].Picks);
+        Assert.Equal("q8_0", options.All[1].Text);
+        // What the configuration gives, and whether the value is something else.
+        Assert.Equal(("4", true), (draft.DefaultText, draft.Changed));
+        Assert.Equal(("q8_0", false), (options.All[1].DefaultText, options.All[1].Changed));
+        // No default (the engine picks): nothing to differ from.
+        Assert.Equal((null, false), (options.All[3].DefaultText, options.All[3].Changed));
+        // A yes/no setting is picked too.
+        Assert.Equal(["true", "false"], options.All[3].Picks);
     }
 
     [Fact]
-    public async Task OptionsWrappedInAnObjectAreFoundToo()
+    public async Task AModelNotLoadedSaysSo()
     {
-        var (engine, _) = Engine("{\"id\":\"e\",\"options\":{\"max_draft\":4}}");
+        var (engine, _) = Engine("{\"id\":\"e\",\"loaded\":false,\"max_draft\":0,\"options\":[" +
+            "{\"name\":\"max_draft\",\"value\":0,\"type\":\"integer\",\"min\":-1,\"max\":7}]}");
 
-        Assert.Equal(4, (await engine.OptionsAsync("e"))["max_draft"]!.GetValue<int>());
+        var options = await engine.OptionsAsync("e");
+
+        Assert.False(options.Loaded);
+        Assert.Equal("max_draft", Assert.Single(options.All).Name);
+    }
+
+    [Fact]
+    public async Task AnEngineWithoutTheListShowsItsValuesAsText()
+    {
+        var (engine, _) = Engine("{\"id\":\"e\",\"max_draft\":4,\"kv_type\":\"f16\"}");
+
+        var options = await engine.OptionsAsync("e");
+
+        Assert.Null(options.Loaded);
+        Assert.Equal([("max_draft", "4"), ("kv_type", "f16")], options.All.Select(o => (o.Name, o.Text)));
+        Assert.All(options.All, o => Assert.Null(o.Picks));
     }
 
     [Fact]
@@ -128,30 +167,125 @@ public class HxtModelEngineTests
         Assert.Equal("{\"max_draft\":2}", body);
     }
 
-    [Fact]
-    public void OnlyWhatChangedIsSent()
-    {
-        var live = System.Text.Json.Nodes.JsonNode.Parse("{\"skip_miss_percent\":30,\"max_draft\":4,\"kv_type\":\"f16\"}")!.AsObject();
-        var typed = new Dictionary<string, string> { ["skip_miss_percent"] = "30", ["max_draft"] = " 2 ", ["kv_type"] = "fp8" };
+    private static IReadOnlyList<EngineOption> ListedOptions() =>
+        HxtModelEngineConnection.ParseOptions(System.Text.Json.Nodes.JsonNode.Parse(Listed)).All;
 
-        Assert.Equal("{\"max_draft\":2,\"kv_type\":\"fp8\"}", HxtModelEngineConnection.Changes(live, typed).ToJsonString());
+    [Fact]
+    public void OnlyWhatChangedIsSentAsItsType()
+    {
+        var typed = new Dictionary<string, string> { ["max_draft"] = " -1 ", ["kv_type"] = "fp8", ["fast"] = "true" };
+        var problems = new List<string>();
+
+        var changes = HxtModelEngineConnection.Changes(ListedOptions(), typed, problems);
+
+        Assert.Equal("{\"max_draft\":-1,\"kv_type\":\"fp8\"}", changes.ToJsonString());
+        Assert.Empty(problems);
     }
 
     [Fact]
-    public void EmptyBoxesAreLeftOut()
+    public void ValuesTheSettingDoesNotTakeAreNotSent()
     {
-        var typed = new Dictionary<string, string> { ["skip_miss_percent"] = "", ["max_draft"] = "1.5", ["kv_type"] = "  " };
+        var typed = new Dictionary<string, string> { ["max_draft"] = "3", ["kv_type"] = "int8", ["fast"] = "maybe", ["skip_miss_percent"] = "x" };
+        var problems = new List<string>();
 
-        Assert.Equal("{\"max_draft\":1.5}", HxtModelEngineConnection.Changes([], typed).ToJsonString());
+        var changes = HxtModelEngineConnection.Changes(ListedOptions(), typed, problems);
+
+        Assert.Empty(changes);
+        Assert.Equal(["max_draft: a whole number from -1 to 2", "kv_type: one of q8_0, fp8, f16", "fast: one of true, false",
+            "skip_miss_percent: a whole number from 0 to 100"], problems);
+    }
+
+    // An engine where "e" is loaded or not; chats answer with an empty stream.
+    private static (HxtModelEngineConnection Engine, FakeHandler Handler) Chatting(Func<HttpResponseMessage> loaded)
+    {
+        var handler = new FakeHandler((request, _) => request.RequestUri!.AbsolutePath switch {
+            "/v1/models/e/loaded" => loaded(),
+            "/v1/chat/completions" => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"),
+            _ => FakeHandler.Text("{}"),
+        });
+        return (new HxtModelEngineConnection(new HttpClient(handler)) { Url = "http://engine:9000", Model = "e" }, handler);
+    }
+
+    private static string[] Asked(FakeHandler handler) =>
+        [.. handler.Requests.Select(r => $"{r.Request.Method} {r.Request.RequestUri!.AbsolutePath}")];
+
+    private static Task Chat(HxtModelEngineConnection engine) =>
+        Streams.Collect(engine.ChatAsync([new ChatMessage(ChatRole.User, "hi")]));
+
+    [Fact]
+    public async Task OurSettingsAreSentInOneGoBeforeTheModelLoads()
+    {
+        var (engine, handler) = Chatting(() => FakeHandler.Text("{\"id\":\"e\",\"loaded\":false}"));
+        engine.Remember("e", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 2 });
+        engine.Remember("e", new System.Text.Json.Nodes.JsonObject { ["kv_type"] = "fp8", ["max_draft"] = -1 });
+
+        await Chat(engine);
+
+        Assert.Equal(["GET /v1/models/e/loaded", "POST /v1/models/e/options", "POST /v1/chat/completions"], Asked(handler));
+        Assert.Equal("{\"max_draft\":-1,\"kv_type\":\"fp8\"}", handler.Requests[1].Body);
     }
 
     [Fact]
-    public void OptionsShowOnePerLine()
+    public async Task ALoadedModelKeepsWhatItHas()
     {
-        var live = System.Text.Json.Nodes.JsonNode.Parse("{\"max_draft\":4,\"kv_type\":\"f16\"}")!.AsObject();
+        var (engine, handler) = Chatting(() => FakeHandler.Text("{\"id\":\"e\",\"loaded\":true}"));
+        engine.Remember("e", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 2 });
 
-        Assert.Equal("max_draft: 4\nkv_type: f16", HxtModelEngineConnection.Describe(live));
-        Assert.Equal("f16", HxtModelEngineConnection.Value(live, "kv_type"));
-        Assert.Equal("", HxtModelEngineConnection.Value(live, "skip_miss_percent"));
+        await Chat(engine);
+
+        Assert.Equal(["GET /v1/models/e/loaded", "POST /v1/chat/completions"], Asked(handler));
+    }
+
+    [Fact]
+    public async Task WithNothingSetNothingIsAsked()
+    {
+        var (engine, handler) = Chatting(() => FakeHandler.Text("false"));
+        engine.Remember("other", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 2 });
+
+        await Chat(engine);
+
+        Assert.Equal(["POST /v1/chat/completions"], Asked(handler));
+    }
+
+    [Fact]
+    public async Task AnEngineThatCantSayStillChats()
+    {
+        var (engine, handler) = Chatting(() => FakeHandler.Text("{}", System.Net.HttpStatusCode.NotFound));
+        engine.Remember("e", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 2 });
+
+        await Chat(engine);
+
+        Assert.Equal(["GET /v1/models/e/loaded", "POST /v1/chat/completions"], Asked(handler));
+    }
+
+    [Fact]
+    public void OurSettingsAreSavedWithTheConnection()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "hxtcode-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            var engine = new HxtModelEngineConnection { Model = "e" };
+            engine.Remember("e", new System.Text.Json.Nodes.JsonObject { ["kv_type"] = "fp8" });
+            var settings = new Settings { Connection = engine };
+            // /settings works on copies: they keep them too.
+            new ConnectionDrafts(settings).Keep(settings, ConnectionDrafts.ModelEngine);
+            settings.Save(path);
+
+            var loaded = Assert.IsType<HxtModelEngineConnection>(Settings.Load(path).Connection);
+            Assert.Equal("{\"kv_type\":\"fp8\"}", loaded.ModelOptions["e"].ToJsonString());
+        }
+        finally {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void EmptyBoxesAreLeftOutAndUnlistedOnesGuessTheirType()
+    {
+        var unlisted = HxtModelEngineConnection.ParseOptions(System.Text.Json.Nodes.JsonNode.Parse("{\"a\":1,\"b\":\"x\"}")).All;
+        var typed = new Dictionary<string, string> { ["a"] = "  ", ["b"] = "2.5" };
+        var problems = new List<string>();
+
+        Assert.Equal("{\"b\":2.5}", HxtModelEngineConnection.Changes(unlisted, typed, problems).ToJsonString());
+        Assert.Empty(problems);
     }
 }

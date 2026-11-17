@@ -73,6 +73,7 @@ public class LocalOpenAiConnection : IOpenAiConnection
     {
         if (string.IsNullOrWhiteSpace(Model))
             throw new ConnectionException("No model chosen. Pick one in /settings.");
+        await BeforeChatAsync(cancel);
 
         var request = new JsonObject {
             ["model"] = Model,
@@ -130,6 +131,9 @@ public class LocalOpenAiConnection : IOpenAiConnection
         foreach (ToolCall call in calls.Build())
             yield return ChatChunk.ToolUse(call);
     }
+
+    // Runs before each chat request.
+    protected virtual Task BeforeChatAsync(CancellationToken cancel) => Task.CompletedTask;
 
     // What goes in the request for the thinking level; null for nothing.
     protected virtual JsonObject? ThinkingFields() => (Thinking, ThinkingFormat) switch {
