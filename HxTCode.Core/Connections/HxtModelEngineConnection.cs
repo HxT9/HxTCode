@@ -6,14 +6,23 @@ namespace HxTCode.Connections;
 // One setting of a model that can change while it runs, as the engine lists it. Type is "integer",
 // "number", "boolean" or "string"; Values, when set, are all it takes. The engine lists only the ones
 // the model has. Default: what the configuration gives (null: it gives none, the engine picks).
+// RestartRequired: a loaded model takes a new value only when it loads again. Value is what is set
+// (what the next load takes); Running, when known, what the loaded model runs with now.
 public sealed record EngineOption(string Name, JsonNode? Value, string Type, double? Min, double? Max,
-    IReadOnlyList<string>? Values, string Description, JsonNode? Default = null)
+    IReadOnlyList<string>? Values, string Description, JsonNode? Default = null, bool RestartRequired = false,
+    JsonNode? Running = null, double? RestartAbove = null)
 {
+    // Some values wait for the model to load again: all of them, or (RestartAbove) those above it.
+    public bool NeedsRestart => RestartRequired || RestartAbove is not null;
+
     // The value as a box shows it.
     public string Text => Shown(Value);
 
     // The default as shown; null when there is none.
     public string? DefaultText => Default is null ? null : Shown(Default);
+
+    // What the loaded model runs with, when that isn't the value set (it waits for a restart); else null.
+    public string? RunningText => Running is not null && Running.ToJsonString() != Value?.ToJsonString() ? Shown(Running) : null;
 
     // The value is not the default.
     public bool Changed => Default is not null && Value?.ToJsonString() != Default.ToJsonString();
@@ -29,7 +38,8 @@ public sealed record EngineOption(string Name, JsonNode? Value, string Type, dou
 }
 
 // A model's settings. Loaded: whether it is loaded now (null when the engine doesn't say).
-public sealed record EngineOptions(bool? Loaded, IReadOnlyList<EngineOption> All);
+// RestartPending: a value was set that the loaded model takes only when it loads again.
+public sealed record EngineOptions(bool? Loaded, IReadOnlyList<EngineOption> All, bool RestartPending = false);
 
 // HxT Model Engine: speaks the OpenAI API like any local server, but has its own type in /settings,
 // so its URL, model and key stay apart from the usual llama.cpp one. It can also unload models and
@@ -51,6 +61,15 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
 
     public async Task UnloadAsync(string model, CancellationToken cancel = default) =>
         (await Send(HttpMethod.Post, ModelPath(model, "unload"), null, HttpCompletionOption.ResponseContentRead, cancel)).Dispose();
+
+    // Unloads the model and loads it again, so it takes the settings that wait for a load; `changes`
+    // (when there are any) are set first, so the new load has them too.
+    public async Task RestartAsync(string model, JsonObject? changes = null, CancellationToken cancel = default)
+    {
+        if (changes is { Count: > 0 })
+            await SetOptionsAsync(model, changes, cancel);
+        (await Send(HttpMethod.Post, ModelPath(model, "restart"), null, HttpCompletionOption.ResponseContentRead, cancel)).Dispose();
+    }
 
     // The model's settings, with their values now and what each takes.
     public async Task<EngineOptions> OptionsAsync(string model, CancellationToken cancel = default)
@@ -130,11 +149,17 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
     public static EngineOptions ParseOptions(JsonNode? body)
     {
         bool? loaded = body?["loaded"] is JsonValue l && l.TryGetValue(out bool b) ? b : null;
+        bool pending = body?["restart_pending"] is JsonValue rp && rp.TryGetValue(out bool waits) && waits;
         if (body?["options"] is JsonArray list)
             return new EngineOptions(loaded, [.. list.OfType<JsonObject>().Where(o => Str(o["name"]) is not null).Select(o =>
-                new EngineOption(Str(o["name"])!, o["value"]?.DeepClone(), Str(o["type"]) ?? "", Num(o["min"]), Num(o["max"]),
+                // Two ways to say "set to one thing, running with another": value + next_load (value is the
+                // running one), or value + loaded_with (value is the set one).
+                new EngineOption(Str(o["name"])!, (o["next_load"] ?? o["value"])?.DeepClone(), Str(o["type"]) ?? "", Num(o["min"]), Num(o["max"]),
                     o["values"] is JsonArray values ? [.. values.Select(v => v is null ? "" : Str(v) ?? v.ToJsonString())] : null,
-                    Str(o["description"]) ?? "", o["default"]?.DeepClone()))]);
+                    Str(o["description"]) ?? "", o["default"]?.DeepClone(),
+                    o["restart_required"] is JsonValue r && r.TryGetValue(out bool restart) && restart,
+                    (o["next_load"] is not null ? o["value"] : o["loaded_with"])?.DeepClone(),
+                    Num(o["restart_required_above"])))], pending);
         return new EngineOptions(loaded, body is JsonObject top
             ? [.. top.Where(p => p.Key is not ("id" or "loaded") && p.Value is not (JsonObject or JsonArray))
                 .Select(p => new EngineOption(p.Key, p.Value?.DeepClone(), "", null, null, null, ""))]

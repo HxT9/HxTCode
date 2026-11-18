@@ -27,7 +27,13 @@ internal sealed class SettingsView
     private readonly long engineInfo;
     // The settings table: one row each, the name then a box or (for set values) a dropdown.
     private readonly long optionTable;
+    // Under the table: what "(*)" means, when a row has it.
+    private readonly long restartNote;
     private readonly long engineButtons;
+    // What the engine buttons do, in order: Restart only shows for a loaded model.
+    private List<EngineButton> engineActions = [];
+
+    private enum EngineButton { Reload, Restart, Unload, UnloadAll }
     // The picked model's settings as the engine last said them, and their rows in the table.
     private EngineOptions liveOptions = new(null, []);
     private List<(EngineOption Option, long Row, long Name, long Input)> optionRows = [];
@@ -136,27 +142,29 @@ internal sealed class SettingsView
         foreach (string name in Thinking.FormatNames)
             tui.ChoiceAdd(thinkingFormat, name);
 
-        buttons = tui.Buttons(endpoint);
-        tui.SetSize(buttons, 1);
-        tui.ListAdd(buttons, "Save");
-        tui.ListAdd(buttons, "Cancel");
-
-        // Only for the HxT Model Engine, under everything: the picked model's live options, and unloading.
+        // Only for the HxT Model Engine: the picked model's settings (Save sends them), and unloading.
         engine = tui.Panel(endpoint);
         tui.SetBorder(engine, true);
-        tui.SetTitle(engine, "HxT Model Engine: the picked model, live (no Save needed)");
+        tui.SetTitle(engine, "HxT Model Engine: the picked model's settings (Save sends them)");
         tui.SetSize(engine, NativeMethods.SizeFit);
         engineInfo = tui.TextView(engine);
         tui.SetSize(engineInfo, NativeMethods.SizeFit);
         tui.SetFocusable(engineInfo, false);
         optionTable = tui.Panel(engine);
         tui.SetSize(optionTable, NativeMethods.SizeFit);
+        restartNote = tui.TextView(engine);
+        tui.SetSize(restartNote, NativeMethods.SizeFit);
+        tui.SetFocusable(restartNote, false);
+        tui.SetVisible(restartNote, false);
         engineButtons = tui.Buttons(engine);
         tui.SetSize(engineButtons, 1);
-        tui.ListAdd(engineButtons, "Apply options");
-        tui.ListAdd(engineButtons, "Reload options");
-        tui.ListAdd(engineButtons, "Unload this model");
-        tui.ListAdd(engineButtons, "Unload all models");
+        ShowEngineButtons(loaded: false, pending: false);
+
+        // Under everything, the engine's settings too.
+        buttons = tui.Buttons(endpoint);
+        tui.SetSize(buttons, 1);
+        tui.ListAdd(buttons, "Save");
+        tui.ListAdd(buttons, "Cancel");
 
         (style, styles, styleButtons) = ChoiceSection("Style", UiStyles.Labels, multi: false);
         (ui, uiOptions, uiButtons) = ChoiceSection("UI", UiOptions.Names, multi: true);
@@ -594,7 +602,8 @@ internal sealed class SettingsView
         // The same settings as before keep their rows (and the focus): only the values change.
         bool same = shown.Count == optionRows.Count &&
             shown.Zip(optionRows).All(p => p.First.Name == p.Second.Option.Name && SamePicks(p.First.Picks, p.Second.Option.Picks) &&
-                p.First.DefaultText == p.Second.Option.DefaultText);
+                p.First.DefaultText == p.Second.Option.DefaultText && p.First.NeedsRestart == p.Second.Option.NeedsRestart &&
+                NameColumn(p.First).Length <= NameColumn(p.Second.Option).Length);
         if (!same) {
             foreach (var row in optionRows)
                 tui.Destroy(row.Row);
@@ -606,9 +615,12 @@ internal sealed class SettingsView
         foreach (var (option, _, name, input) in optionRows) {
             // A value other than the default stands out.
             tui.SetText(name, "");
-            tui.AppendStyled(name, " " + option.Name, option.Changed ? palette.Warning : palette.Text, option.Changed ? 1 : 0);
+            tui.AppendStyled(name, option.NeedsRestart ? "*" : " ", palette.Warning);
+            tui.AppendStyled(name, option.Name, option.Changed ? palette.Warning : palette.Text, option.Changed ? 1 : 0);
             if (option.DefaultText is { } fallback)
                 tui.AppendStyled(name, $" (default {fallback})", palette.Dim);
+            if (option.RunningText is { } running)
+                tui.AppendStyled(name, $" (running {running})", palette.Warning);
             if (option.Picks is { } picks) {
                 int index = picks.ToList().IndexOf(option.Text);
                 for (int i = 0; i < picks.Count; ++i)
@@ -618,6 +630,15 @@ internal sealed class SettingsView
                 tui.SetText(input, option.Text);
         }
         tui.SetVisible(optionTable, optionRows.Count > 0);
+        ShowEngineButtons(options.Loaded == true, options.RestartPending);
+        bool restarts = optionRows.Any(r => r.Option.NeedsRestart);
+        tui.SetVisible(restartNote, restarts);
+        if (restarts) {
+            tui.SetText(restartNote, "");
+            tui.AppendStyled(restartNote, " (*) ", palette.Warning);
+            tui.AppendStyled(restartNote, "Needs a restart: a loaded model takes the new value only when it loads again" +
+                (optionRows.Any(r => r.Option.RestartAbove is not null) ? " (max_draft: only to go higher)." : "."), palette.Dim);
+        }
     }
 
     private static bool SamePicks(IReadOnlyList<string>? a, IReadOnlyList<string>? b) =>
@@ -625,7 +646,8 @@ internal sealed class SettingsView
 
     // What the name column says: the name, and the default when there is one.
     private static string NameColumn(EngineOption option) =>
-        " " + option.Name + (option.DefaultText is { } fallback ? $" (default {fallback})" : "");
+        " " + option.Name + (option.DefaultText is { } fallback ? $" (default {fallback})" : "") +
+        (option.RunningText is { } running ? $" (running {running})" : "");
 
     // A table row: the setting's name, then a box to type in or a dropdown of what it takes (its default marked).
     private (EngineOption, long, long, long) OptionRow(EngineOption option, int nameWidth)
@@ -663,7 +685,7 @@ internal sealed class SettingsView
             return;
         }
         int id = loadId;
-        // The same model's table stays while it loads, so a reload after Apply keeps the focus where it was.
+        // The same model's table stays while it loads, so a reload keeps the focus where it was.
         if (name != optionsModel || optionRows.Count == 0)
             ShowOptions(NoOptions, "Loading the options...");
         optionsModel = name;
@@ -673,37 +695,51 @@ internal sealed class SettingsView
         }, "Options");
     }
 
-    // Apply options, Reload options, Unload this model, Unload all models.
+    // Reload settings, (for a loaded model) Restart it, Unload it, Unload all models. A restart waiting
+    // for settings says so.
+    private void ShowEngineButtons(bool loaded, bool pending)
+    {
+        engineActions = [EngineButton.Reload, .. loaded ? [EngineButton.Restart] : Array.Empty<EngineButton>(),
+            EngineButton.Unload, EngineButton.UnloadAll];
+        tui.ListClear(engineButtons);
+        foreach (EngineButton action in engineActions)
+            tui.ListAdd(engineButtons, action switch {
+                EngineButton.Reload => "Reload settings",
+                EngineButton.Restart => pending ? "Restart this model (settings waiting)" : "Restart this model",
+                EngineButton.Unload => "Unload this model",
+                _ => "Unload all models",
+            });
+    }
+
     private void EngineAction(int index)
     {
+        if (index < 0 || index >= engineActions.Count)
+            return;
+        EngineButton action = engineActions[index];
         string name = ChosenModel();
-        if (index is 0 or 1 or 2 && name.Length == 0) {
+        if (action != EngineButton.UnloadAll && name.Length == 0) {
             tui.Toast("Pick a model first", 3000, palette.Dim);
             return;
         }
-        if (index == 0) {
-            var problems = new List<string>();
-            var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(), problems);
-            if (problems.Count > 0) {
-                tui.Toast("Not sent. " + string.Join("; ", problems), 6000, palette.Error);
+        if (action == EngineButton.Reload)
+            LoadOptions();
+        else if (action == EngineButton.Restart) {
+            // What the table changed goes first, so the new load takes it; it's kept as Save would keep it.
+            if (TableChanges(name, "Not restarted") is not { } changes)
                 return;
-            }
-            if (changes.Count == 0) {
-                tui.Toast("Nothing changed", 3000, palette.Dim);
-                return;
-            }
+            if (changes.Count > 0)
+                KeepSaved(name, changes);
+            tui.Toast($"Restarting {name}...", 3000, palette.Dim);
+            // Loading takes a while.
             EngineCall(async (probe, cancel) => {
-                await probe.SetOptionsAsync(name, changes, cancel);
+                await probe.RestartAsync(name, changes, cancel);
                 return true;
             }, _ => {
-                RememberOptions(name, changes);
-                tui.Toast($"Options changed: {string.Join(", ", changes.Select(c => c.Key))}", 3000, palette.User);
+                tui.Toast($"Restarted {name}", 3000, palette.User);
                 LoadOptions();
-            }, "Options");
+            }, "Restart", TimeSpan.FromMinutes(10));
         }
-        else if (index == 1)
-            LoadOptions();
-        else if (index == 2)
+        else if (action == EngineButton.Unload)
             EngineCall(async (probe, cancel) => {
                 await probe.UnloadAsync(name, cancel);
                 return true;
@@ -711,7 +747,7 @@ internal sealed class SettingsView
                 tui.Toast($"Unloaded {name}", 3000, palette.User);
                 LoadOptions();
             }, "Unload");
-        else if (index == 3)
+        else
             EngineCall(async (probe, cancel) => {
                 await probe.UnloadAllAsync(cancel);
                 return true;
@@ -721,9 +757,8 @@ internal sealed class SettingsView
             }, "Unload");
     }
 
-    // Keeps what was applied (on screen and in the saved engine connections), so each time the model
-    // loads again it gets it first. Saved right away, like the change itself.
-    private void RememberOptions(string model, System.Text.Json.Nodes.JsonObject changes)
+    // Keeps engine settings for `model` on screen and in the saved engine connection(s) with this URL, and saves.
+    private void KeepSaved(string model, System.Text.Json.Nodes.JsonObject changes)
     {
         string engineUrl = tui.GetText(url).Trim();
         ((HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine]).Remember(model, changes);
@@ -739,14 +774,15 @@ internal sealed class SettingsView
     }
 
     // Runs `call` on the engine off the UI thread; `done` gets its answer back on it, errors become a toast.
-    private void EngineCall<T>(Func<HxtModelEngineConnection, CancellationToken, Task<T>> call, Action<T> done, string what)
+    private void EngineCall<T>(Func<HxtModelEngineConnection, CancellationToken, Task<T>> call, Action<T> done, string what,
+        TimeSpan? wait = null)
     {
         HxtModelEngineConnection probe = EngineOnScreen();
         _ = Task.Run(async () => {
             T? answer = default;
             string? error = null;
             try {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var timeout = new CancellationTokenSource(wait ?? TimeSpan.FromSeconds(30));
                 answer = await call(probe, timeout.Token);
             }
             catch (OperationCanceledException) {
@@ -792,8 +828,41 @@ internal sealed class SettingsView
         Stash();
         if (drafts[shownType].Url.Length == 0)
             drafts[shownType].Url = ConnectionDrafts.Fresh(shownType).Url;
+        if (!KeepEngineOptions())
+            return;
         drafts.Keep(settings, shownType);
         Write();
+    }
+
+    // The engine's settings changed in the table: kept with the connection (sent again before each load)
+    // and sent to the engine now. False, with nothing saved, when a value isn't one the setting takes.
+    private bool KeepEngineOptions()
+    {
+        string name = ChosenModel();
+        if (TableChanges(name, "Not saved") is not { } changes)
+            return false;
+        if (changes.Count == 0)
+            return true;
+        ((HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine]).Remember(name, changes);
+        EngineCall(async (probe, cancel) => {
+            await probe.SetOptionsAsync(name, changes, cancel);
+            return true;
+        }, _ => LoadOptions(), "Model settings");
+        return true;
+    }
+
+    // What the table changes for `name`; empty when it shows another model or nothing. Null (with a toast
+    // starting with `refused`) when a value isn't one its setting takes.
+    private System.Text.Json.Nodes.JsonObject? TableChanges(string name, string refused)
+    {
+        if (shownType != ConnectionDrafts.ModelEngine || name.Length == 0 || name != optionsModel || optionRows.Count == 0)
+            return [];
+        var problems = new List<string>();
+        var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(), problems);
+        if (problems.Count == 0)
+            return changes;
+        tui.Toast($"{refused}. " + string.Join("; ", problems), 6000, palette.Error);
+        return null;
     }
 
     private void Write()

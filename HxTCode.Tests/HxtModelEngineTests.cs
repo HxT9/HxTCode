@@ -101,7 +101,7 @@ public class HxtModelEngineTests
           {"name":"kv_type","value":"q8_0","default":"q8_0","type":"string","min":null,"max":null,"values":["q8_0","fp8","f16"],
            "description":"Attention cache format."},
           {"name":"skip_miss_percent","value":0,"type":"integer","min":0,"max":100,"values":null,"description":"MoE only."},
-          {"name":"fast","value":true,"default":null,"type":"boolean","description":""}]}
+          {"name":"fast","value":true,"default":null,"type":"boolean","restart_required":true,"description":""}]}
         """;
 
     [Fact]
@@ -126,8 +126,78 @@ public class HxtModelEngineTests
         Assert.Equal(("q8_0", false), (options.All[1].DefaultText, options.All[1].Changed));
         // No default (the engine picks): nothing to differ from.
         Assert.Equal((null, false), (options.All[3].DefaultText, options.All[3].Changed));
+        // Only some wait for the model to load again.
+        Assert.Equal([false, false, false, true], options.All.Select(o => o.RestartRequired));
         // A yes/no setting is picked too.
         Assert.Equal(["true", "false"], options.All[3].Picks);
+    }
+
+    // What the engine said after max_draft 5 was set on a model loaded with 2, and lazy_load changed.
+    private const string Capped = """
+        {"id":"q","loaded":true,"max_draft":2,"restart_pending":true,"options":[
+          {"name":"max_draft","value":2,"default":1,"type":"integer","min":0,"max":7,"restart_required":false,
+           "restart_required_above":2,"next_load":5},
+          {"name":"lazy_load","value":false,"default":true,"type":"boolean","loaded_with":true,"restart_required":true},
+          {"name":"expert_ram_mirror","value":false,"default":false,"type":"boolean","loaded_with":false,"restart_required":true}]}
+        """;
+
+    [Fact]
+    public void AValueKeptForTheNextLoadIsShownNotTheOneItRunsWith()
+    {
+        // Was: the box showed 2, as if the 5 had been ignored.
+        var options = HxtModelEngineConnection.ParseOptions(System.Text.Json.Nodes.JsonNode.Parse(Capped)).All;
+
+        Assert.Equal(("5", "2"), (options[0].Text, options[0].RunningText));
+        Assert.Equal(("false", "true"), (options[1].Text, options[1].RunningText));
+        // max_draft needs a restart only to go above what it was loaded with; it is marked too.
+        Assert.Equal((false, 2.0, true), (options[0].RestartRequired, options[0].RestartAbove, options[0].NeedsRestart));
+        Assert.True(options[1].NeedsRestart);
+        // Running with what it's set to: nothing to say.
+        Assert.Equal(("false", null), (options[2].Text, options[2].RunningText));
+    }
+
+    [Fact]
+    public void TheKeptValueIsWhatChangesAreMeasuredFrom()
+    {
+        var options = HxtModelEngineConnection.ParseOptions(System.Text.Json.Nodes.JsonNode.Parse(Capped)).All;
+        var problems = new List<string>();
+
+        Assert.Empty(HxtModelEngineConnection.Changes(options, new Dictionary<string, string> { ["max_draft"] = "5" }, problems));
+        Assert.Equal("{\"max_draft\":2}",
+            HxtModelEngineConnection.Changes(options, new Dictionary<string, string> { ["max_draft"] = "2" }, problems).ToJsonString());
+    }
+
+    [Fact]
+    public async Task RestartPostsToThatModel()
+    {
+        var (engine, handler) = Engine("{\"id\":\"e\",\"loaded\":true,\"restarted\":true}");
+
+        await engine.RestartAsync("qwen 3");
+
+        var (request, _) = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://engine:9000/v1/models/qwen%203/restart", request.RequestUri!.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task ARestartTakesWhatWasJustChanged()
+    {
+        // Was: Restart loaded the model with the old settings; the table's changes went only on Save.
+        var (engine, handler) = Engine("{}");
+
+        await engine.RestartAsync("e", new System.Text.Json.Nodes.JsonObject { ["max_draft"] = 5 });
+
+        Assert.Equal(["POST /v1/models/e/options", "POST /v1/models/e/restart"], Asked(handler));
+        Assert.Equal("{\"max_draft\":5}", handler.Requests[0].Body);
+    }
+
+    [Fact]
+    public void SettingsWaitingForARestartAreSeen()
+    {
+        Assert.True(HxtModelEngineConnection.ParseOptions(
+            System.Text.Json.Nodes.JsonNode.Parse("{\"loaded\":true,\"restart_pending\":true,\"options\":[]}")).RestartPending);
+        Assert.False(HxtModelEngineConnection.ParseOptions(
+            System.Text.Json.Nodes.JsonNode.Parse("{\"loaded\":true,\"options\":[]}")).RestartPending);
     }
 
     [Fact]
