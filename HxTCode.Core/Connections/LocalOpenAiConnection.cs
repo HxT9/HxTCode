@@ -93,6 +93,8 @@ public class LocalOpenAiConnection : IOpenAiConnection
                 },
             }).ToArray());
 
+        foreach (var (name, value) in RequestFields() ?? [])
+            request[name] = value?.DeepClone();
         JsonObject? thinking = ThinkingRefused ? null : ThinkingFields();
         foreach (var (name, value) in thinking ?? [])
             request[name] = value!.DeepClone();
@@ -134,6 +136,9 @@ public class LocalOpenAiConnection : IOpenAiConnection
 
     // Runs before each chat request.
     protected virtual Task BeforeChatAsync(CancellationToken cancel) => Task.CompletedTask;
+
+    // More fields for every chat request (sampling, say); null for none.
+    protected virtual JsonObject? RequestFields() => null;
 
     // What goes in the request for the thinking level; null for nothing.
     protected virtual JsonObject? ThinkingFields() => (Thinking, ThinkingFormat) switch {

@@ -29,6 +29,9 @@ internal sealed class SettingsView
     private readonly long optionTable;
     // Under the table: what "(*)" means, when a row has it.
     private readonly long restartNote;
+    // The picked model's sampling (sent with every chat): a title, then a table like the settings one.
+    private readonly long samplingTitle;
+    private readonly long samplingTable;
     private readonly long engineButtons;
     // What the engine buttons do, in order: Restart only shows for a loaded model.
     private List<EngineButton> engineActions = [];
@@ -37,6 +40,10 @@ internal sealed class SettingsView
     // The picked model's settings as the engine last said them, and their rows in the table.
     private EngineOptions liveOptions = new(null, []);
     private List<(EngineOption Option, long Row, long Name, long Input)> optionRows = [];
+    // The engine's sampling defaults for `samplingModel`, and the sampling rows.
+    private System.Text.Json.Nodes.JsonObject samplingDefaults = [];
+    private string samplingModel = "";
+    private List<(EngineOption Option, long Row, long Name, long Input)> samplingRows = [];
     private readonly long style;
     private readonly long styles;
     private readonly long styleButtons;
@@ -156,6 +163,13 @@ internal sealed class SettingsView
         tui.SetSize(restartNote, NativeMethods.SizeFit);
         tui.SetFocusable(restartNote, false);
         tui.SetVisible(restartNote, false);
+        samplingTitle = tui.TextView(engine);
+        tui.SetSize(samplingTitle, NativeMethods.SizeFit);
+        tui.SetFocusable(samplingTitle, false);
+        tui.SetVisible(samplingTitle, false);
+        samplingTable = tui.Panel(engine);
+        tui.SetSize(samplingTable, NativeMethods.SizeFit);
+        tui.SetVisible(samplingTable, false);
         engineButtons = tui.Buttons(engine);
         tui.SetSize(engineButtons, 1);
         ShowEngineButtons(loaded: false, pending: false);
@@ -371,7 +385,7 @@ internal sealed class SettingsView
             EngineAction(e.Index);
             return true;
         }
-        if (e.Type == EventType.Submit && optionRows.Any(r => r.Input == e.Handle)) {
+        if (e.Type == EventType.Submit && optionRows.Concat(samplingRows).Any(r => r.Input == e.Handle)) {
             // The box empties itself on Enter: put the value back.
             tui.SetText(e.Handle, e.Text ?? "");
             return true;
@@ -429,6 +443,7 @@ internal sealed class SettingsView
         tui.SetVisible(thinkingFormat, shownType != ConnectionDrafts.OpenRouter);
         tui.SetVisible(engine, shownType == ConnectionDrafts.ModelEngine);
         ShowOptions(NoOptions, "");
+        ShowSampling("", []);
         tui.ChoiceCheck(thinkingFormat, (int)draft.ThinkingFormat);
         tui.SetText(url, draft.Url);
         tui.SetText(apiKey, draft.ApiKey);
@@ -599,20 +614,51 @@ internal sealed class SettingsView
         }
         tui.SetVisible(engineInfo, shown.Count == 0 || tui.GetText(engineInfo).Trim().Length > 0);
 
-        // The same settings as before keep their rows (and the focus): only the values change.
-        bool same = shown.Count == optionRows.Count &&
-            shown.Zip(optionRows).All(p => p.First.Name == p.Second.Option.Name && SamePicks(p.First.Picks, p.Second.Option.Picks) &&
+        optionRows = FillTable(optionTable, optionRows, shown);
+        tui.SetVisible(optionTable, optionRows.Count > 0);
+        ShowEngineButtons(options.Loaded == true, options.RestartPending);
+        bool restarts = optionRows.Any(r => r.Option.NeedsRestart);
+        tui.SetVisible(restartNote, restarts);
+        if (restarts) {
+            tui.SetText(restartNote, "");
+            tui.AppendStyled(restartNote, " (*) ", palette.Warning);
+            tui.AppendStyled(restartNote, "Needs a restart: a loaded model takes the new value only when it loads again" +
+                (optionRows.Any(r => r.Option.RestartAbove is not null) ? " (max_draft: only to go higher)." : "."), palette.Dim);
+        }
+    }
+
+    // `model`'s sampling: the engine's `defaults`, with ours on top (an empty box goes back to the default).
+    private void ShowSampling(string model, System.Text.Json.Nodes.JsonObject defaults)
+    {
+        samplingModel = model;
+        samplingDefaults = defaults;
+        var engineDraft = (HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine];
+        samplingRows = FillTable(samplingTable, samplingRows,
+            HxtModelEngineConnection.SamplingOptions(defaults, engineDraft.Sampling(model)));
+        tui.SetVisible(samplingTable, samplingRows.Count > 0);
+        tui.SetVisible(samplingTitle, samplingRows.Count > 0);
+        tui.SetText(samplingTitle, "");
+        tui.AppendStyled(samplingTitle, " Sampling", palette.Text, 1);
+        tui.AppendStyled(samplingTitle, ": sent with every chat when not the default (empty box: the default)", palette.Dim);
+    }
+
+    // Puts `shown` in `table`. The same settings as before keep their rows (and the focus): only the values change.
+    private List<(EngineOption Option, long Row, long Name, long Input)> FillTable(long table,
+        List<(EngineOption Option, long Row, long Name, long Input)> rows, IReadOnlyList<EngineOption> shown)
+    {
+        bool same = shown.Count == rows.Count &&
+            shown.Zip(rows).All(p => p.First.Name == p.Second.Option.Name && SamePicks(p.First.Picks, p.Second.Option.Picks) &&
                 p.First.DefaultText == p.Second.Option.DefaultText && p.First.NeedsRestart == p.Second.Option.NeedsRestart &&
                 NameColumn(p.First).Length <= NameColumn(p.Second.Option).Length);
         if (!same) {
-            foreach (var row in optionRows)
+            foreach (var row in rows)
                 tui.Destroy(row.Row);
             int width = shown.Count == 0 ? 0 : shown.Max(o => NameColumn(o).Length) + 2;
-            optionRows = [.. shown.Select(o => OptionRow(o, width))];
+            rows = [.. shown.Select(o => OptionRow(table, o, width))];
         }
         else
-            optionRows = [.. shown.Zip(optionRows).Select(p => (p.First, p.Second.Row, p.Second.Name, p.Second.Input))];
-        foreach (var (option, _, name, input) in optionRows) {
+            rows = [.. shown.Zip(rows).Select(p => (p.First, p.Second.Row, p.Second.Name, p.Second.Input))];
+        foreach (var (option, _, name, input) in rows) {
             // A value other than the default stands out.
             tui.SetText(name, "");
             tui.AppendStyled(name, option.NeedsRestart ? "*" : " ", palette.Warning);
@@ -629,16 +675,7 @@ internal sealed class SettingsView
             else
                 tui.SetText(input, option.Text);
         }
-        tui.SetVisible(optionTable, optionRows.Count > 0);
-        ShowEngineButtons(options.Loaded == true, options.RestartPending);
-        bool restarts = optionRows.Any(r => r.Option.NeedsRestart);
-        tui.SetVisible(restartNote, restarts);
-        if (restarts) {
-            tui.SetText(restartNote, "");
-            tui.AppendStyled(restartNote, " (*) ", palette.Warning);
-            tui.AppendStyled(restartNote, "Needs a restart: a loaded model takes the new value only when it loads again" +
-                (optionRows.Any(r => r.Option.RestartAbove is not null) ? " (max_draft: only to go higher)." : "."), palette.Dim);
-        }
+        return rows;
     }
 
     private static bool SamePicks(IReadOnlyList<string>? a, IReadOnlyList<string>? b) =>
@@ -650,9 +687,9 @@ internal sealed class SettingsView
         (option.RunningText is { } running ? $" (running {running})" : "");
 
     // A table row: the setting's name, then a box to type in or a dropdown of what it takes (its default marked).
-    private (EngineOption, long, long, long) OptionRow(EngineOption option, int nameWidth)
+    private (EngineOption, long, long, long) OptionRow(long table, EngineOption option, int nameWidth)
     {
-        long row = tui.Panel(optionTable, row: true);
+        long row = tui.Panel(table, row: true);
         tui.SetSize(row, NativeMethods.SizeFit);
         long name = tui.TextView(row);
         tui.SetSize(name, nameWidth);
@@ -671,8 +708,8 @@ internal sealed class SettingsView
     }
 
     // What each row holds now.
-    private Dictionary<string, string> TypedOptions() =>
-        optionRows.ToDictionary(r => r.Option.Name, r => r.Option.Picks is { } picks
+    private Dictionary<string, string> TypedOptions(List<(EngineOption Option, long Row, long Name, long Input)> rows) =>
+        rows.ToDictionary(r => r.Option.Name, r => r.Option.Picks is { } picks
             ? Enumerable.Range(0, picks.Count).Where(i => tui.ChoiceChecked(r.Input, i)).Select(i => picks[i]).FirstOrDefault() ?? ""
             : tui.GetText(r.Input));
 
@@ -682,6 +719,7 @@ internal sealed class SettingsView
         string name = ChosenModel();
         if (name.Length == 0) {
             ShowOptions(NoOptions, "Pick a model to see its options.");
+            ShowSampling("", []);
             return;
         }
         int id = loadId;
@@ -693,6 +731,20 @@ internal sealed class SettingsView
             if (id == loadId && name == ChosenModel())
                 ShowOptions(options, "The engine sent no options.");
         }, "Options");
+        if (name != samplingModel)
+            ShowSampling(name, []);
+        EngineCall(async (probe, cancel) => {
+            try {
+                return await probe.SamplingAsync(name, cancel);
+            }
+            catch (ConnectionException) {
+                // An engine without /sampling: no table.
+                return new System.Text.Json.Nodes.JsonObject();
+            }
+        }, defaults => {
+            if (id == loadId && name == ChosenModel())
+                ShowSampling(name, defaults);
+        }, "Sampling");
     }
 
     // Reload settings, (for a loaded model) Restart it, Unload it, Unload all models. A restart waiting
@@ -839,8 +891,10 @@ internal sealed class SettingsView
     private bool KeepEngineOptions()
     {
         string name = ChosenModel();
-        if (TableChanges(name, "Not saved") is not { } changes)
+        if (TableChanges(name, "Not saved") is not { } changes || SamplingChanges(name) is not { } sampling)
             return false;
+        if (sampling.Count > 0)
+            ((HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine]).KeepSampling(name, sampling, samplingDefaults);
         if (changes.Count == 0)
             return true;
         ((HxtModelEngineConnection)drafts[ConnectionDrafts.ModelEngine]).Remember(name, changes);
@@ -858,10 +912,28 @@ internal sealed class SettingsView
         if (shownType != ConnectionDrafts.ModelEngine || name.Length == 0 || name != optionsModel || optionRows.Count == 0)
             return [];
         var problems = new List<string>();
-        var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(), problems);
+        var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(optionRows), problems);
         if (problems.Count == 0)
             return changes;
         tui.Toast($"{refused}. " + string.Join("; ", problems), 6000, palette.Error);
+        return null;
+    }
+
+    // What the sampling table changes for `name` (an empty box: the default); null, with a toast, for a
+    // value it doesn't take.
+    private System.Text.Json.Nodes.JsonObject? SamplingChanges(string name)
+    {
+        if (shownType != ConnectionDrafts.ModelEngine || name.Length == 0 || name != samplingModel || samplingRows.Count == 0)
+            return [];
+        var typed = TypedOptions(samplingRows);
+        foreach (var (option, _, _, _) in samplingRows)
+            if (typed[option.Name].Trim().Length == 0)
+                typed[option.Name] = option.DefaultText ?? "";
+        var problems = new List<string>();
+        var changes = HxtModelEngineConnection.Changes([.. samplingRows.Select(r => r.Option)], typed, problems);
+        if (problems.Count == 0)
+            return changes;
+        tui.Toast("Not saved. " + string.Join("; ", problems), 6000, palette.Error);
         return null;
     }
 

@@ -109,6 +109,69 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
             return ModelOptions.TryGetValue(model, out JsonObject? kept) ? kept.DeepClone().AsObject() : [];
     }
 
+    // Our sampling (temperature, top_k, ...) per model: only the values that aren't the engine's
+    // default, sent with every chat.
+    public Dictionary<string, JsonObject> ModelSampling { get; set; } = [];
+
+    // Adds `changes` to the sampling kept for `model`; a value that is the default (`defaults`) is dropped.
+    public void KeepSampling(string model, JsonObject changes, JsonObject defaults)
+    {
+        lock (optionsLock) {
+            if (!ModelSampling.TryGetValue(model, out JsonObject? kept))
+                ModelSampling[model] = kept = [];
+            foreach (var (name, value) in changes)
+                if (value is null || SameValue(value, defaults[name]))
+                    kept.Remove(name);
+                else
+                    kept[name] = value.DeepClone();
+            if (kept.Count == 0)
+                ModelSampling.Remove(model);
+        }
+    }
+
+    // The sampling kept for `model`, as a copy; empty for none.
+    public JsonObject Sampling(string model)
+    {
+        lock (optionsLock)
+            return ModelSampling.TryGetValue(model, out JsonObject? kept) ? kept.DeepClone().AsObject() : [];
+    }
+
+    protected override JsonObject? RequestFields() => Sampling(Model);
+
+    // The model's sampling defaults, by name.
+    public async Task<JsonObject> SamplingAsync(string model, CancellationToken cancel = default)
+    {
+        using HttpResponseMessage response = await Send(HttpMethod.Get, ModelPath(model, "sampling"), null,
+            HttpCompletionOption.ResponseContentRead, cancel);
+        return ParseSampling(await ReadJson(response, cancel));
+    }
+
+    // {"id": ..., "temperature": 0.6, ...}: every plain value but the id.
+    public static JsonObject ParseSampling(JsonNode? body)
+    {
+        var defaults = new JsonObject();
+        if (body is JsonObject all)
+            foreach (var (name, value) in all)
+                if (name != "id" && value is JsonValue)
+                    defaults[name] = value.DeepClone();
+        return defaults;
+    }
+
+    // Counts, not amounts: a default of 1 doesn't make top_p one.
+    private static readonly HashSet<string> WholeSampling = ["top_k", "repeat_last_n", "seed", "n_probs", "min_keep", "mirostat"];
+
+    // A row per sampling setting: ours when kept, else the default.
+    public static IReadOnlyList<EngineOption> SamplingOptions(JsonObject defaults, JsonObject kept) =>
+        [.. defaults.Select(d => {
+            bool flag = d.Value is JsonValue v && v.GetValueKind() is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False;
+            string type = flag ? "boolean" : WholeSampling.Contains(d.Key) ? "integer" : "number";
+            return new EngineOption(d.Key, (kept[d.Key] ?? d.Value)?.DeepClone(), type, null, null, null, "", d.Value?.DeepClone());
+        })];
+
+    // Numbers by value (1 is 1.0), the rest by their JSON.
+    private static bool SameValue(JsonNode a, JsonNode? b) =>
+        b is not null && (Num(a) is { } x && Num(b) is { } y ? x == y : a.ToJsonString() == b.ToJsonString());
+
     // Whether the engine has the model loaded now: "true" / "false", or {"loaded": ...}.
     public async Task<bool> IsLoadedAsync(string model, CancellationToken cancel = default)
     {
