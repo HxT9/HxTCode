@@ -130,10 +130,8 @@ public sealed class Settings
 
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    // %APPDATA%\HxTCode\settings.json on Windows, ~/.config/HxTCode/settings.json elsewhere
-    // (or in HXTCODE_HOME, see Home).
-    public static string DefaultPath => Home.SettingsPath(Home.Variable,
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+    // ~/.HxTCode/settings.json (or in HXTCODE_HOME, see Home).
+    public static string DefaultPath => Home.SettingsPath(Home.Variable, Home.UserProfile);
 
     // Defaults when the file is missing or unreadable, so a broken file never stops the app.
     public static Settings Load(string path)

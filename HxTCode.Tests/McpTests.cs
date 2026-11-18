@@ -216,8 +216,8 @@ public class McpConfigTests
     [Fact]
     public void TheUserFileIsNextToTheSettings()
     {
-        Assert.Equal(Path.Combine("app", "HxTCode", "mcp.json"), Home.McpPath(null, "app"));
-        Assert.Equal(Path.Combine("t", "mcp.json"), Home.McpPath("t", "app"));
+        Assert.Equal(Path.Combine("user", ".HxTCode", "mcp.json"), Home.McpPath(null, "user"));
+        Assert.Equal(Path.Combine("t", "mcp.json"), Home.McpPath("t", "user"));
     }
 }
 

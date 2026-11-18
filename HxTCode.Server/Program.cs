@@ -2,6 +2,7 @@ using HxTCode;
 using HxTCode.Native;
 using HxTCode.Server;
 
+Home.BringOld();
 string path = Settings.DefaultPath;
 // "--headless": no screen, only the log (as a service). Without a terminal it's the same.
 if (args.Contains("--headless")) {

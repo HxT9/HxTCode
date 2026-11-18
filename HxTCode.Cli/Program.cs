@@ -6,6 +6,7 @@ using HxTCode.Native;
 using HxTCode.Tools;
 using HxTCode.Ui;
 
+Home.BringOld();
 string path = Settings.DefaultPath;
 Settings settings = Settings.Load(path);
 
@@ -36,7 +37,7 @@ Jobs.CleanLogs(logs, DateTime.Now);
 var jobs = new Jobs(logs);
 AppDomain.CurrentDomain.ProcessExit += (_, _) => jobs.StopAll(TimeSpan.FromSeconds(3));
 // MCP servers: the user's (next to settings.json) and the project's (.mcp.json). They stop when the app does.
-string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+string userMcp = Home.McpPath(Home.Variable, Home.UserProfile);
 using var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
 // Monitor events start turns on their own, with the connection of the moment.
 using var agent = new AgentSession(new Workspace(folder), sessions, jobs, mcp, userMcp, () => SearchProviders.From(settings.Web), () => settings.Connection);

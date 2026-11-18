@@ -50,7 +50,7 @@ public static class ServerApp
     // sessions, MCP servers, and the server's `jobs`.
     public static SessionRegistry.Factory RealSessions(Func<Settings> settingsFor, Jobs jobs)
     {
-        string userMcp = Home.McpPath(Home.Variable, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        string userMcp = Home.McpPath(Home.Variable, Home.UserProfile);
         return folder => {
             Settings settings = settingsFor();
             var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
