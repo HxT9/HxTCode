@@ -1437,7 +1437,7 @@ internal sealed class ChatView : IDisposable
             insert = string.Join(" ", content.Files.Select(f => Mentions.Quote(workspace.Relative(f)))) + " ";
         else if (content.Png is { } png) {
             try {
-                string folder = Path.Combine(SessionStore.DefaultRoot, "images");
+                string folder = Mentions.PastedFolder;
                 Directory.CreateDirectory(folder);
                 string file = Path.Combine(folder, $"paste-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
                 File.WriteAllBytes(file, png);

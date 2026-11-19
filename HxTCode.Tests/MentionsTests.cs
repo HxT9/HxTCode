@@ -185,6 +185,40 @@ public sealed class MentionAttachTests : IDisposable
     }
 
     [Fact]
+    public async Task APastedPictureIsAttachedWithoutAsking()
+    {
+        var tools = Tools();
+        var asked = new List<string>();
+        tools.Ask = (folder, _) => {
+            asked.Add(folder);
+            return Task.FromResult(Approval.Deny);
+        };
+        string shot = Path.Combine(other.Root, "paste-1.png");
+        File.WriteAllBytes(shot, [0x89, 0x50, 0x4E, 0x47]);
+
+        Attached attached = await Mentions.AttachAsync(Mentions.Quote(shot), tools, temp.Workspace, pasted: other.Root);
+
+        Assert.Empty(asked);
+        Assert.Equal(shot, Assert.Single(attached.Images).Path);
+    }
+
+    [Fact]
+    public async Task OtherFilesInThePastedFolderAreStillAsked()
+    {
+        var tools = Tools();
+        var asked = new List<string>();
+        tools.Ask = (folder, _) => {
+            asked.Add(folder);
+            return Task.FromResult(Approval.Deny);
+        };
+
+        Attached attached = await Mentions.AttachAsync("@" + Path.Combine(other.Root, "notes.txt"), tools, temp.Workspace, pasted: other.Root);
+
+        Assert.Single(asked);
+        Assert.Empty(attached.Images);
+    }
+
+    [Fact]
     public async Task OutsideTheProjectANoLeavesItOut()
     {
         var tools = Tools();

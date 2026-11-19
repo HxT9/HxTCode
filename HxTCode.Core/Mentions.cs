@@ -103,10 +103,18 @@ public static partial class Mentions
         return paths;
     }
 
+    // Where pictures pasted into the prompt are saved: ~/.HxTCode/images.
+    public static string PastedFolder => System.IO.Path.Combine(SessionStore.DefaultRoot, "images");
+
+    private static bool IsPasted(string file, string folder) =>
+        string.Equals(System.IO.Path.GetDirectoryName(file), System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(folder)),
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
     // `prompt` with what its mentions point at added below it: a file as read_file reads it (capped,
     // numbered lines), a folder as the files in it. A path that doesn't exist stays plain text; one
     // outside the project is read only if the user allows it, like the tools' reads.
-    public static async Task<Attached> AttachAsync(string prompt, ToolBox tools, Workspace workspace, CancellationToken cancel = default)
+    public static async Task<Attached> AttachAsync(string prompt, ToolBox tools, Workspace workspace, CancellationToken cancel = default,
+        string? pasted = null)
     {
         var text = new StringBuilder(prompt);
         var paths = new List<(string, string)>();
@@ -130,7 +138,10 @@ public static partial class Mentions
             }
             var arguments = file ? new JsonObject { ["path"] = full }
                 : new JsonObject { ["pattern"] = "*", ["path"] = full };
-            ToolResult result = await tools.RunAsync(new ToolCall("mention", file ? "read_file" : "glob", arguments.ToJsonString()), cancel);
+            // A picture the user pasted: theirs, so no need to ask.
+            ToolResult result = file && Images.MediaType(full) != null && IsPasted(full, pasted ?? PastedFolder)
+                ? new ToolResult("", Images.Summary(new FileInfo(full).Length), true)
+                : await tools.RunAsync(new ToolCall("mention", file ? "read_file" : "glob", arguments.ToJsonString()), cancel);
             if (!result.Ok) {
                 paths.Add((mention.Path, "not attached: " + result.Summary));
                 continue;
