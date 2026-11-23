@@ -48,8 +48,14 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         get {
             if (parent != null)
                 return parent.Specs.Where(spec => only!.Contains(spec.Name)).ToList();
+            string? boxed = null;
+            if (workspace != null && Policy.Settings?.Invoke() is { } options && SandboxModes.Applies(options.Sandbox, Policy.Mode)) {
+                var (kind, container) = options.SandboxFor(workspace.Root);
+                boxed = Sandboxes.Description(kind, container, workspace.Root);
+            }
             lock (byName)
-                return byName.Values.Where(Offered).Select(t => t.Spec).ToList();
+                return byName.Values.Where(Offered).Select(t => boxed != null && t is CommandTool or MonitorTool
+                    ? t.Spec with { Description = t.Spec.Description + boxed } : t.Spec).ToList();
         }
     }
 
@@ -134,6 +140,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public Action<string, string>? Output { get; set; }
     // The command prefixes the user said not to ask about again.
     public CommandRules Commands { get; } = new();
+    // Makes the box a command runs in, when commands are boxed (Policy.Settings says when).
+    public Func<SandboxRules, ISandbox?> MakeSandbox { get; set; } = Sandboxes.Create;
     // Asks the user whether an MCP tool may run with these arguments. Without it, none may.
     public Func<McpTool, JsonObject, CancellationToken, Task<Approval>>? ConfirmMcp { get; set; }
     // The MCP tools the user said yes to until the app closes.
@@ -360,6 +368,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         var (refused, note) = await ApproveAsync(plan, tool.Spec.Name, cancel);
         if (refused != null)
             return refused;
+        (refused, plan) = await BoxAsync(plan, cancel);
+        if (refused != null)
+            return refused;
         try {
             if (plan.Background)
                 return Noted(tool.Start(plan), note);
@@ -424,6 +435,86 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         return (null, note);
     }
 
+    // When commands run boxed now: the plan with its box. The folders outside the project it asked for are
+    // asked about like reads and changes there (a yes for good counts for later commands too); those
+    // allowed before, and those in the settings, go in the box as well.
+    private async Task<(ToolResult? Refused, CommandPlan Plan)> BoxAsync(CommandPlan plan, CancellationToken cancel)
+    {
+        if (workspace == null || Policy.Settings?.Invoke() is not { } options || !SandboxModes.Applies(options.Sandbox, Policy.Mode))
+            return (null, plan);
+        string root = Workspace.RealPath(workspace.Root);
+        bool InProject(string folder) => Workspace.IsUnder(Workspace.RealPath(folder), root);
+        var (kind, container) = options.SandboxFor(workspace.Root);
+
+        var read = new List<string>();
+        // A box that lets everything be read (Windows' own) needs no asking.
+        foreach (string folder in Sandboxes.HidesReads(kind) ? plan.Read ?? [] : []) {
+            if (Readable(folder))
+                continue;
+            var request = new PermissionRequest(PermissionKind.Read, "run_command", $"Let this command read {folder}:\n{plan.Command}");
+            var (answer, _) = await PermitAsync(request, Ask is { } ask ? c => ask(folder, c) : null, cancel, () => Readable(folder),
+                answer => {
+                    if (answer == Approval.Always)
+                        workspace.Allow(folder);
+                });
+            if (answer == null)
+                return (Failed("Reading outside the project needs the user's OK, and there is nobody to ask."), plan);
+            if (answer == Approval.Deny)
+                return (Failed($"The user did not allow the command to read {folder}."), plan);
+            read.Add(folder);
+        }
+
+        var write = new List<string>();
+        foreach (string folder in plan.Write ?? []) {
+            if (InProject(folder))
+                continue;
+            var change = new Change(folder, $"A command may change files in this folder:\n{plan.Command}", () => { },
+                Workspace.RealPath(folder));
+            if (Allowed(change))
+                continue;
+            var request = new PermissionRequest(PermissionKind.Write, "run_command", Details(change));
+            var (answer, _) = await PermitAsync(request, Confirm is { } confirm ? c => confirm(change, c) : null, cancel,
+                () => Allowed(change), answer => {
+                    if (answer == Approval.Always)
+                        lock (changeFolders)
+                            changeFolders.Add(change.Outside!);
+                });
+            if (answer == null)
+                return (Failed("Changing files outside the project needs the user's OK, and there is nobody to ask."), plan);
+            if (answer == Approval.Deny)
+                return (Failed($"The user did not allow the command to change files in {folder}."), plan);
+            write.Add(folder);
+        }
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        List<string> changing;
+        lock (changeFolders)
+            changing = changeFolders.ToList();
+        var rules = new SandboxRules(workspace.Root, workspace.AllowedFolders.Concat(read).Distinct().ToList(),
+            changing.Concat(write).Distinct().ToList(), options.SandboxNetwork,
+            options.SandboxRead.Select(f => Sandboxes.Expand(f, home)).ToList(),
+            options.SandboxWrite.Select(f => Sandboxes.Expand(f, home)).ToList(),
+            kind == SandboxKind.Container ? container : null);
+        try {
+            return (null, plan with { Box = MakeSandbox(rules) });
+        }
+        catch (ToolException e) {
+            return (Failed(e.Message), plan);
+        }
+    }
+
+    // Inside the project or a folder allowed for reading.
+    private bool Readable(string folder)
+    {
+        try {
+            workspace!.Resolve(folder);
+            return true;
+        }
+        catch (OutsideException) {
+            return false;
+        }
+    }
+
     // Watches a job, or a command it starts first (asked about like any command).
     private async Task<ToolResult> MonitorAsync(MonitorTool tool, JsonObject arguments, CancellationToken cancel)
     {
@@ -434,6 +525,10 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 (ToolResult? refused, note) = await ApproveAsync(command, tool.Spec.Name, cancel);
                 if (refused != null)
                     return refused;
+                (refused, command) = await BoxAsync(command, cancel);
+                if (refused != null)
+                    return refused;
+                plan = plan with { Command = command };
             }
             return Noted(tool.Start(plan), note);
         }
@@ -523,8 +618,11 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     internal static JsonObject Schema(string[] required, params (string Name, string Type, string Description)[] properties)
     {
         var props = new JsonObject();
+        // An array is a list of strings.
         foreach (var (name, type, description) in properties)
-            props[name] = new JsonObject { ["type"] = type, ["description"] = description };
+            props[name] = type == "array"
+                ? new JsonObject { ["type"] = type, ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = description }
+                : new JsonObject { ["type"] = type, ["description"] = description };
         return new JsonObject {
             ["type"] = "object",
             ["properties"] = props,

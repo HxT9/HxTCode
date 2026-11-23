@@ -5,7 +5,10 @@ using HxTCode.Connections;
 namespace HxTCode.Tools;
 
 // A command the model wants to run, worked out but not started: the user is asked about it first.
-public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout, bool Background = false);
+// Read and Write: folders outside the project it says it needs (full paths), for when it runs in a sandbox;
+// Box: the sandbox it runs in, once that's settled.
+public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout, bool Background = false,
+    IReadOnlyList<string>? Read = null, IReadOnlyList<string>? Write = null, ISandbox? Box = null);
 
 // What the user is asked: the command, where it runs (and whether in the background), and the prefixes "don't ask again" would allow
 // (none when some part of it can't be allowed that way).
@@ -29,10 +32,24 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
             ? ToolBox.Schema(["command"],
                 ("command", "string", "The command line to run."),
                 ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}. Not for background."),
-                ("background", "boolean", "Run it in the background and return at once with a job id. Default false."))
+                ("background", "boolean", "Run it in the background and return at once with a job id. Default false."),
+                ("outside_read", "array", OutsideRead),
+                ("outside_write", "array", OutsideWrite))
             : ToolBox.Schema(["command"],
                 ("command", "string", "The command line to run."),
-                ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}.")));
+                ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}."),
+                ("outside_read", "array", OutsideRead),
+                ("outside_write", "array", OutsideWrite)));
+
+    private const string OutsideRead = "Folders outside the project the command needs to read (absolute paths). Commands may run in a " +
+        "sandbox that only sees the project and the system's own folders: these are opened for it (the user is asked).";
+    private const string OutsideWrite = "Folders outside the project the command needs to change files in (absolute paths); " +
+        "like outside_read, for the sandbox (the user is asked).";
+
+    // The hint the model gets when a boxed command fails.
+    public const string SandboxHint = "It ran in a sandbox that only sees the project, the system's folders and folders the user allowed. " +
+        "If it failed because a file or folder outside could not be found, read or written, run it again with that folder " +
+        "in outside_read or outside_write.";
 
     public string Title(JsonObject arguments) =>
         (ToolBox.Flag(arguments, "background") ? "Start " : "Run ") + Shorten(ToolBox.Text(arguments, "command") ?? "?");
@@ -48,13 +65,34 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
         bool background = ToolBox.Flag(arguments, "background");
         if (background && jobs == null)
             throw new ToolException("Commands can't run in the background here.");
-        return new CommandPlan(command, folder(), timeout, background);
+        string here = folder();
+        return new CommandPlan(command, here, timeout, background, Folders(arguments, "outside_read", here),
+            Folders(arguments, "outside_write", here));
+    }
+
+    // The paths in the array `name` (strings), made full from `folder`.
+    private static IReadOnlyList<string> Folders(JsonObject arguments, string name, string folder)
+    {
+        if (arguments[name] is not JsonArray list)
+            return [];
+        var folders = new List<string>();
+        foreach (JsonNode? item in list) {
+            if (item is not JsonValue value || !value.TryGetValue(out string? path) || path.Trim().Length == 0)
+                throw new ToolException($"{name} is a list of folder paths.");
+            try {
+                folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(folder, path.Trim()))));
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) {
+                throw new ToolException($"{path} in {name} is not a valid path.");
+            }
+        }
+        return folders;
     }
 
     // Starts it in the background: the model gets the job id at once.
     public ToolResult Start(CommandPlan plan)
     {
-        Job job = jobs!.Start(plan.Command, plan.Folder, started => started.ForModel = true);
+        Job job = jobs!.Start(plan.Command, plan.Folder, started => started.ForModel = true, plan.Box);
         return new ToolResult($"Started job {job.Id} in the background. Read its output with command_output (id {job.Id}); " +
             "stop it with stop_command.", $"job {job.Id}", true);
     }
@@ -78,9 +116,9 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
         try {
             ShellRun run;
             if (jobs == null)
-                run = await Shell.RunAsync(plan.Command, plan.Folder, Said, timer.Token);
+                run = await Shell.RunAsync(plan.Command, plan.Folder, Said, timer.Token, sandbox: plan.Box);
             else {
-                ForegroundRun here = jobs.RunHere(plan.Command, plan.Folder, Said, job => job.ForModel = true);
+                ForegroundRun here = jobs.RunHere(plan.Command, plan.Folder, Said, job => job.ForModel = true, plan.Box);
                 using (timer.Token.Register(here.Stop))
                     await Task.WhenAny(here.Done, here.Moved);
                 if (here.Moved.IsCompleted)
@@ -101,7 +139,11 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
                 (said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)"), $"moved to job {moved.Id}", true);
         int lines = said.Length == 0 ? 0 : said.Split('\n').Length;
         string head = exitCode is { } code ? $"Exit code {code}." : $"Stopped: it was still running after {(int)plan.Timeout.TotalSeconds} s.";
+        if (plan.Box?.Shell is { } boxShell)
+            head = $"It ran in {boxShell.Name}, in the sandbox. " + head;
         string body = said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)";
+        if (plan.Box != null && exitCode != 0)
+            body += "\n" + SandboxHint;
         string summary = (exitCode is { } c ? $"exit {c}" : "timed out") + " · " + ReadFileTool.Plural(lines, "line");
         return new ToolResult(head + body, summary, exitCode == 0);
     }

@@ -34,6 +34,11 @@ internal static class Keys
     // The control char, or b with Ctrl (terminals that report keys whole).
     public static bool IsCtrlB(int key, int modifiers) =>
         key == CtrlB || ((key == 'b' || key == 'B') && (modifiers & Ctrl) != 0);
+
+    public const int CtrlS = 0x13;
+
+    public static bool IsCtrlS(int key, int modifiers) =>
+        key == CtrlS || ((key == 's' || key == 'S') && (modifiers & Ctrl) != 0);
 }
 
 internal static class Colors

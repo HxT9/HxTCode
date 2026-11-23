@@ -62,6 +62,13 @@ internal sealed class SettingsView
     private readonly long modes;
     private readonly long judgeUrl;
     private readonly long judgeModel;
+    // When the model's commands run in a sandbox, and whether they may use the network there.
+    private readonly long sandbox;
+    private readonly long sandboxNetwork;
+    // Which box (for every project but those set in settings.json), and a container's engine and image.
+    private readonly long sandboxKind;
+    private readonly long sandboxEngine;
+    private readonly long sandboxImage;
     private readonly long permissionButtons;
     private readonly long web;
     private readonly long searchProviders;
@@ -79,6 +86,8 @@ internal sealed class SettingsView
     // Endpoint, or a section with a choice and Save/Cancel (0 when the list shows).
     private long openSection;
     public bool SectionOpen => EndpointOpen || openSection != 0;
+    // Esc already said there are changes: the next one closes.
+    private bool warned;
 
     public event Action? Saved;
     // A style to show: the one picked in the Style section, or the saved one again when it closes.
@@ -191,7 +200,7 @@ internal sealed class SettingsView
             });
         notifyAfter = notifySeconds;
         (compact, compactChoice, compactButtons) = ChoiceSection("Auto-compact", Compaction.ChoiceNames(), multi: false);
-        long judgeUrlBox = 0, judgeModelBox = 0;
+        long judgeUrlBox = 0, judgeModelBox = 0, sandboxChoice = 0, networkChoice = 0, kindChoice = 0, engineBox = 0, imageBox = 0;
         (permissions, modes, permissionButtons) = ChoiceSection("Permissions: mode at startup (Shift+Tab changes it while chatting)",
             PermissionModes.Names, multi: false, panel => {
                 long note = tui.TextView(panel);
@@ -200,8 +209,26 @@ internal sealed class SettingsView
                 tui.AppendStyled(note, " Auto is experimental: a model judges each request; when it says no, isn't sure or fails, you are asked.", 0xD787FF);
                 judgeUrlBox = Field(panel, "Auto judge URL (empty: the chat's endpoint)");
                 judgeModelBox = Field(panel, "Auto judge model (empty: the chat's model)");
+                long title = tui.TextView(panel);
+                tui.SetSize(title, NativeMethods.SizeFit);
+                tui.SetFocusable(title, false);
+                tui.AppendStyled(title, " Sandbox for the model's commands (they see only the project and the folders you allow):", 0xD787FF);
+                sandboxChoice = tui.Choice(panel, false);
+                tui.SetSize(sandboxChoice, NativeMethods.SizeFit);
+                foreach (string name in SandboxModes.Names)
+                    tui.ChoiceAdd(sandboxChoice, name);
+                networkChoice = tui.Choice(panel, true);
+                tui.SetSize(networkChoice, NativeMethods.SizeFit);
+                tui.ChoiceAdd(networkChoice, "Network in the sandbox");
+                kindChoice = tui.Choice(panel, false);
+                tui.SetSize(kindChoice, NativeMethods.SizeFit);
+                foreach (string name in SandboxModes.KindNames)
+                    tui.ChoiceAdd(kindChoice, name);
+                engineBox = Field(panel, "Container engine (podman, docker or its path)");
+                imageBox = Field(panel, "Container image (one project's own: SandboxProjects in settings.json)");
             });
-        (judgeUrl, judgeModel) = (judgeUrlBox, judgeModelBox);
+        (judgeUrl, judgeModel, sandbox, sandboxNetwork) = (judgeUrlBox, judgeModelBox, sandboxChoice, networkChoice);
+        (sandboxKind, sandboxEngine, sandboxImage) = (kindChoice, engineBox, imageBox);
         long box = 0;
         (web, searchProviders, webButtons) = ChoiceSection("Web search", WebOptions.Names, multi: false, panel => {
             box = tui.TextBox(panel);
@@ -256,6 +283,7 @@ internal sealed class SettingsView
     {
         tui.SetVisible(root, visible);
         EndpointOpen = false;
+        warned = false;
         if (openSection != 0)
             tui.SetVisible(openSection, false);
         openSection = 0;
@@ -298,6 +326,11 @@ internal sealed class SettingsView
                 tui.ChoiceCheck(modes, (int)settings.Permissions.Mode);
                 tui.SetText(judgeUrl, settings.Permissions.JudgeUrl);
                 tui.SetText(judgeModel, settings.Permissions.JudgeModel);
+                tui.ChoiceCheck(sandbox, (int)settings.Permissions.Sandbox);
+                tui.ChoiceCheck(sandboxNetwork, 0, settings.Permissions.SandboxNetwork);
+                tui.ChoiceCheck(sandboxKind, (int)settings.Permissions.SandboxKind);
+                tui.SetText(sandboxEngine, settings.Permissions.SandboxEngine);
+                tui.SetText(sandboxImage, settings.Permissions.SandboxImage);
             }
             else if (e.Index == 6) {
                 Open(web, searchProviders);
@@ -326,7 +359,7 @@ internal sealed class SettingsView
             return true;
         }
         // Enter in a judge field empties it: put the text back.
-        if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel)) {
+        if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel || e.Handle == sandboxEngine || e.Handle == sandboxImage)) {
             tui.SetText(e.Handle, e.Text ?? "");
             return true;
         }
@@ -403,9 +436,84 @@ internal sealed class SettingsView
         return false;
     }
 
+    // Esc in a section with changes: the first one puts the focus on Save and says so (true); the next closes.
+    public bool HoldOnEscape()
+    {
+        if (!SectionOpen || warned || !HasChanges())
+            return false;
+        warned = true;
+        FocusSave();
+        tui.Toast("Not saved: Enter saves, Esc again closes without saving", 4000, palette.Warning);
+        return true;
+    }
+
+    // The open section's Save button gets the focus.
+    public void FocusSave()
+    {
+        if (SaveButtons() is not { } save)
+            return;
+        tui.ListSelect(save, 0);
+        tui.Focus(save);
+    }
+
+    private long? SaveButtons() =>
+        EndpointOpen ? buttons :
+        openSection == style ? styleButtons :
+        openSection == ui ? uiButtons :
+        openSection == notifications ? notifyButtons :
+        openSection == compact ? compactButtons :
+        openSection == permissions ? permissionButtons :
+        openSection == web ? webButtons : null;
+
+    // The first checked row of `choice` (of `count`), or `saved` when none is.
+    private int Picked(long choice, int count, int saved)
+    {
+        for (int i = 0; i < count; ++i)
+            if (tui.ChoiceChecked(choice, i))
+                return i;
+        return saved;
+    }
+
+    // True when Save in the open section would change the settings.
+    private bool HasChanges()
+    {
+        if (EndpointOpen) {
+            Stash();
+            string name = ChosenModel();
+            return drafts.Differ(settings, shownType) || TableChanges(name, null) is not { Count: 0 } ||
+                SamplingChanges(name, null) is not { Count: 0 };
+        }
+        if (openSection == style)
+            return Picked(styles, UiStyles.Listed.Length, UiStyles.Row(settings.Style)) != UiStyles.Row(settings.Style);
+        if (openSection == ui)
+            return Enumerable.Range(0, UiOptions.Names.Length).Any(i => tui.ChoiceChecked(uiOptions, i) != settings.Ui.Get(i));
+        if (openSection == notifications)
+            return Picked(notify, NotifyModes.Names.Length, (int)settings.Ui.Notify) != (int)settings.Ui.Notify ||
+                NotifyModes.Seconds(tui.GetText(notifyAfter), settings.Ui.NotifyAfterSeconds) != settings.Ui.NotifyAfterSeconds;
+        if (openSection == compact) {
+            int saved = Compaction.Choice(settings.Compact);
+            return Picked(compactChoice, Compaction.Percents.Length + 1, saved) != saved;
+        }
+        if (openSection == permissions) {
+            PermissionOptions saved = settings.Permissions;
+            string engineText = tui.GetText(sandboxEngine).Trim(), imageText = tui.GetText(sandboxImage).Trim();
+            return Picked(modes, PermissionModes.Names.Length, (int)saved.Mode) != (int)saved.Mode ||
+                tui.GetText(judgeUrl).Trim() != saved.JudgeUrl || tui.GetText(judgeModel).Trim() != saved.JudgeModel ||
+                Picked(sandbox, SandboxModes.Names.Length, (int)saved.Sandbox) != (int)saved.Sandbox ||
+                tui.ChoiceChecked(sandboxNetwork, 0) != saved.SandboxNetwork ||
+                Picked(sandboxKind, SandboxModes.KindNames.Length, (int)saved.SandboxKind) != (int)saved.SandboxKind ||
+                (engineText.Length > 0 && engineText != saved.SandboxEngine) || (imageText.Length > 0 && imageText != saved.SandboxImage);
+        }
+        if (openSection == web)
+            return Picked(searchProviders, WebOptions.Names.Length, (int)settings.Web.Search) != (int)settings.Web.Search ||
+                tui.GetText(searxngUrl).Trim() != settings.Web.SearxngUrl;
+        return false;
+    }
+
     private void OpenEndpoint()
     {
         EndpointOpen = true;
+        warned = false;
         tui.SetVisible(list, false);
         tui.SetVisible(endpoint, true);
         drafts = new ConnectionDrafts(settings);
@@ -500,6 +608,7 @@ internal sealed class SettingsView
     private void Open(long section, long choice)
     {
         openSection = section;
+        warned = false;
         tui.SetVisible(list, false);
         tui.SetVisible(section, true);
         tui.Focus(choice);
@@ -544,6 +653,17 @@ internal sealed class SettingsView
                 settings.Permissions.Mode = (PermissionMode)i;
         settings.Permissions.JudgeUrl = tui.GetText(judgeUrl).Trim();
         settings.Permissions.JudgeModel = tui.GetText(judgeModel).Trim();
+        for (int i = 0; i < SandboxModes.Names.Length; ++i)
+            if (tui.ChoiceChecked(sandbox, i))
+                settings.Permissions.Sandbox = (SandboxMode)i;
+        settings.Permissions.SandboxNetwork = tui.ChoiceChecked(sandboxNetwork, 0);
+        for (int i = 0; i < SandboxModes.KindNames.Length; ++i)
+            if (tui.ChoiceChecked(sandboxKind, i))
+                settings.Permissions.SandboxKind = (SandboxKind)i;
+        if (tui.GetText(sandboxEngine).Trim() is { Length: > 0 } engine)
+            settings.Permissions.SandboxEngine = engine;
+        if (tui.GetText(sandboxImage).Trim() is { Length: > 0 } image)
+            settings.Permissions.SandboxImage = image;
         Write();
     }
 
@@ -907,7 +1027,7 @@ internal sealed class SettingsView
 
     // What the table changes for `name`; empty when it shows another model or nothing. Null (with a toast
     // starting with `refused`) when a value isn't one its setting takes.
-    private System.Text.Json.Nodes.JsonObject? TableChanges(string name, string refused)
+    private System.Text.Json.Nodes.JsonObject? TableChanges(string name, string? refused)
     {
         if (shownType != ConnectionDrafts.ModelEngine || name.Length == 0 || name != optionsModel || optionRows.Count == 0)
             return [];
@@ -915,13 +1035,14 @@ internal sealed class SettingsView
         var changes = HxtModelEngineConnection.Changes(liveOptions.All, TypedOptions(optionRows), problems);
         if (problems.Count == 0)
             return changes;
-        tui.Toast($"{refused}. " + string.Join("; ", problems), 6000, palette.Error);
+        if (refused != null)
+            tui.Toast($"{refused}. " + string.Join("; ", problems), 6000, palette.Error);
         return null;
     }
 
     // What the sampling table changes for `name` (an empty box: the default); null, with a toast, for a
-    // value it doesn't take.
-    private System.Text.Json.Nodes.JsonObject? SamplingChanges(string name)
+    // value it doesn't take (no toast when `refused` is null).
+    private System.Text.Json.Nodes.JsonObject? SamplingChanges(string name, string? refused = "Not saved")
     {
         if (shownType != ConnectionDrafts.ModelEngine || name.Length == 0 || name != samplingModel || samplingRows.Count == 0)
             return [];
@@ -933,7 +1054,8 @@ internal sealed class SettingsView
         var changes = HxtModelEngineConnection.Changes([.. samplingRows.Select(r => r.Option)], typed, problems);
         if (problems.Count == 0)
             return changes;
-        tui.Toast("Not saved. " + string.Join("; ", problems), 6000, palette.Error);
+        if (refused != null)
+            tui.Toast($"{refused}. " + string.Join("; ", problems), 6000, palette.Error);
         return null;
     }
 

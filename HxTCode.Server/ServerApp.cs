@@ -58,6 +58,7 @@ public static class ServerApp
                 () => SearchProviders.From(settings.Web), () => settings.Connection);
             session.Permissions.Mode = settings.Permissions.Mode;
             session.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), session.Recent);
+            session.Permissions.Settings = () => settings.Permissions;
             session.AutoCompact = settings.Compact;
             mcp.Start();
             return (session, mcp);

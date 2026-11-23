@@ -69,6 +69,15 @@ public sealed class Workspace
             allowed.Add(RealPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))));
     }
 
+    // The folders allowed so far (where they really are).
+    public IReadOnlyList<string> AllowedFolders
+    {
+        get {
+            lock (allowed)
+                return allowed.ToList();
+        }
+    }
+
     public void Forget(string folder)
     {
         lock (allowed)

@@ -63,6 +63,7 @@ internal sealed class App : IDisposable
         savedMode = settings.Permissions.Mode;
         chat.PlanModeChanged += ShowMode;
         chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), agent.Recent);
+        chat.Permissions.Settings = () => settings.Permissions;
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
@@ -304,7 +305,10 @@ internal sealed class App : IDisposable
         if (inSettings) {
             if (settingsView.Handle(e))
                 return;
-            if (e.Type == EventType.Key && e.Key == Keys.Esc) {
+            if (e.Type == EventType.Key && Keys.IsCtrlS(e.Key, e.Modifiers))
+                settingsView.FocusSave();
+            // With changes, the first Esc goes to Save instead.
+            else if (e.Type == EventType.Key && e.Key == Keys.Esc && !settingsView.HoldOnEscape()) {
                 if (settingsView.SectionOpen)
                     settingsView.Show(true);
                 else

@@ -61,7 +61,10 @@ public sealed class Job
 
     // `running` is a command already going (moved from the foreground); null starts it here.
     internal void Start(Func<CancellationToken, Task<ShellRun>>? running = null) =>
-        Done = Task.Run(() => RunAsync(running ?? (cancel => Shell.RunAsync(Command, Folder, Append, cancel))));
+        Done = Task.Run(() => RunAsync(running ?? (cancel => Shell.RunAsync(Command, Folder, Append, cancel, sandbox: Box))));
+
+    // The box it runs in, if any.
+    internal ISandbox? Box { get; set; }
 
     private async Task RunAsync(Func<CancellationToken, Task<ShellRun>> running)
     {
@@ -248,13 +251,13 @@ public sealed class ForegroundRun
     // The job it became.
     public Task<Job> Moved => moved.Task;
 
-    internal ForegroundRun(string command, string folder, Action<string> output, Action<Job>? setUp)
+    internal ForegroundRun(string command, string folder, Action<string> output, Action<Job>? setUp, ISandbox? sandbox = null)
     {
         Command = command;
         Folder = folder;
         this.output = output;
         this.setUp = setUp;
-        Done = Shell.RunAsync(command, folder, Piece, stop.Token);
+        Done = Shell.RunAsync(command, folder, Piece, stop.Token, sandbox: sandbox);
     }
 
     private void Piece(string piece)
@@ -318,8 +321,12 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
 
     public int Running => All.Count(j => j.Running);
 
-    // `before` gets the job before it starts, to listen to all of its output.
-    public Job Start(string command, string folder, Action<Job>? before = null) => Add(command, folder, before, null);
+    // `before` gets the job before it starts, to listen to all of its output. With `sandbox`, it runs in that box.
+    public Job Start(string command, string folder, Action<Job>? before = null, ISandbox? sandbox = null) =>
+        Add(command, folder, job => {
+            job.Box = sandbox;
+            before?.Invoke(job);
+        }, null);
 
     private Job Add(string command, string folder, Action<Job>? before, Func<CancellationToken, Task<ShellRun>>? running)
     {
@@ -344,9 +351,9 @@ public sealed class Jobs(string? logFolder = null, int keep = Job.MaxKept)
 
     // Runs `command` where the caller waits for it, with `output` getting what it says, until Ctrl+B
     // (MoveToBackground) makes it a job; `moved` gets that job before it goes on.
-    public ForegroundRun RunHere(string command, string folder, Action<string> output, Action<Job>? moved = null)
+    public ForegroundRun RunHere(string command, string folder, Action<string> output, Action<Job>? moved = null, ISandbox? sandbox = null)
     {
-        var run = new ForegroundRun(command, folder, output, moved);
+        var run = new ForegroundRun(command, folder, output, moved, sandbox);
         lock (foreground)
             foreground.Add(run);
         run.Done.ContinueWith(_ => {

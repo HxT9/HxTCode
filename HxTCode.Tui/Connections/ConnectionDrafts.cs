@@ -33,6 +33,16 @@ public sealed class ConnectionDrafts
         settings.OtherConnections = drafts.Where((_, i) => i != type).Select(d => (IConnection)Copy(d, Fresh(TypeOf(d)))).ToList();
     }
 
+    // True when keeping `type` would change the settings: another type, or any type's URL, key, model or format.
+    public bool Differ(Settings settings, int type)
+    {
+        if (type != TypeOf(settings.Connection))
+            return true;
+        var saved = new ConnectionDrafts(settings);
+        return drafts.Zip(saved.drafts).Any(p => p.First.Url != p.Second.Url || p.First.ApiKey != p.Second.ApiKey ||
+            p.First.Model != p.Second.Model || p.First.ThinkingFormat != p.Second.ThinkingFormat);
+    }
+
     // A new connection of `type`, with its defaults.
     public static LocalOpenAiConnection Fresh(int type) => type switch {
         OpenRouter => new OpenRouterConnection(),

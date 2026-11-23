@@ -56,12 +56,40 @@ public sealed class UiOptions
     }
 }
 
+// One project's own box: its kind and container image (null: the usual ones).
+public sealed class ProjectSandbox
+{
+    public SandboxKind? Kind { get; set; }
+    public string? Image { get; set; }
+}
+
 // The mode HxTCode starts in, and Auto mode's judge (empty: the chat's own endpoint and model).
 public sealed class PermissionOptions
 {
     public PermissionMode Mode { get; set; } = PermissionMode.Normal;
     public string JudgeUrl { get; set; } = "";
     public string JudgeModel { get; set; } = "";
+    // When the model's commands run in a sandbox, whether they may use the network there, and folders
+    // outside the project always let in ("~/" is the home folder), to read or to change.
+    public SandboxMode Sandbox { get; set; } = SandboxMode.Auto;
+    public bool SandboxNetwork { get; set; } = true;
+    public List<string> SandboxRead { get; set; } = [];
+    public List<string> SandboxWrite { get; set; } = [];
+    // Which box, and for a container the engine and image; SandboxProjects overrides them for a project
+    // (by its folder).
+    public SandboxKind SandboxKind { get; set; } = SandboxKind.Native;
+    public string SandboxEngine { get; set; } = "podman";
+    public string SandboxImage { get; set; } = "mcr.microsoft.com/dotnet/sdk:10.0";
+    public Dictionary<string, ProjectSandbox> SandboxProjects { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // The box for the project in `folder`, and its container (used when the box is one).
+    public (SandboxKind Kind, ContainerBox Container) SandboxFor(string folder)
+    {
+        string key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        ProjectSandbox? own = SandboxProjects.FirstOrDefault(p => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(p.Key)), key,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)).Value;
+        return (own?.Kind ?? SandboxKind, new ContainerBox(SandboxEngine, own?.Image is { Length: > 0 } image ? image : SandboxImage));
+    }
 
     // Where the judge lives: the chat's connection, or the same kind with the judge's URL and model.
     // The chat's API key goes along only to the chat's own server.

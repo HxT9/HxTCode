@@ -60,6 +60,10 @@ public sealed class PermissionPolicy
 
     public IPermissionJudge? Judge { get; set; }
 
+    // The settings, read each time (a change in /settings counts): when commands run in a sandbox, and
+    // what it lets in. Null: never.
+    public Func<PermissionOptions>? Settings { get; set; }
+
     // Whether the Allow modes let this kind through without asking.
     public static bool Allows(PermissionMode mode, PermissionKind kind) => mode switch {
         PermissionMode.AllowReads => kind == PermissionKind.Read,

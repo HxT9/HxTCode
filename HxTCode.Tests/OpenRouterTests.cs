@@ -133,6 +133,22 @@ public class ConnectionDraftsTests
     }
 
     [Fact]
+    public void DraftsSayWhenTheyDifferFromTheSettings()
+    {
+        var settings = new Settings { Connection = new LocalOpenAiConnection { Url = "http://box:1", Model = "m" } };
+        var drafts = new ConnectionDrafts(settings);
+
+        Assert.False(drafts.Differ(settings, 0));
+        // Another type picked, or any type's draft changed.
+        Assert.True(drafts.Differ(settings, 1));
+        drafts[1].ApiKey = "sk-or-1";
+        Assert.True(drafts.Differ(settings, 0));
+        drafts[1].ApiKey = "";
+        drafts[0].ThinkingFormat = ThinkingFormat.Budget;
+        Assert.True(drafts.Differ(settings, 0));
+    }
+
+    [Fact]
     public void ChangingADraftLeavesTheSettingsAloneUntilKept()
     {
         var settings = new Settings { Connection = new LocalOpenAiConnection { ApiKey = "a" } };

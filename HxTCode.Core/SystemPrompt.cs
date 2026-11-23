@@ -36,6 +36,7 @@ public static class SystemPrompt
         (OperatingSystem.IsWindows() && !ShellProgram.Default.IsCmd
             ? "Unix commands (ls, grep, cat, sed) work there; write paths as C:/x/y (Windows programs don't know /c/x/y), and send nothing to nul (use /dev/null). "
             : OperatingSystem.IsWindows() ? "That's cmd, not bash: use dir, type, findstr, not ls, cat, grep. " : "") +
+        "When run_command's description says commands run in a sandbox, write them for the shell it names. " +
         "e.g. to build or run the tests; they run in the project folder (or where the user's last cd went), " +
         "the user approves each one, so just call it. Use read_file, glob and grep to look at files, not commands. " +
         "A command can't take input, and is stopped after 2 minutes unless you give a longer timeout. " +

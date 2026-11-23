@@ -10,8 +10,8 @@ namespace HxTCode;
 public sealed record ShellRun(string Command, string Output, int ExitCode, string Folder = "", string? EndedIn = null);
 
 // The shell commands run in. On Windows, Git Bash when it's there (models know bash best, and its ls,
-// grep, cat... work), else cmd; sh elsewhere.
-public sealed record ShellProgram(string Name, string Path, bool IsCmd)
+// grep, cat... work), else cmd; sh elsewhere. Posix: a Unix shell even on Windows (in a container).
+public sealed record ShellProgram(string Name, string Path, bool IsCmd, bool Posix = false)
 {
     public static ShellProgram Cmd { get; } =
         new("cmd.exe", Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe", true);
@@ -112,10 +112,11 @@ public static class Shell
     // comes (on a thread pool thread, one at a time), all of it; what's returned keeps the start and
     // the end when it's long. Stopping kills the command and everything it started.
     // `started` gets the shell's process once it runs. However HxTCode ends, the command ends with it.
+    // With `sandbox`, it runs in that box.
     public static async Task<ShellRun> RunAsync(string command, string folder, Action<string>? output = null,
-        CancellationToken cancel = default, Action<Process>? started = null, ShellProgram? shell = null)
+        CancellationToken cancel = default, Action<Process>? started = null, ShellProgram? shell = null, ISandbox? sandbox = null)
     {
-        shell ??= ShellProgram.Default;
+        shell ??= sandbox?.Shell ?? ShellProgram.Default;
         var start = new ProcessStartInfo {
             WorkingDirectory = folder,
             RedirectStandardInput = true,
@@ -139,7 +140,7 @@ public static class Shell
         }
         else {
             // Git Bash: pwd -W says C:/..., not /c/...; it opens the file fine with / in it.
-            bool windows = OperatingSystem.IsWindows();
+            bool windows = OperatingSystem.IsWindows() && !shell.Posix;
             if (windows) {
                 start.Environment["HXT_WHERE"] = whereFile.Replace('\\', '/');
                 // Windows programs get their arguments as typed: else "cmd /c x" or "taskkill /F" would
@@ -163,37 +164,61 @@ public static class Shell
         }
 
         string? endedIn = null;
-        using var process = new Process { StartInfo = start };
+        Process? process = null;
         using var group = new ProcessGroup();
         bool grouped = false;
-        process.OutputDataReceived += (_, e) => Got(e.Data);
-        process.ErrorDataReceived += (_, e) => Got(e.Data);
-        try {
-            process.Start();
+        void Ready(Process ready)
+        {
             // The outer jobs first: Windows nests a job only in one the process is in already.
-            KillOnClose.Add(process);
-            started?.Invoke(process);
-            grouped = group.Add(process);
-            process.StandardInput.Close();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
+            KillOnClose.Add(ready);
+            started?.Invoke(ready);
+            grouped = group.Add(ready);
+        }
+        try {
+            Task read = Task.CompletedTask;
+            if (sandbox != null)
+                process = sandbox.Start(start, [whereFile], Ready, Got, out read);
+            else
+                process = Start(start, Ready, Got);
             await process.WaitForExitAsync(cancel);
+            await read.WaitAsync(cancel);
         }
         catch (OperationCanceledException) {
             try {
-                if (!grouped || !group.Kill())
+                if (process != null && (!grouped || !group.Kill()))
                     process.Kill(entireProcessTree: true);
             }
             catch (InvalidOperationException) { }
+            process?.Dispose();
             throw;
         }
-
         finally {
-            ReadWhere(whereFile, out endedIn);
+            ReadWhere(whereFile, out endedIn, sandbox);
         }
 
-        lock (text)
-            return new ShellRun(command, text.ToString(), process.ExitCode, folder, endedIn);
+        using (process)
+            lock (text)
+                return new ShellRun(command, text.ToString(), process.ExitCode, folder, endedIn);
+    }
+
+    // Starts `start` as it is: `ready` gets the process once it runs, `line` its stdout and stderr lines.
+    internal static Process Start(ProcessStartInfo start, Action<Process> ready, Action<string?> line)
+    {
+        var process = new Process { StartInfo = start };
+        process.OutputDataReceived += (_, e) => line(e.Data);
+        process.ErrorDataReceived += (_, e) => line(e.Data);
+        try {
+            process.Start();
+            ready(process);
+            process.StandardInput.Close();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            return process;
+        }
+        catch {
+            process.Dispose();
+            throw;
+        }
     }
 
     // Output that may be long: its first and last `max / 2` characters, with a note where the rest was.
@@ -237,11 +262,14 @@ public static class Shell
     }
 
     // The folder the shell wrote down (empty when it never got there), and the file gone.
-    private static void ReadWhere(string file, out string? folder)
+    // A box says where its paths are on the host (null: only in the box, so unknown).
+    private static void ReadWhere(string file, out string? folder, ISandbox? sandbox = null)
     {
         folder = null;
         try {
             string written = File.ReadAllText(file).Trim();
+            if (written.Length > 0 && sandbox != null)
+                written = sandbox.ToHost(written) ?? "";
             if (written.Length > 0)
                 folder = Path.TrimEndingDirectorySeparator(OperatingSystem.IsWindows() ? Path.GetFullPath(written) : written);
         }

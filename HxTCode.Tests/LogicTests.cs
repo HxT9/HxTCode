@@ -1,4 +1,5 @@
 using HxTCode.Connections;
+using HxTCode.Native;
 using HxTCode.Tools;
 
 namespace HxTCode.Tests;
@@ -320,6 +321,18 @@ public sealed class ChatSessionToolTests : IDisposable
         Assert.Single(connection.Calls);
         Assert.Equal([ChunkKind.Text], chunks.Select(c => c.Kind));
     }
+}
+
+public class CtrlSTests
+{
+    [Theory]
+    [InlineData(0x13, 0, true)]
+    [InlineData('s', Keys.Ctrl, true)]
+    [InlineData('S', Keys.Ctrl, true)]
+    [InlineData('s', 0, false)]
+    [InlineData('s', Keys.Alt, false)]
+    public void CtrlSIsTheControlCharOrSWithCtrl(int key, int modifiers, bool expected) =>
+        Assert.Equal(expected, Keys.IsCtrlS(key, modifiers));
 }
 
 public class DoubleTapTests
