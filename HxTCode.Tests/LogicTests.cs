@@ -38,6 +38,16 @@ public class CommandTests
         Assert.Equal(["compact [focus]", "mcp [reload]"],
             Commands.All.Where(c => c.Arguments.Length > 0).Select(c => $"{c.Name} {c.Arguments}"));
 
+    // The values the "/" list offers after a command are ones it takes.
+    [Fact]
+    public void ArgumentChoicesAreOnesTheCommandTakes()
+    {
+        Assert.Equal(["reload"], Commands.Choices["mcp"]);
+        foreach (var (name, choices) in Commands.Choices)
+            foreach (string choice in choices)
+                Assert.NotEqual(Command.Unknown, Commands.Parse($"/{name} {choice}"));
+    }
+
     [Fact]
     public void EveryCommandParsesFromItsName()
     {

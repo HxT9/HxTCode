@@ -243,6 +243,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_completer_add_with_arguments", StringMarshalling = StringMarshalling.Utf8)]
     public static partial void CompleterAddWithArguments(nint app, CLong completer, string label, string arguments, string? description);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_completer_set_choices", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void CompleterSetChoices(nint app, CLong completer, string label, string choices);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_completer_clear")]
     public static partial void CompleterClear(nint app, CLong completer);
 

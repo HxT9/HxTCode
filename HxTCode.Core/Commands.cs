@@ -20,6 +20,10 @@ public static class Commands
         ("quit", "", "Leave (Ctrl+C)", Command.Quit),
     ];
 
+    // The values a command's first argument takes: after "/name " the list shows them, Tab puts one in.
+    public static readonly IReadOnlyDictionary<string, string[]> Choices =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { ["mcp"] = ["reload"] };
+
     // Other names for some commands (not in the list: the one they stand for says them).
     public static readonly IReadOnlyDictionary<string, Command> Aliases =
         new Dictionary<string, Command>(StringComparer.OrdinalIgnoreCase) { ["config"] = Command.Settings };

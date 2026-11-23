@@ -180,6 +180,9 @@ internal sealed unsafe class Tui : IDisposable
     // `arguments` ("[focus]") show dimmed after the label, and don't go in.
     public void CompleterAdd(long completer, string label, string arguments, string? description) =>
         NativeMethods.CompleterAddWithArguments(app, H(completer), label, arguments, description);
+    // What `label`'s first argument takes: after "/label " they show, filtered as typed; Tab puts one in.
+    public void CompleterChoices(long completer, string label, IEnumerable<string> choices) =>
+        NativeMethods.CompleterSetChoices(app, H(completer), label, string.Join('\n', choices));
     public void CompleterClear(long completer) => NativeMethods.CompleterClear(app, H(completer));
     public void CompleterSubmits(long completer, bool enabled) => NativeMethods.CompleterSetSubmit(app, H(completer), enabled ? 1 : 0);
 

@@ -952,6 +952,24 @@ void TextArea::updateCompleters(UiEvents* out)
             continue;
         }
         size_t start = tokenStart(*completer);
+        int entry = -1;
+        size_t wordStart = 0;
+        bool first = false;
+        if (start == std::u32string::npos && argumentsAt(*completer, entry, wordStart, first)) {
+            completer->dismissedAt = std::u32string::npos;
+            if (completer->argumentsDismissed) {
+                completer->active = false;
+                completer->visible = false;
+                continue;
+            }
+            completer->active = true;
+            completer->showArguments(entry, std::u32string_view(content).substr(wordStart, caret - wordStart), first);
+            continue;
+        }
+        completer->argumentsDismissed = false;
+        bool wasArguments = completer->argumentEntry >= 0;
+        completer->argumentEntry = -1;
+        completer->hinting = false;
         if (start == std::u32string::npos || start == completer->dismissedAt) {
             if (start == std::u32string::npos)
                 completer->dismissedAt = std::u32string::npos;
@@ -961,7 +979,7 @@ void TextArea::updateCompleters(UiEvents* out)
         }
 
         std::u32string query = content.substr(start + 1, caret - start - 1);
-        bool changed = !completer->active || query != completer->query();
+        bool changed = !completer->active || wasArguments || query != completer->query();
         completer->active = true;
         if (!changed)
             continue;
@@ -974,6 +992,24 @@ void TextArea::updateCompleters(UiEvents* out)
     }
 }
 
+bool TextArea::argumentsAt(const Completer& completer, int& entry, size_t& wordStart, bool& first) const
+{
+    if (!completer.startOnly || content.empty() || content[0] != completer.trigger)
+        return false;
+    size_t end = static_cast<size_t>(caret);
+    size_t space = content.find(U' ');
+    if (space == std::u32string::npos || space >= end || content.find(U'\n') < end)
+        return false;
+    entry = completer.argumentsOf(std::u32string_view(content).substr(1, space - 1));
+    if (entry < 0)
+        return false;
+    wordStart = end;
+    while (wordStart > space + 1 && content[wordStart - 1] != U' ')
+        --wordStart;
+    first = content.find_first_not_of(U' ', space) >= wordStart;
+    return true;
+}
+
 bool TextArea::completerKey(const TerminalEvent& event, UiEvents& out)
 {
     Completer* open = nullptr;
@@ -982,6 +1018,28 @@ bool TextArea::completerKey(const TerminalEvent& event, UiEvents& out)
             open = completer;
     if (!open || (event.modifiers & (Modifier::Ctrl | Modifier::Alt)))
         return false;
+
+    // A command's arguments: Up/Down/Tab pick among its choices (the hint row is only to read),
+    // Enter sends what's typed.
+    if (open->argumentEntry >= 0) {
+        switch (event.key) {
+        case Key::Up:
+        case Key::Down:
+            if (open->hinting)
+                return false;
+            open->select(open->selected() + (event.key == Key::Up ? -1 : 1));
+            return true;
+        case '\t':
+            accept(*open, false, out);
+            return true;
+        case 0x1B:
+            open->argumentsDismissed = true;
+            open->active = false;
+            open->visible = false;
+            return true;
+        }
+        return false;
+    }
 
     switch (event.key) {
     case Key::Up:
@@ -1009,6 +1067,20 @@ bool TextArea::completerKey(const TerminalEvent& event, UiEvents& out)
 
 void TextArea::accept(Completer& completer, bool andSubmit, UiEvents& out)
 {
+    if (completer.argumentEntry >= 0) {
+        int entry = -1;
+        size_t wordStart = 0;
+        bool first = false;
+        std::u32string choice = completer.hinting ? std::u32string() : completer.selectedLabel();
+        if (choice.empty() || !argumentsAt(completer, entry, wordStart, first))
+            return;
+        choice += U' ';
+        anchor = -1;
+        content.replace(wordStart, caret - wordStart, choice);
+        caret = static_cast<int>(wordStart + choice.size());
+        updateCompleters(&out);
+        return;
+    }
     size_t start = tokenStart(completer);
     std::u32string label = completer.selectedLabel();
     if (start == std::u32string::npos || label.empty())
@@ -1581,6 +1653,60 @@ void Completer::addEntry(std::string_view label, std::string_view description, s
     filter(currentQuery);
 }
 
+void Completer::setChoices(std::string_view label, const std::vector<std::string>& choices)
+{
+    std::u32string name = sanitize(label, true);
+    for (Entry& entry : entries)
+        if (entry.label == name) {
+            entry.choices.clear();
+            for (const std::string& choice : choices)
+                entry.choices.push_back(sanitize(choice, true));
+        }
+}
+
+int Completer::argumentsOf(std::u32string_view label) const
+{
+    for (int i = 0; i < entryCount(); ++i) {
+        const Entry& entry = entries[i];
+        if (entry.label.size() != label.size() || (entry.arguments.empty() && entry.choices.empty()))
+            continue;
+        bool same = true;
+        for (size_t k = 0; k < label.size() && same; ++k)
+            same = folded(entry.label[k]) == folded(label[k]);
+        if (same)
+            return i;
+    }
+    return -1;
+}
+
+void Completer::showArguments(int entry, std::u32string_view word, bool first)
+{
+    argumentEntry = entry;
+    currentQuery = word;
+    shown.clear();
+    items.clear();
+    std::vector<std::pair<int, size_t>> ranked;
+    const std::vector<std::u32string>& choices = entries[entry].choices;
+    if (first)
+        for (size_t i = 0; i < choices.size(); ++i)
+            if (int rank = matchRank(choices[i], word); rank >= 0)
+                ranked.push_back({ rank, i });
+    std::stable_sort(ranked.begin(), ranked.end(),
+        [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& [rank, index] : ranked) {
+        shown.push_back(entry);
+        items.push_back(choices[index]);
+    }
+    hinting = items.empty();
+    if (hinting) {
+        shown.push_back(entry);
+        items.push_back(entries[entry].label);
+    }
+    selection = hinting ? -1 : 0;
+    scroll = 0;
+    visible = active;
+}
+
 void Completer::clearEntries()
 {
     entries.clear();
@@ -1589,6 +1715,11 @@ void Completer::clearEntries()
 
 void Completer::filter(std::u32string_view query)
 {
+    if (argumentEntry >= 0 && argumentEntry < entryCount()) {
+        showArguments(argumentEntry, query, true);
+        return;
+    }
+    argumentEntry = -1;
     currentQuery = query;
     // Label matches by rank. Only when no label matches, descriptions that contain the query.
     std::vector<std::pair<int, int>> ranked;
@@ -1628,10 +1759,13 @@ void Completer::draw(Painter& painter, bool focused) const
 
     // Descriptions line up after the longest label (with its arguments) shown, but leave them half
     // the row at least.
+    // A command's choices show after its name ("/mcp reload"); its hint row like any entry.
+    bool choiceRows = argumentEntry >= 0 && !hinting;
     int labelWidth = 0;
     for (int index = 0; index < count(); ++index) {
-        const std::u32string& arguments = entries[shown[index]].arguments;
-        labelWidth = std::max(labelWidth, 1 + Unicode::width(items[index]) + (arguments.empty() ? 0 : 1 + Unicode::width(arguments)));
+        const Entry& entry = entries[shown[index]];
+        const std::u32string& after = choiceRows ? items[index] : entry.arguments;
+        labelWidth = std::max(labelWidth, 1 + Unicode::width(entry.label) + (after.empty() ? 0 : 1 + Unicode::width(after)));
     }
     int descriptionX = inner.x + 1 + std::min(labelWidth, inner.width / 2) + 2;
 
@@ -1650,19 +1784,28 @@ void Completer::draw(Painter& painter, bool focused) const
         mark.attrs |= Attr::Bold;
         p.put(inner.x + 1, y, trigger, mark);
 
-        const std::u32string& label = items[index];
-        matchRank(label, currentQuery, &hits);
-        int x = inner.x + 2;
-        for (size_t i = 0; i < label.size();) {
-            size_t next = Unicode::nextCluster(label, i);
-            bool hit = std::find(hits.begin(), hits.end(), i) != hits.end();
-            std::u32string_view cluster = std::u32string_view(label).substr(i, next - i);
-            p.put(x, y, cluster, hit ? mark : line);
-            x += Unicode::clusterWidth(cluster);
-            i = next;
-        }
+        // The matched letters stand out: the label's, or a choice's after it.
+        auto putMatched = [&](std::u32string_view text, int x, bool marked) {
+            if (marked)
+                matchRank(text, currentQuery, &hits);
+            else
+                hits.clear();
+            for (size_t i = 0; i < text.size();) {
+                size_t next = Unicode::nextCluster(text, i);
+                bool hit = std::find(hits.begin(), hits.end(), i) != hits.end();
+                std::u32string_view cluster = text.substr(i, next - i);
+                p.put(x, y, cluster, hit ? mark : line);
+                x += Unicode::clusterWidth(cluster);
+                i = next;
+            }
+            return x;
+        };
+        int x = putMatched(entries[shown[index]].label, inner.x + 2, argumentEntry < 0);
+        if (choiceRows)
+            x = putMatched(items[index], x + 1, true);
 
-        if (const std::u32string& arguments = entries[shown[index]].arguments; !arguments.empty() && x + 1 < inner.x + inner.width) {
+        if (const std::u32string& arguments = entries[shown[index]].arguments;
+            !choiceRows && !arguments.empty() && x + 1 < inner.x + inner.width) {
             Style dim = line;
             dim.attrs |= Attr::Dim;
             p.text(x + 1, y, Unicode::fit(arguments, inner.x + inner.width - x - 1), dim);

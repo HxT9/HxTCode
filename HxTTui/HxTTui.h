@@ -423,6 +423,9 @@ extern "C" {
 	HXTTUI_API void HxTTui_completer_add_with_arguments(HxTTuiApp* app, long completer, const char* label,
 		const char* arguments, const char* description);
 	HXTTUI_API void HxTTui_completer_clear(HxTTuiApp* app, long completer);
+	// The values the first argument of the entry `label` takes, one per line: after "/label " they show,
+	// filtered by the typed word, and Tab puts the pick in.
+	HXTTUI_API void HxTTui_completer_set_choices(HxTTuiApp* app, long completer, const char* label, const char* choices);
 	// 1: Enter puts the pick in and submits the text area at once (for commands).
 	HXTTUI_API void HxTTui_completer_set_submit(HxTTuiApp* app, long completer, int enabled);
 

@@ -339,6 +339,84 @@ public:
         Assert::IsFalse(p.commands->visible);
     }
 
+    // After "/command ", its arguments stay shown while they're typed; Enter sends what's typed.
+    TEST_METHOD(ArgumentsStayShownAfterTheCommand)
+    {
+        Prompt p;
+        p.commands->addEntry("compact", "Free context", "[focus]");
+        p.keys(U"/compact so");
+        Assert::IsTrue(p.commands->visible);
+        p.ui.render();
+        int y = p.commands->rect().y;
+        Assert::IsTrue(p.row(y).find(U"/compact [focus]") != std::u32string::npos);
+        Assert::IsTrue(p.row(y).find(U"Free context") != std::u32string::npos);
+
+        p.key('\t');
+        Assert::AreEqual(std::string("/compact so"), p.area->text());
+        p.key('\r');
+        Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Submit, "/compact so"));
+    }
+
+    // Arguments with set values: the typed word filters them, Tab puts the pick in.
+    TEST_METHOD(ArgumentChoicesFilterAndTabPutsThemIn)
+    {
+        Prompt p;
+        p.commands->addEntry("mcp", "MCP servers", "[reload]");
+        p.commands->setChoices("mcp", { "reload", "restart" });
+        p.keys(U"/mcp ");
+        Assert::AreEqual(2, p.commands->count());
+        p.ui.render();
+        int y = p.commands->rect().y;
+        Assert::IsTrue(p.row(y).find(U"/mcp reload") != std::u32string::npos);
+
+        p.keys(U"rel");
+        Assert::AreEqual(1, p.commands->count());
+        p.key('\t');
+        Assert::AreEqual(std::string("/mcp reload "), p.area->text());
+    }
+
+    // Typed after "/name" while the list shows: Tab picks the command, then its arguments show.
+    TEST_METHOD(TabOnACommandShowsItsArguments)
+    {
+        Prompt p;
+        p.commands->addEntry("mcp", "MCP servers", "[reload]");
+        p.commands->setChoices("mcp", { "reload" });
+        p.keys(U"/mc");
+        p.key('\t');
+        Assert::AreEqual(std::string("/mcp "), p.area->text());
+        Assert::IsTrue(p.commands->visible);
+        Assert::AreEqual(1, p.commands->count());
+    }
+
+    TEST_METHOD(NoArgumentsNothingShowsAfterTheCommand)
+    {
+        Prompt p;
+        p.keys(U"/help ");
+        Assert::IsFalse(p.commands->visible);
+    }
+
+    TEST_METHOD(EscHidesTheArgumentsUntilTheCommandIsLeft)
+    {
+        Prompt p;
+        p.commands->addEntry("compact", "Free context", "[focus]");
+        p.keys(U"/compact a");
+        p.key(0x1B);
+        Assert::IsFalse(p.commands->visible);
+        p.keys(U"b");
+        Assert::IsFalse(p.commands->visible);
+    }
+
+    // With only a hint showing, Up and Down are the text's (history).
+    TEST_METHOD(AHintLeavesUpAndDownToTheText)
+    {
+        Prompt p;
+        p.commands->addEntry("compact", "Free context", "[focus]");
+        p.keys(U"/compact a");
+        p.ui.render();
+        p.key(Key::Up);
+        Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Terminal, ""));
+    }
+
     TEST_METHOD(DownPicksTheNextOne)
     {
         Prompt p;

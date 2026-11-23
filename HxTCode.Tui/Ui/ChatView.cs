@@ -576,6 +576,8 @@ internal sealed class ChatView : IDisposable
         tui.CompleterClear(CommandPicker);
         foreach (var (name, arguments, description) in CustomCommands.Suggestions(custom))
             tui.CompleterAdd(CommandPicker, name, arguments, description);
+        foreach (var (name, choices) in Commands.Choices)
+            tui.CompleterChoices(CommandPicker, name, choices);
     }
 
     // A new style: the prompt box takes its colors and effect, and the messages are drawn again in

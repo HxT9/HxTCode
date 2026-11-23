@@ -891,6 +891,23 @@ void HxTTui_completer_clear(HxTTuiApp* app, long completer) {
 	}
 }
 
+void HxTTui_completer_set_choices(HxTTuiApp* app, long completer, const char* label, const char* choices) {
+	Completer* list = findAs<Completer>(app, completer);
+	if (!list || !label)
+		return;
+	std::vector<std::string> each;
+	std::string_view rest = choices ? choices : "";
+	while (!rest.empty()) {
+		size_t end = rest.find('\n');
+		std::string_view one = rest.substr(0, end);
+		if (!one.empty())
+			each.emplace_back(one);
+		rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+	}
+	list->setChoices(label, each);
+	app->ui.markDirty();
+}
+
 void HxTTui_completer_set_submit(HxTTuiApp* app, long completer, int enabled) {
 	if (Completer* list = findAs<Completer>(app, completer))
 		list->submitOnAccept = enabled != 0;

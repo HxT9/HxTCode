@@ -313,6 +313,9 @@ private:
     int viewTop(int caretRow) const;
     // Where the word `completer` completes starts (at its trigger), npos when the caret isn't in one.
     size_t tokenStart(const Completer& completer) const;
+    // The caret is in the arguments of "/name ...", a command `completer` has that takes some: its entry,
+    // where the word at the caret starts, and whether it's the first argument.
+    bool argumentsAt(const Completer& completer, int& entry, size_t& wordStart, bool& first) const;
     // Shows, filters or hides each completer for the word at the caret.
     void updateCompleters(UiEvents* out);
     // Up/Down/Tab/Enter/Esc while a completer is up.
@@ -392,6 +395,18 @@ public:
     int maxRows = 8;
 
     void addEntry(std::string_view label, std::string_view description = {}, std::string_view arguments = {});
+    // The values the entry's first argument takes: after "/label " they show, filtered by the word typed.
+    void setChoices(std::string_view label, const std::vector<std::string>& choices);
+    // The entry called `label` (ignoring case) if it takes arguments, else -1.
+    int argumentsOf(std::u32string_view label) const;
+    // After "/label ": the entry's argument choices matching `word` (when it's the first argument), or
+    // else one row with the entry and its arguments, as a hint.
+    void showArguments(int entry, std::u32string_view word, bool first);
+    // The entry whose arguments show (-1: the list of entries), and whether that's only the hint row.
+    int argumentEntry = -1;
+    bool hinting = false;
+    // Esc closed the arguments; they stay closed until the caret leaves the command's arguments.
+    bool argumentsDismissed = false;
     void clearEntries();
     int entryCount() const { return static_cast<int>(entries.size()); }
 
@@ -417,6 +432,7 @@ private:
         std::u32string label;
         std::u32string description;
         std::u32string arguments;
+        std::vector<std::u32string> choices;
     };
 
     std::vector<Entry> entries;
