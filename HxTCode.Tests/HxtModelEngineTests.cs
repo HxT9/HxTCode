@@ -282,6 +282,59 @@ public class HxtModelEngineTests
     private static Task Chat(HxtModelEngineConnection engine) =>
         Streams.Collect(engine.ChatAsync([new ChatMessage(ChatRole.User, "hi")]));
 
+    // Each chat request names its conversation (the session's id), so the engine can save that chat's cache.
+    [Fact]
+    public async Task ChatRequestsNameTheirConversation()
+    {
+        var (engine, handler) = Chatting(() => FakeHandler.Text("{\"id\":\"e\",\"loaded\":true}"));
+        var session = new ChatSession { Conversation = "abc" };
+
+        await Streams.Collect(session.SendAsync(engine, "hi"));
+        await Chat(engine);
+
+        var chats = handler.Requests.Where(r => r.Request.RequestUri!.AbsolutePath == "/v1/chat/completions").ToList();
+        Assert.Equal(["abc"], chats[0].Request.Headers.GetValues(HxtModelEngineConnection.ConversationHeader));
+        Assert.False(chats[1].Request.Headers.Contains(HxtModelEngineConnection.ConversationHeader));
+    }
+
+    // Other servers aren't told.
+    [Fact]
+    public async Task APlainServerIsNotToldTheConversation()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+        var server = new LocalOpenAiConnection(new HttpClient(handler)) { Url = "http://llama:8080", Model = "m" };
+
+        await Streams.Collect(new ChatSession { Conversation = "abc" }.SendAsync(server, "hi"));
+
+        Assert.False(handler.Requests[0].Request.Headers.Contains(HxtModelEngineConnection.ConversationHeader));
+    }
+
+    [Fact]
+    public async Task SavingTheCacheNamesTheConversation()
+    {
+        var (engine, handler) = Engine("{\"id\":\"qwen 3\",\"saved\":2}");
+
+        Assert.Equal(2, await engine.SaveCacheAsync("qwen 3", "abc"));
+
+        var (request, body) = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("http://engine:9000/v1/models/qwen%203/cache/save", request.RequestUri!.AbsoluteUri);
+        Assert.Equal("{\"conversation\":\"abc\"}", body);
+    }
+
+    // An id the engine never saw: its 400 says why.
+    [Fact]
+    public async Task AnUnknownConversationFailsWithTheEnginesReason()
+    {
+        var handler = new FakeHandler((_, _) => FakeHandler.Text("{\"error\":{\"message\":\"no request named the conversation 'abc'\"}}",
+            System.Net.HttpStatusCode.BadRequest));
+        var engine = new HxtModelEngineConnection(new HttpClient(handler)) { Url = "http://engine:9000" };
+
+        var e = await Assert.ThrowsAsync<ConnectionException>(() => engine.SaveCacheAsync("e", "abc"));
+        Assert.Equal(400, e.Status);
+        Assert.Contains("no request named the conversation 'abc'", e.Message);
+    }
+
     [Fact]
     public async Task OurSettingsAreSentInOneGoBeforeTheModelLoads()
     {

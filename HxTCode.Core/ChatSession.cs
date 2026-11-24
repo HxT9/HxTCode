@@ -31,6 +31,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     public Checkpoints? Checkpoints => checkpoints;
 
+    // The name its chat requests go by (the session's id), for a server that keeps each chat's cache.
+    public string? Conversation { get; init; }
+
     // Where a turn's first message lands in the saved history (the screen's entries, which a
     // compaction doesn't shorten): checkpoints are kept by it. Without it, its index in Messages.
     public Func<int>? HistoryIndex { get; set; }
@@ -244,7 +247,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 calls.Clear();
                 thinking.Clear();
                 thought = TimeSpan.Zero;
-                await foreach (ChatChunk chunk in connection.ChatAsync(Request(turn), tools?.Specs, cancel)) {
+                await foreach (ChatChunk chunk in connection.ChatAsync(Request(turn), tools?.Specs, Conversation, cancel)) {
                     if (chunk.Kind == ChunkKind.Stats) {
                         if (chunk.Stats is { } stats) {
                             live = stats;

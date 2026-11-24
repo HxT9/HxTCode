@@ -431,6 +431,33 @@ internal sealed class App : IDisposable
         });
     }
 
+    // /hxt_cache_context: the engine writes this chat's newest cache snapshot to its disk.
+    private void SaveEngineCache()
+    {
+        if (settings.Connection is not HxtModelEngineConnection engine) {
+            tui.Toast("/hxt_cache_context needs the HxT Model Engine endpoint (/settings)", 4000);
+            return;
+        }
+        string model = engine.Model, conversation = agent.SessionId;
+        tui.Toast("Saving the context cache...", 1500);
+        _ = Task.Run(async () => {
+            string text;
+            bool failed = false;
+            try {
+                int files = await engine.SaveCacheAsync(model, conversation);
+                text = files > 0 ? $"Context cache saved ({ReadFileTool.Plural(files, "file")})" : "Context cache: nothing new to save";
+            }
+            catch (ConnectionException e) {
+                failed = true;
+                text = $"Couldn't save the context cache: {e.Message}";
+            }
+            tui.Post(() => {
+                if (!closed)
+                    tui.Toast(text, 4000, failed ? UiStyles.PaletteOf(settings.Style).Error : Colors.Default);
+            });
+        });
+    }
+
     private void Submit(string text)
     {
         // While something runs, messages are queued; commands and "!" runs wait (they stay in the prompt).
@@ -483,6 +510,9 @@ internal sealed class App : IDisposable
             break;
         case Command.Memory:
             chat.OpenMemory();
+            break;
+        case Command.HxtCacheContext:
+            SaveEngineCache();
             break;
         case Command.Quit:
             leave();

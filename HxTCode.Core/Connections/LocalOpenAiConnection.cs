@@ -68,8 +68,11 @@ public class LocalOpenAiConnection : IOpenAiConnection
         return models;
     }
 
-    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
-        [EnumeratorCancellation] CancellationToken cancel = default)
+    public IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
+        CancellationToken cancel = default) => ChatAsync(messages, tools, null, cancel);
+
+    public async IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools,
+        string? conversation, [EnumeratorCancellation] CancellationToken cancel = default)
     {
         if (string.IsNullOrWhiteSpace(Model))
             throw new ConnectionException("No model chosen. Pick one in /settings.");
@@ -98,16 +101,17 @@ public class LocalOpenAiConnection : IOpenAiConnection
         JsonObject? thinking = ThinkingRefused ? null : ThinkingFields();
         foreach (var (name, value) in thinking ?? [])
             request[name] = value!.DeepClone();
+        IReadOnlyDictionary<string, string>? headers = conversation is { Length: > 0 } ? ConversationHeaders(conversation) : null;
         HttpResponseMessage sent;
         try {
-            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
+            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel, headers);
         }
         catch (ConnectionException e) when (e.Status == 400 && thinking != null) {
             // Not every server knows them: ask again without.
             foreach (var (name, _) in thinking)
                 request.Remove(name);
             ThinkingRefused = true;
-            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel);
+            sent = await Send(HttpMethod.Post, "/chat/completions", request, HttpCompletionOption.ResponseHeadersRead, cancel, headers);
         }
         using HttpResponseMessage response = sent;
         using Stream stream = await response.Content.ReadAsStreamAsync(cancel);
@@ -133,6 +137,9 @@ public class LocalOpenAiConnection : IOpenAiConnection
         foreach (ToolCall call in calls.Build())
             yield return ChatChunk.ToolUse(call);
     }
+
+    // The headers that tell a chat request which conversation it is part of; null: the server doesn't care.
+    protected virtual IReadOnlyDictionary<string, string>? ConversationHeaders(string conversation) => null;
 
     // Runs before each chat request.
     protected virtual Task BeforeChatAsync(CancellationToken cancel) => Task.CompletedTask;
@@ -217,7 +224,14 @@ public class LocalOpenAiConnection : IOpenAiConnection
         if (chunk?["timings"] is JsonObject t) {
             int cached = Count(t["cache_n"]);
             stats = new ChatStats(Count(t["prompt_n"]) + cached, cached, Count(t["predicted_n"]),
-                Number(t["prompt_per_second"]), Number(t["predicted_per_second"]));
+                Number(t["prompt_per_second"]), Number(t["predicted_per_second"]), OutputPerSecondNow: Number(t["predicted_per_second_now"]));
+        }
+        else if (chunk?["prompt_progress"] is JsonObject p) {
+            int total = Count(p["total"]), cached = Count(p["cache"]), processed = Count(p["processed"]);
+            // llama.cpp says no speed: the tokens read (not taken from the cache) over the time.
+            double speed = Number(p["tokens_per_second"]) is > 0 and var said ? said
+                : Number(p["time_ms"]) is > 0 and var ms ? Math.Max(0, processed - cached) * 1000 / ms : 0;
+            stats = new ChatStats(total, cached, 0, speed, 0, new PromptRead(processed, total));
         }
         else if (chunk?["usage"] is JsonObject u)
             stats = new ChatStats(Count(u["prompt_tokens"]), Count(u["prompt_tokens_details"]?["cached_tokens"]), Count(u["completion_tokens"]));
@@ -270,13 +284,15 @@ public class LocalOpenAiConnection : IOpenAiConnection
         error is JsonValue ? error.ToString() : error["message"]?.ToString() ?? error.ToJsonString();
 
     protected async Task<HttpResponseMessage> Send(HttpMethod method, string path, JsonNode? body,
-        HttpCompletionOption completion, CancellationToken cancel)
+        HttpCompletionOption completion, CancellationToken cancel, IReadOnlyDictionary<string, string>? headers = null)
     {
         string url = ApiRoot(Url) + path;
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
             throw new ConnectionException($"Not a valid URL: {Url}");
 
         using var request = Request(method, uri);
+        foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+            request.Headers.TryAddWithoutValidation(name, value);
         if (body != null)
             request.Content = new StringContent(body.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
 

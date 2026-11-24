@@ -1,6 +1,8 @@
+using HxTCode.Connections;
+
 namespace HxTCode;
 
-public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Thinking, Init, Memory, Quit, Unknown }
+public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Thinking, Init, Memory, HxtCacheContext, Quit, Unknown }
 
 public static class Commands
 {
@@ -17,12 +19,18 @@ public static class Commands
         ("thinking", "", "How hard the model thinks: off, low, medium, high", Command.Thinking),
         ("init", "", "Have the model write HXTCODE.md for this project", Command.Init),
         ("memory", "", "Memories and instructions files", Command.Memory),
+        ("hxt_cache_context", "", "HxT Model Engine: save this chat's context cache to the engine's disk, so it loads fast later",
+            Command.HxtCacheContext),
         ("quit", "", "Leave (Ctrl+C)", Command.Quit),
     ];
 
     // The values a command's first argument takes: after "/name " the list shows them, Tab puts one in.
     public static readonly IReadOnlyDictionary<string, string[]> Choices =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase) { ["mcp"] = ["reload"] };
+
+    // Commands only for one endpoint: the "/" list offers them only then.
+    public static bool Offered(string name, IConnection connection) =>
+        !name.Equals("hxt_cache_context", StringComparison.OrdinalIgnoreCase) || connection is HxtModelEngineConnection;
 
     // Other names for some commands (not in the list: the one they stand for says them).
     public static readonly IReadOnlyDictionary<string, Command> Aliases =

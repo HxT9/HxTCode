@@ -83,6 +83,22 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
     public async Task SetOptionsAsync(string model, JsonObject changes, CancellationToken cancel = default) =>
         (await Send(HttpMethod.Post, ModelPath(model, "options"), changes, HttpCompletionOption.ResponseContentRead, cancel)).Dispose();
 
+    // Each chat request names its conversation, so its cache can be saved by that name.
+    public const string ConversationHeader = "X-Conversation-Id";
+
+    protected override IReadOnlyDictionary<string, string>? ConversationHeaders(string conversation) =>
+        new Dictionary<string, string> { [ConversationHeader] = conversation };
+
+    // Writes the newest cache snapshot of `conversation` (the chat whose requests named it; null: the model's
+    // last prompt) to the engine's disk, so it loads fast later, after a restart too. How many files it wrote.
+    public async Task<int> SaveCacheAsync(string model, string? conversation, CancellationToken cancel = default)
+    {
+        JsonObject? body = conversation is { Length: > 0 } ? new JsonObject { ["conversation"] = conversation } : null;
+        using HttpResponseMessage response = await Send(HttpMethod.Post, ModelPath(model, "cache/save"), body,
+            HttpCompletionOption.ResponseContentRead, cancel);
+        return (await ReadJson(response, cancel))?["saved"] is JsonValue saved && saved.TryGetValue(out int files) ? files : 0;
+    }
+
     private static string ModelPath(string model, string what) => $"/models/{Uri.EscapeDataString(model)}/{what}";
 
     // The settings set in /settings, per model. The engine forgets them when a model unloads, so they are

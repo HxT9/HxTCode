@@ -23,8 +23,13 @@ public sealed record ToolResult(string Text, string Summary, bool Ok);
 public sealed record ToolSpec(string Name, string Description, JsonObject Parameters);
 
 // What the server said about a request so far: the prompt's tokens (cached ones included), the
-// answer's, and how fast each went (0 when it doesn't say).
-public sealed record ChatStats(int PromptTokens, int CachedTokens, int OutputTokens, double PromptPerSecond = 0, double OutputPerSecond = 0);
+// answer's, and how fast each went (0 when it doesn't say). Reading: while the prompt is still read, how far.
+// OutputPerSecondNow: the writing speed over the last moments (HxT Model Engine), OutputPerSecond the average.
+public sealed record ChatStats(int PromptTokens, int CachedTokens, int OutputTokens, double PromptPerSecond = 0, double OutputPerSecond = 0,
+    PromptRead? Reading = null, double OutputPerSecondNow = 0);
+
+// The prompt's tokens done so far (the cached ones included) of all of them.
+public sealed record PromptRead(int Processed, int Total);
 
 // Answer text, the model thinking out loud, a tool call, what a tool answered, the request's stats,
 // or an event that joined the turn, or a message the user typed while the answer ran, now joined in (Steer),
@@ -66,6 +71,11 @@ public interface IConnection
     // the model may ask for them: each ask comes as one ToolCall chunk once it has fully arrived.
     IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools = null,
         CancellationToken cancel = default);
+
+    // The same, as part of `conversation` (the session's id): a server that keeps each chat's cache by its
+    // name (HxT Model Engine) is told it; the others don't need it.
+    IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools, string? conversation,
+        CancellationToken cancel = default) => ChatAsync(messages, tools, cancel);
 
     // How many tokens the model's context holds, when the server says.
     Task<int?> ContextSizeAsync(CancellationToken cancel = default) => Task.FromResult<int?>(null);

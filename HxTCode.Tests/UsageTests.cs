@@ -17,6 +17,27 @@ public class UsageTextTests
     public void SpeedIsPrefillAndGeneration() =>
         Assert.Equal("[52 pp/270 tgs]", UsageText.Speed(new ChatStats(20, 7, 5, 52.4, 269.75)));
 
+    // While it writes, the speed now (when the server says it); under the finished answer, the average.
+    [Fact]
+    public void TheLiveSpeedIsTheOneNow()
+    {
+        var stats = new ChatStats(20, 7, 5, 52.4, 20.2, OutputPerSecondNow: 27.4);
+        Assert.Equal("[52 pp/27 tgs]", UsageText.Speed(stats, live: true));
+        Assert.Equal("[52 pp/20 tgs]", UsageText.Speed(stats));
+        Assert.Equal("[52 pp/20 tgs]", UsageText.Speed(stats with { OutputPerSecondNow = 0 }, live: true));
+    }
+
+    [Fact]
+    public void ReadingThePromptSaysHowFar()
+    {
+        Assert.Equal("Reading the prompt 46% · 1.2k/2.6k, 800 cached · 950 tok/s",
+            UsageText.Reading(new ChatStats(2600, 800, 0, 950.4, 0, new PromptRead(1200, 2600)), speed: true));
+        Assert.Equal("Reading the prompt 46% · 1.2k/2.6k, 800 cached",
+            UsageText.Reading(new ChatStats(2600, 800, 0, 950.4, 0, new PromptRead(1200, 2600)), speed: false));
+        Assert.Equal("Reading the prompt 0% · 0/500",
+            UsageText.Reading(new ChatStats(500, 0, 0, 0, 0, new PromptRead(0, 500)), speed: true));
+    }
+
     [Fact]
     public void ContextIsUsedOverMax()
     {

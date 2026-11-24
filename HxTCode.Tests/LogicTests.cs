@@ -14,6 +14,7 @@ public class CommandTests
     [InlineData("/quit", Command.Quit)]
     [InlineData("/init", Command.Init)]
     [InlineData("/memory", Command.Memory)]
+    [InlineData("/hxt_cache_context", Command.HxtCacheContext)]
     [InlineData("/config", Command.Settings)]
     [InlineData("/CONFIG", Command.Settings)]
     [InlineData("/config x", Command.Unknown)]
@@ -46,6 +47,15 @@ public class CommandTests
         foreach (var (name, choices) in Commands.Choices)
             foreach (string choice in choices)
                 Assert.NotEqual(Command.Unknown, Commands.Parse($"/{name} {choice}"));
+    }
+
+    // /hxt_cache_context is offered only with the HxT Model Engine; the rest always.
+    [Fact]
+    public void EngineCommandsAreOfferedOnlyWithTheEngine()
+    {
+        Assert.True(Commands.Offered("hxt_cache_context", new HxtModelEngineConnection()));
+        Assert.False(Commands.Offered("hxt_cache_context", new LocalOpenAiConnection()));
+        Assert.True(Commands.Offered("help", new LocalOpenAiConnection()));
     }
 
     [Fact]

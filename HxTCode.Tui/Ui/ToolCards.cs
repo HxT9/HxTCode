@@ -51,6 +51,28 @@ internal static class ToolCards
     private static string Span(TimeSpan span) => span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds}s"
         : span.Seconds == 0 ? $"{(int)span.TotalMinutes}m" : $"{(int)span.TotalMinutes}m {span.Seconds}s";
 
+    // What a call asks, for its card while it runs: "name: value" a line each (newlines as ⏎, long values
+    // cut to `width`), at most `rows` lines and then how many more. Arguments that aren't an object show as they are.
+    public static IReadOnlyList<string> Request(string arguments, int rows = 8, int width = 160)
+    {
+        static string Cut(string text, int width) =>
+            (text = text.ReplaceLineEndings(" ⏎ ")).Length > width ? text[..(width - 1)] + "…" : text;
+        JsonNode? parsed = null;
+        try {
+            parsed = arguments.Trim().Length > 0 ? JsonNode.Parse(arguments) : null;
+        }
+        catch (JsonException) {
+            return [Cut(arguments.Trim(), width)];
+        }
+        if (parsed is not JsonObject fields)
+            return parsed == null ? [] : [Cut(parsed.ToJsonString(), width)];
+        var lines = fields.Take(rows).Select(field => Cut(field.Key + ": " + (field.Value is JsonValue value &&
+            value.TryGetValue(out string? text) ? text : field.Value?.ToJsonString() ?? "null"), width)).ToList();
+        if (fields.Count > rows)
+            lines.Add($"… +{fields.Count - rows} more");
+        return lines;
+    }
+
     // The timeout run_command gives the command, as it works it out.
     public static TimeSpan Timeout(ToolCall call)
     {

@@ -30,8 +30,19 @@ public static class UsageText
         };
     }
 
-    public static string Speed(ChatStats stats) =>
-        $"[{Math.Round(stats.PromptPerSecond):0} pp/{Math.Round(stats.OutputPerSecond):0} tgs]";
+    // `live`: the writing speed now, when the server says it (else the average so far).
+    public static string Speed(ChatStats stats, bool live = false) =>
+        $"[{Math.Round(stats.PromptPerSecond):0} pp/{Math.Round(live && stats.OutputPerSecondNow > 0 ? stats.OutputPerSecondNow : stats.OutputPerSecond):0} tgs]";
+
+    // "Reading the prompt 46% · 1.2k/2.6k, 800 cached · 950 tok/s" (the speed when `speed`).
+    public static string Reading(ChatStats stats, bool speed)
+    {
+        PromptRead read = stats.Reading ?? new PromptRead(stats.PromptTokens, stats.PromptTokens);
+        int percent = read.Total > 0 ? (int)(100L * read.Processed / read.Total) : 100;
+        return $"Reading the prompt {percent}% · {Count(read.Processed)}/{Count(read.Total)}" +
+            (stats.CachedTokens > 0 ? $", {Count(stats.CachedTokens)} cached" : "") +
+            (speed && stats.PromptPerSecond > 0 ? $" · {Math.Round(stats.PromptPerSecond):0} tok/s" : "");
+    }
 
     public static string Context(int used, int? max) => max is { } m ? $"{Count(used)}/{Count(m)}" : Count(used);
 

@@ -38,8 +38,8 @@ internal sealed class ChatView : IDisposable
     // The "!command" on screen, and its hint while it runs.
     private ShellBox? shellBox;
     private long shellHint;
-    // The question in the picker.
-    private int asking;
+    // The session's questions: the one in the picker, and those that wait (one is open, or the chat is hidden).
+    private readonly QuestionQueue questions = new();
     // What a pick in the open picker does.
     private Action<int>? onPick;
 
@@ -318,11 +318,16 @@ internal sealed class ChatView : IDisposable
             PlanModeChanged?.Invoke();
             break;
         case QuestionAsked question:
-            Ask(question);
+            if (questions.Came(question, shown))
+                Ask(question);
+            else if (!shown)
+                tui.Toast("A question waits in the chat", 3000);
             break;
         case QuestionClosed closed:
-            if (asking == closed.Id && PickerAsks)
+            if (questions.Open?.Id == closed.Id && PickerAsks)
                 ClosePicker();
+            else
+                questions.Closed(closed.Id);
             break;
         case Notice notice:
             tui.Toast(notice.Text, notice.Millis, notice.Tone == Tone.Plain ? Colors.Default : ToneColor(notice.Tone));
@@ -574,7 +579,7 @@ internal sealed class ChatView : IDisposable
     public void FillCommands(IReadOnlyList<CustomCommand> custom)
     {
         tui.CompleterClear(CommandPicker);
-        foreach (var (name, arguments, description) in CustomCommands.Suggestions(custom))
+        foreach (var (name, arguments, description) in CustomCommands.Suggestions(custom).Where(c => Commands.Offered(c.Name, connection())))
             tui.CompleterAdd(CommandPicker, name, arguments, description);
         foreach (var (name, choices) in Commands.Choices)
             tui.CompleterChoices(CommandPicker, name, choices);
@@ -614,6 +619,8 @@ internal sealed class ChatView : IDisposable
 
     public void Show(bool visible)
     {
+        // A question on screen isn't answered by this: it waits, and shows again once the chat does.
+        questions.Hide();
         ClosePicker();
         tui.SetVisible(Log, visible && viewing == null);
         tui.SetVisible(agentLog, visible && viewing != null);
@@ -624,8 +631,16 @@ internal sealed class ChatView : IDisposable
         tui.SetVisible(JobBar, visible && background.Count > 0);
         tui.SetVisible(Spinner, visible && Streaming);
         ShowTodos(todoItems, turnOver: !Streaming);
-        if (visible)
+        if (visible) {
             tui.Focus(Prompt);
+            AskNext();
+        }
+    }
+
+    private void AskNext()
+    {
+        if (shown && !PickerAsks && questions.Next() is { } next)
+            Ask(next);
     }
 
     // While something runs, the message waits in the queue (shown dimmed under the chat) and goes in
@@ -1087,8 +1102,18 @@ internal sealed class ChatView : IDisposable
             tui.SetFocusable(card, false);
             string? command = ForegroundCommand(call);
             tools[call.Id] = new Card(card, title, call.Name) { Command = command != null, Timeout = command != null ? ToolCards.Timeout(call) : default };
-            if (command == null)
+            if (command == null) {
+                // It opens at once: what was asked (a change's diff says it), and a line until the result comes.
+                if (!ToolCards.ShowsDiff(call.Name) && ToolCards.Request(call.Arguments) is { Count: > 0 } request) {
+                    long asked = tui.TextView(card);
+                    tui.SetFocusable(asked, false);
+                    tui.AppendStyled(asked, string.Join("\n", request), palette.Dim);
+                }
+                tools[call.Id].Output = tui.TextView(card);
+                tui.SetFocusable(tools[call.Id].Output, false);
+                tui.AppendStyled(tools[call.Id].Output, "… waiting for the result", palette.Dim, Dim);
                 return;
+            }
             tui.SetTitle(card, Running(tools[call.Id]));
             if (live)
                 ticker ??= new Timer(_ => tui.Post(Tick), null, 1000, 1000);
@@ -1189,6 +1214,9 @@ internal sealed class ChatView : IDisposable
                 card.Output = tui.TextView(card.View);
                 tui.SetFocusable(card.Output, false);
             }
+            // The first piece takes the waiting line's place.
+            else if (card.Shown == 0 && !card.Command)
+                tui.SetText(card.Output, "");
             // The newline goes before the next line, not after this one: no empty row at the end.
             string text = card.Shown + piece.Length > LiveChars ? "… (more output)" : piece.EndsWith('\n') ? piece[..^1] : piece;
             tui.AppendStyled(card.Output, (card.Shown > 0 ? "\n" : "") + text, palette.Dim);
@@ -1259,6 +1287,8 @@ internal sealed class ChatView : IDisposable
                     tui.Destroy(card.Hint);
                 if (card.Command)
                     tui.Expand(card.View, false);
+                else if (card.Shown == 0 && card.Output != 0)
+                    tui.SetText(card.Output, "");
                 tui.SetTitle(card.View, $"✗ {card.Title} · stopped");
             }
             tools.Clear();
@@ -1302,15 +1332,18 @@ internal sealed class ChatView : IDisposable
     private void ShowUsage(ChatUsage usage)
     {
         Usage = usage;
-        if (usage.Live != null)
+        // The prompt's progress isn't a speed for the note under the answer.
+        if (usage.Live is { Reading: null })
             lastSpeed = usage.Live;
         if (working != null)
             tui.SetText(Spinner, Processing(usage.Live));
         UsageChanged?.Invoke();
     }
 
+    // While the prompt is read (when the server says how far): that; then the speeds as it writes.
     private string Processing(ChatStats? live) =>
-        (working ?? "Processing...") + (ShowSpeed && live != null ? " " + UsageText.Speed(live) : "") + " (Esc to stop)";
+        (live?.Reading != null ? UsageText.Reading(live, ShowSpeed)
+            : (working ?? "Processing...") + (ShowSpeed && live != null ? " " + UsageText.Speed(live, live: true) : "")) + " (Esc to stop)";
 
     // A new conversation on screen (cleared, resumed, gone back): drawn the way it looked when it streamed.
     private void ShowReset(IReadOnlyList<SessionEntry> saved)
@@ -1671,16 +1704,17 @@ internal sealed class ChatView : IDisposable
         // Questions go above the prompt: a list open in the job bar's place closes.
         if (atBottom)
             ClosePicker();
-        OpenPicker(question.Title, question.Rows, 0,
-            index => {
-                Closed();
-                agent.Answer(question.Id, index);
-            },
-            () => {
-                Closed();
-                agent.Answer(question.Id, -1);
-            });
-        asking = question.Id;
+        void Answer(int row)
+        {
+            Closed();
+            // Put back to wait (the chat hid): no answer yet.
+            if (questions.IsWaiting(question.Id))
+                return;
+            questions.Closed(question.Id);
+            agent.Answer(question.Id, row);
+            AskNext();
+        }
+        OpenPicker(question.Title, question.Rows, 0, Answer, () => Answer(-1));
         PickerAsks = true;
         // The focus stays in it, whatever is clicked.
         tui.SetModal(Picker);

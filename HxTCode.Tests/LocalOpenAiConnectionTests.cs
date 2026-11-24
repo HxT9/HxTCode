@@ -122,6 +122,48 @@ public class LocalOpenAiConnectionTests
         Assert.Equal(new ChatStats(20, 7, 5, 52.5, 269.75), stats);
     }
 
+    // HxT Model Engine also says the speed over the last moments.
+    [Fact]
+    public void StreamLineCarriesTheSpeedNow()
+    {
+        const string line = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}],\"timings\":{\"cache_n\":0,\"prompt_n\":10," +
+            "\"prompt_per_second\":500,\"predicted_n\":40,\"predicted_per_second\":20.5,\"predicted_per_second_now\":27.25}}";
+
+        LocalOpenAiConnection.ParseStreamLine(line, out _, out ChatStats? stats);
+
+        Assert.Equal(new ChatStats(10, 0, 40, 500, 20.5, OutputPerSecondNow: 27.25), stats);
+    }
+
+    // A chunk with no choices (the prompt's progress) carries no text, and doesn't break.
+    [Fact]
+    public void AChunkWithEmptyChoicesHasNoText() =>
+        Assert.Equal((null, null, null), LocalOpenAiConnection.ParseStreamLine(
+            "data: {\"choices\":[],\"prompt_progress\":{\"total\":10,\"cache\":0,\"processed\":5,\"time_ms\":1}}", out _));
+
+    // While the prompt is read (HxT Model Engine, llama.cpp): how far it is, cached tokens counted in.
+    [Fact]
+    public void StreamLineCarriesPromptProgress()
+    {
+        const string line = "data: {\"choices\":[],\"prompt_progress\":{\"total\":2600,\"cache\":800,\"processed\":1200," +
+            "\"time_ms\":500,\"tokens_per_second\":800}}";
+
+        LocalOpenAiConnection.ParseStreamLine(line, out _, out ChatStats? stats);
+
+        Assert.Equal(new ChatStats(2600, 800, 0, 800, 0, new PromptRead(1200, 2600)), stats);
+    }
+
+    // llama.cpp says no speed: it comes from the time and the tokens read (not the cached ones).
+    [Fact]
+    public void PromptProgressWithoutASpeedGetsOneFromItsTime()
+    {
+        const string line = "data: {\"choices\":[],\"prompt_progress\":{\"total\":1000,\"cache\":200,\"processed\":600,\"time_ms\":200}}";
+
+        LocalOpenAiConnection.ParseStreamLine(line, out _, out ChatStats? stats);
+
+        Assert.Equal(2000, stats!.PromptPerSecond);
+        Assert.Equal(new PromptRead(600, 1000), stats.Reading);
+    }
+
     [Fact]
     public void StreamLineCarriesOpenAiUsage()
     {

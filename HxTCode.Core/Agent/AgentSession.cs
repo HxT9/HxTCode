@@ -478,7 +478,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
         // Built again for each session, so changed instructions, memories and MCP servers count.
         string systemPrompt = SystemPrompt.Build(workspace.Root, Instructions.Find(workspace.Root, Instructions.UserFolder), memories,
             mcp.Servers.Count > 0);
-        var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id)));
+        var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id))) { Conversation = id };
         created.HistoryIndex = () => entries.Count;
         created.CheckpointFailed += error => Notice($"Couldn't save a checkpoint: {error}", Tone.Error, 4000);
         created.Added += entry => {

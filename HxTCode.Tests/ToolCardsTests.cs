@@ -65,4 +65,25 @@ public class ToolCardsTests
         Assert.Equal(Tools.CommandTool.MaxTimeout, ToolCards.Timeout(new ToolCall("c", "run_command", "{\"command\":\"x\",\"timeout\":99999}")));
         Assert.Equal(Tools.CommandTool.DefaultTimeout, ToolCards.Timeout(new ToolCall("c", "run_command", "not json")));
     }
+
+    [Fact]
+    public void TheRequestShowsANameAndValueALine()
+    {
+        Assert.Equal(["query: cats ⏎ dogs", "limit: 5", "tags: [\"a\",\"b\"]"],
+            ToolCards.Request("{\"query\":\"cats\\ndogs\",\"limit\":5,\"tags\":[\"a\",\"b\"]}"));
+        Assert.Empty(ToolCards.Request("{}"));
+        Assert.Empty(ToolCards.Request(""));
+        Assert.Equal(["not json"], ToolCards.Request("not json"));
+    }
+
+    [Fact]
+    public void ALongRequestIsCut()
+    {
+        string many = "{" + string.Join(",", Enumerable.Range(1, 10).Select(i => $"\"k{i}\":{i}")) + "}";
+        var lines = ToolCards.Request(many, rows: 3);
+        Assert.Equal(["k1: 1", "k2: 2", "k3: 3", "… +7 more"], lines);
+
+        string wide = ToolCards.Request("{\"text\":\"" + new string('x', 500) + "\"}", width: 20).Single();
+        Assert.Equal("text: " + new string('x', 13) + "…", wide);
+    }
 }
