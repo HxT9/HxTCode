@@ -151,6 +151,8 @@ public sealed class Settings
     public UiStyle Style { get; set; } = UiStyle.Classic;
     public UiOptions Ui { get; set; } = new();
     public CompactOptions Compact { get; set; } = new();
+    // Tool steps one prompt may take (0: no limit).
+    public int ToolSteps { get; set; } = ChatSession.DefaultMaxSteps;
     public PermissionOptions Permissions { get; set; } = new();
     public WebOptions Web { get; set; } = new();
     public ServerOptions Server { get; set; } = new();

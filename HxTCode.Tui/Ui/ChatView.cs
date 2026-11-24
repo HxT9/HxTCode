@@ -799,11 +799,14 @@ internal sealed class ChatView : IDisposable
                 TodoStatus.Completed => (palette.Dim, Dim | Strike),
                 _ => (Colors.Default, 0),
             };
-            tui.AppendStyled(todoView, (i > 0 ? "\n" : "") + line, color, attrs);
+            // An empty row above, so the list stands apart from what is over it.
+            tui.AppendStyled(todoView, "\n" + line, color, attrs);
         }
         if (more > 0)
             tui.AppendStyled(todoView, $"\n   … {more} more", palette.Dim, Dim);
-        tui.SetSize(todoView, shown.Count + (more > 0 ? 1 : 0));
+        // And one below, before the prompt.
+        tui.AppendStyled(todoView, "\n ", Colors.Default, 0);
+        tui.SetSize(todoView, shown.Count + (more > 0 ? 1 : 0) + 2);
     }
 
     // The queued messages on screen, oldest first, like the session's queue.

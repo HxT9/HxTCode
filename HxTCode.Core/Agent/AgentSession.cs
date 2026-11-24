@@ -116,6 +116,8 @@ public sealed class AgentSession : IAgentSession, IDisposable
     // The model's context size once known, and when to compact before a prompt.
     public int? ContextSize { get; set; }
     public CompactOptions AutoCompact { get; set; } = new();
+    // Tool steps one prompt may take (0: no limit).
+    public int ToolSteps { get; set; } = ChatSession.DefaultMaxSteps;
 
     // The mode that lets tools go on without asking (Shift+Tab), and Auto mode's judge.
     public PermissionPolicy Permissions => tools.Policy;
@@ -226,6 +228,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
         Emit(new Working("Processing..."));
         Emit(new WorkStarted());
         ChatSession talking = session;
+        talking.MaxSteps = ToolSteps;
         _ = Task.Run(async () => {
             string? error = null;
             bool stopped = false;

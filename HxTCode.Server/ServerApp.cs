@@ -60,6 +60,7 @@ public static class ServerApp
             session.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), session.Recent);
             session.Permissions.Settings = () => settings.Permissions;
             session.AutoCompact = settings.Compact;
+            session.ToolSteps = settings.ToolSteps;
             mcp.Start();
             return (session, mcp);
         };

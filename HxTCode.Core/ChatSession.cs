@@ -13,8 +13,9 @@ namespace HxTCode;
 // with the index of the user's message that started the turn.
 public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = null, Checkpoints? checkpoints = null)
 {
-    // One prompt can't keep the model busy forever.
-    public const int MaxSteps = 25;
+    // One prompt can't keep the model busy forever: at most this many tool steps (0: no limit).
+    public const int DefaultMaxSteps = 100;
+    public int MaxSteps { get; set; } = DefaultMaxSteps;
 
     // What the model said when the user stopped it before it said anything.
     public const string StoppedBeforeAnswering = "(stopped by the user before answering)";
@@ -292,7 +293,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                         break;
                     continue;
                 }
-                if (step + 1 >= MaxSteps) {
+                if (MaxSteps > 0 && step + 1 >= MaxSteps) {
                     AnswerUnrun(turn, $"Not run: the {MaxSteps} tool step limit for one prompt was reached.");
                     const string limit = "\n\n(stopped: too many tool steps for one prompt)";
                     turn.Add(new ChatMessage(ChatRole.Assistant, limit.Trim()));

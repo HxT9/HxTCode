@@ -152,6 +152,7 @@ internal sealed class App : IDisposable
         ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
         agent.AutoCompact = settings.Compact;
+        agent.ToolSteps = settings.ToolSteps;
         tui.SetVisible(tokens, settings.Ui.ShowTokens);
         ShowStatus();
     }

@@ -7,7 +7,7 @@ namespace HxTCode.Ui;
 // /settings: a list of sections; Enter opens one, Esc goes back.
 internal sealed class SettingsView
 {
-    private static readonly string[] Sections = ["Endpoint and Model", "Style", "UI", "Notifications", "Auto-compact", "Permissions", "Web search"];
+    private static readonly string[] Sections = ["Endpoint and Model", "Style", "UI", "Notifications", "Auto-compact and tool steps", "Permissions", "Web search"];
 
     private readonly Tui tui;
     private readonly Settings settings;
@@ -57,6 +57,7 @@ internal sealed class SettingsView
     private readonly long compact;
     private readonly long compactChoice;
     private readonly long compactButtons;
+    private readonly long steps;
     // The mode at startup, and Auto mode's judge.
     private readonly long permissions;
     private readonly long modes;
@@ -199,7 +200,18 @@ internal sealed class SettingsView
                 tui.SetTitle(notifySeconds, "Long means more than (seconds)");
             });
         notifyAfter = notifySeconds;
-        (compact, compactChoice, compactButtons) = ChoiceSection("Auto-compact", Compaction.ChoiceNames(), multi: false);
+        long stepsChoice = 0;
+        (compact, compactChoice, compactButtons) = ChoiceSection("Auto-compact and tool steps", Compaction.ChoiceNames(), multi: false, panel => {
+            long title = tui.TextView(panel);
+            tui.SetSize(title, NativeMethods.SizeFit);
+            tui.SetFocusable(title, false);
+            tui.AppendStyled(title, " Tool steps one prompt may take (then the model is stopped):", 0xD787FF);
+            stepsChoice = tui.Choice(panel, false);
+            tui.SetSize(stepsChoice, NativeMethods.SizeFit);
+            foreach (string name in StepLimits.ChoiceNames())
+                tui.ChoiceAdd(stepsChoice, name);
+        });
+        steps = stepsChoice;
         long judgeUrlBox = 0, judgeModelBox = 0, sandboxChoice = 0, networkChoice = 0, kindChoice = 0, engineBox = 0, imageBox = 0;
         (permissions, modes, permissionButtons) = ChoiceSection("Permissions: mode at startup (Shift+Tab changes it while chatting)",
             PermissionModes.Names, multi: false, panel => {
@@ -320,6 +332,7 @@ internal sealed class SettingsView
             else if (e.Index == 4) {
                 Open(compact, compactChoice);
                 tui.ChoiceCheck(compactChoice, Compaction.Choice(settings.Compact));
+                tui.ChoiceCheck(steps, StepLimits.Choice(settings.ToolSteps));
             }
             else if (e.Index == 5) {
                 Open(permissions, modes);
@@ -491,8 +504,9 @@ internal sealed class SettingsView
             return Picked(notify, NotifyModes.Names.Length, (int)settings.Ui.Notify) != (int)settings.Ui.Notify ||
                 NotifyModes.Seconds(tui.GetText(notifyAfter), settings.Ui.NotifyAfterSeconds) != settings.Ui.NotifyAfterSeconds;
         if (openSection == compact) {
-            int saved = Compaction.Choice(settings.Compact);
-            return Picked(compactChoice, Compaction.Percents.Length + 1, saved) != saved;
+            int saved = Compaction.Choice(settings.Compact), savedSteps = StepLimits.Choice(settings.ToolSteps);
+            return Picked(compactChoice, Compaction.Percents.Length + 1, saved) != saved ||
+                Picked(steps, StepLimits.Choices.Length, savedSteps) != savedSteps;
         }
         if (openSection == permissions) {
             PermissionOptions saved = settings.Permissions;
@@ -635,6 +649,10 @@ internal sealed class SettingsView
         for (int i = 0; i <= Compaction.Percents.Length; ++i)
             if (tui.ChoiceChecked(compactChoice, i))
                 Compaction.Choose(settings.Compact, i);
+        // A number set by hand in settings.json stays unless another one is picked.
+        int picked = Picked(steps, StepLimits.Choices.Length, StepLimits.Choice(settings.ToolSteps));
+        if (picked != StepLimits.Choice(settings.ToolSteps))
+            settings.ToolSteps = StepLimits.Choices[picked];
         Write();
     }
 

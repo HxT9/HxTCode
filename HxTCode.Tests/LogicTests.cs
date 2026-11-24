@@ -297,13 +297,51 @@ public sealed class ChatSessionToolTests : IDisposable
     }
 
     [Fact]
+    public async Task TheStepLimitIsTheSessions()
+    {
+        var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA)]] };
+        session.MaxSteps = 3;
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+
+        Assert.Equal(3, connection.Calls.Count);
+        Assert.Contains("too many tool steps", chunks[^1].Text);
+    }
+
+    [Fact]
+    public async Task NoStepLimitGoesOnUntilTheModelIsDone()
+    {
+        int steps = ChatSession.DefaultMaxSteps + 5;
+        var connection = new FakeConnection {
+            Script = [.. Enumerable.Repeat<ChatChunk[]>([ChatChunk.ToolUse(ReadA)], steps), [ChatChunk.Answer("done")]],
+        };
+        session.MaxSteps = 0;
+
+        List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
+
+        Assert.Equal(steps + 1, connection.Calls.Count);
+        Assert.DoesNotContain(chunks, c => c.Text?.Contains("too many tool steps") == true);
+    }
+
+    [Fact]
+    public void StepLimitChoicesGoBothWays()
+    {
+        Assert.Equal(StepLimits.Choices.Length, StepLimits.ChoiceNames().Length);
+        Assert.Equal(Array.IndexOf(StepLimits.Choices, 100), StepLimits.Choice(new Settings().ToolSteps));
+        Assert.Equal(Array.IndexOf(StepLimits.Choices, 0), StepLimits.Choice(0));
+        // A number set by hand in settings.json shows as the closest choice.
+        Assert.Equal(Array.IndexOf(StepLimits.Choices, 200), StepLimits.Choice(180));
+        Assert.Contains("No limit", StepLimits.ChoiceNames()[Array.IndexOf(StepLimits.Choices, 0)]);
+    }
+
+    [Fact]
     public async Task AModelThatNeverStopsIsCutOff()
     {
         var connection = new FakeConnection { Script = [[ChatChunk.ToolUse(ReadA)]] };
 
         List<ChatChunk> chunks = await All(session.SendAsync(connection, "go"));
 
-        Assert.Equal(ChatSession.MaxSteps, connection.Calls.Count);
+        Assert.Equal(ChatSession.DefaultMaxSteps, connection.Calls.Count);
         Assert.Contains("too many tool steps", chunks[^1].Text);
         // The last ask still gets an answer, so the next prompt is a valid request.
         Assert.Equal(ChatRole.Tool, session.Messages[^2].Role);
