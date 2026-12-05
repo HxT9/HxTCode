@@ -125,8 +125,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // change in the project, Deny keeps planning. Without it, plan mode can't end from the model.
     public Func<string, CancellationToken, Task<Approval>>? ApprovePlan { get; set; }
 
-    // Asks the user whether a tool may look into a folder outside the workspace. Without it, it may not.
-    public Func<string, CancellationToken, Task<Approval>>? Ask { get; set; }
+    // Asks the user whether a tool may look into a folder outside the workspace (the folder, then what
+    // wants it: the tool's title or the command). Without it, it may not.
+    public Func<string, string, CancellationToken, Task<Approval>>? Ask { get; set; }
 
     // Asks the user whether a change to a file may be made. Without it, none may.
     public Func<Change, CancellationToken, Task<Approval>>? Confirm { get; set; }
@@ -250,10 +251,14 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
                 }
                 catch (OutsideException e) when (workspace != null && asks < MaxAsks) {
                     var request = new PermissionRequest(PermissionKind.Read, tool.Spec.Name, $"{tool.Title(arguments)}\nFolder: {e.Folder}");
-                    var (answer, allowedBy) = await PermitAsync(request, Ask is { } ask ? c => ask(e.Folder, c) : null, cancel,
-                        keep: answer => {
-                            if (answer == Approval.Always)
+                    // A call that waited on another's question (a subagent's) is settled when that one allowed the folder for good.
+                    var (answer, allowedBy) = await PermitAsync(request, Ask is { } ask ? c => ask(e.Folder, tool.Title(arguments), c) : null, cancel,
+                        () => ReadAllowed(e.Folder), answer => {
+                            if (answer == Approval.Always) {
                                 workspace.Allow(e.Folder);
+                                lock (readFolders)
+                                    readFolders.Add(e.Folder);
+                            }
                         });
                     if (answer == null)
                         return Failed(e.Message);
@@ -452,7 +457,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             if (Readable(folder))
                 continue;
             var request = new PermissionRequest(PermissionKind.Read, "run_command", $"Let this command read {folder}:\n{plan.Command}");
-            var (answer, _) = await PermitAsync(request, Ask is { } ask ? c => ask(folder, c) : null, cancel, () => Readable(folder),
+            var (answer, _) = await PermitAsync(request, Ask is { } ask ? c => ask(folder, "Run " + plan.Command.Split('\n')[0].TrimEnd('\r'), c) : null,
+                cancel, () => Readable(folder),
                 answer => {
                     if (answer == Approval.Always)
                         workspace.Allow(folder);
@@ -501,6 +507,16 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         catch (ToolException e) {
             return (Failed(e.Message), plan);
         }
+    }
+
+    // The folders outside the project the user allowed reading for good (not those allowed once: those
+    // count for their own call only).
+    private readonly List<string> readFolders = [];
+
+    private bool ReadAllowed(string folder)
+    {
+        lock (readFolders)
+            return readFolders.Any(allowed => Workspace.IsUnder(folder, allowed));
     }
 
     // Inside the project or a folder allowed for reading.

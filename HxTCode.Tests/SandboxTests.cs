@@ -131,7 +131,7 @@ public sealed class SandboxToolTests : IDisposable
     {
         tools = ToolBox.Coding(temp.Workspace, jobs: jobs);
         tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Once);
-        tools.Ask = (folder, _) => {
+        tools.Ask = (folder, _, _) => {
             asked.Add(folder);
             return Task.FromResult(answer);
         };

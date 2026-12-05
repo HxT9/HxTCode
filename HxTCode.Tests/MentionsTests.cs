@@ -172,7 +172,7 @@ public sealed class MentionAttachTests : IDisposable
     {
         var tools = Tools();
         var asked = new List<string>();
-        tools.Ask = (folder, _) => {
+        tools.Ask = (folder, _, _) => {
             asked.Add(folder);
             return Task.FromResult(Approval.Once);
         };
@@ -189,7 +189,7 @@ public sealed class MentionAttachTests : IDisposable
     {
         var tools = Tools();
         var asked = new List<string>();
-        tools.Ask = (folder, _) => {
+        tools.Ask = (folder, _, _) => {
             asked.Add(folder);
             return Task.FromResult(Approval.Deny);
         };
@@ -207,7 +207,7 @@ public sealed class MentionAttachTests : IDisposable
     {
         var tools = Tools();
         var asked = new List<string>();
-        tools.Ask = (folder, _) => {
+        tools.Ask = (folder, _, _) => {
             asked.Add(folder);
             return Task.FromResult(Approval.Deny);
         };
@@ -222,7 +222,7 @@ public sealed class MentionAttachTests : IDisposable
     public async Task OutsideTheProjectANoLeavesItOut()
     {
         var tools = Tools();
-        tools.Ask = (_, _) => Task.FromResult(Approval.Deny);
+        tools.Ask = (_, _, _) => Task.FromResult(Approval.Deny);
         string prompt = "@" + Path.Combine(other.Root, "notes.txt");
 
         Attached attached = await Mentions.AttachAsync(prompt, tools, temp.Workspace);

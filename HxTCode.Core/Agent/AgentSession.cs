@@ -674,10 +674,11 @@ public sealed class AgentSession : IAgentSession, IDisposable
         return row >= 0 && row < answers.Length ? answers[row] : Approval.Deny;
     }
 
-    // A tool wants to look outside the project: the folder shows above the question.
-    private Task<Approval> AskOutside(string folder, CancellationToken cancel) =>
+    // A tool wants to look outside the project: what wants it (the tool's title or the command) and the
+    // folder show above the question.
+    private Task<Approval> AskOutside(string folder, string what, CancellationToken cancel) =>
         AskUser("Read outside the project?", ["Allow once", "Allow this folder until HxTCode closes", "Deny"], cancel,
-            new QuestionDetails("Folder", folder, []));
+            new QuestionDetails("Read · " + what, folder, []));
 
     // A web tool wants a new domain (the URL shows above the question), or to search (the query shows).
     private Task<Approval> AskWeb(WebAsk ask, CancellationToken cancel) => ask.Search

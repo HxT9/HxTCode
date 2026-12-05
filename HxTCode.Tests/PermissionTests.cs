@@ -127,7 +127,7 @@ public sealed class ToolBoxPermissionTests : IDisposable
     public ToolBoxPermissionTests()
     {
         tools = ToolBox.Coding(temp.Workspace);
-        tools.Ask = (_, _) => {
+        tools.Ask = (_, _, _) => {
             ++asks;
             return Task.FromResult(Approval.Deny);
         };

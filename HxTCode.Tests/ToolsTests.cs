@@ -449,7 +449,7 @@ public sealed class OutsideTests : IDisposable
     {
         var tools = ToolBox.ReadOnly(temp.Workspace);
         var asked = new List<string>();
-        tools.Ask = (folder, _) => {
+        tools.Ask = (folder, _, _) => {
             asked.Add(folder);
             return Task.FromResult(answer);
         };
@@ -475,7 +475,7 @@ public sealed class OutsideTests : IDisposable
         File.WriteAllText(Path.Combine(parent, "p.txt"), "");
         File.WriteAllText(Path.Combine(project, "a.txt"), "");
         var tools = ToolBox.ReadOnly(new Workspace(project));
-        tools.Ask = (_, _) => Task.FromResult(Approval.Always);
+        tools.Ask = (_, _, _) => Task.FromResult(Approval.Always);
 
         ToolResult result = await tools.RunAsync(new ToolCall("c1", "glob", "{\"pattern\":\"*\",\"path\":\"..\"}"));
         ToolResult top = await tools.RunAsync(new ToolCall("c2", "glob", "{\"pattern\":\"project/*\",\"path\":\"..\"}"));
@@ -488,10 +488,52 @@ public sealed class OutsideTests : IDisposable
     }
 
     [Fact]
+    public async Task TheQuestionSaysWhichToolWantsTheFolder()
+    {
+        var tools = ToolBox.ReadOnly(temp.Workspace);
+        string? what = null;
+        tools.Ask = (_, asking, _) => {
+            what = asking;
+            return Task.FromResult(Approval.Once);
+        };
+        ToolCall read = Read(Path.Combine(Notes, "b.txt"));
+
+        await tools.RunAsync(read);
+
+        Assert.Equal(tools.Title(read), what);
+    }
+
+    // Subagents read the same folder at once: the second waits for the first question, and a yes for
+    // good answers it too.
+    [Fact]
+    public async Task ReadsAtOnceAskOnceWhenTheFolderIsAllowedForGood()
+    {
+        var tools = ToolBox.ReadOnly(temp.Workspace);
+        int asked = 0;
+        var answer = new TaskCompletionSource();
+        tools.Ask = async (_, _, _) => {
+            Interlocked.Increment(ref asked);
+            await answer.Task;
+            return Approval.Always;
+        };
+        string file = Path.Combine(Notes, "b.txt");
+
+        Task<ToolResult> first = tools.RunAsync(Read(file));
+        Task<ToolResult> second = tools.RunAsync(Read(file));
+        // Both reach the question before the user answers.
+        await Task.Delay(300);
+        answer.SetResult();
+        ToolResult[] results = await Task.WhenAll(first, second);
+
+        Assert.All(results, result => Assert.True(result.Ok, result.Text));
+        Assert.Equal(1, asked);
+    }
+
+    [Fact]
     public async Task InsideNeverAsks()
     {
         var tools = ToolBox.ReadOnly(temp.Workspace);
-        tools.Ask = (_, _) => throw new InvalidOperationException("asked");
+        tools.Ask = (_, _, _) => throw new InvalidOperationException("asked");
 
         Assert.True((await tools.RunAsync(Read("a.txt"))).Ok);
     }
@@ -501,7 +543,7 @@ public sealed class OutsideTests : IDisposable
     {
         var tools = ToolBox.ReadOnly(temp.Workspace);
         using var cancel = new CancellationTokenSource();
-        tools.Ask = async (_, token) => {
+        tools.Ask = async (_, _, token) => {
             cancel.Cancel();
             await Task.Delay(Timeout.Infinite, token);
             return Approval.Always;
