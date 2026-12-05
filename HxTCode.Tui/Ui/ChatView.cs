@@ -1017,9 +1017,25 @@ internal sealed class ChatView : IDisposable
         private long thoughts;
         private long text;
 
+        // The kind of the last piece: an empty row goes between text and the blocks (cards, thinking), so
+        // they stand apart; blocks in a row stay together.
+        private enum Piece { None, Text, Block }
+        private Piece last;
+
+        private void Next(Piece piece)
+        {
+            if (last != Piece.None && last != piece) {
+                long gap = tui.Panel(message);
+                tui.SetSize(gap, 1);
+                tui.SetFocusable(gap, false);
+            }
+            last = piece;
+        }
+
         public void BeginThought()
         {
             group = null;
+            Next(Piece.Block);
             // All gray: thinking is background, the answer stands out.
             thinking = tui.Expander(message, "Thinking...");
             tui.SetColors(thinking, palette.Dim, Colors.Default);
@@ -1038,6 +1054,7 @@ internal sealed class ChatView : IDisposable
         public void BeginText()
         {
             group = null;
+            Next(Piece.Text);
             text = tui.TextView(message);
             tui.SetMarkdown(text, true);
             tui.SetFocusable(text, false);
@@ -1100,6 +1117,7 @@ internal sealed class ChatView : IDisposable
                 return;
             }
             group = null;
+            Next(Piece.Block);
             long card = tui.Expander(message, "… " + title);
             tui.ExpanderMarkColor(card, palette.User);
             tui.SetFocusable(card, false);
@@ -1133,6 +1151,7 @@ internal sealed class ChatView : IDisposable
         private void Join(ToolCall call, string title)
         {
             if (group == null) {
+                Next(Piece.Block);
                 long card = tui.Expander(message, "");
                 tui.ExpanderMarkColor(card, palette.User);
                 tui.SetFocusable(card, false);
