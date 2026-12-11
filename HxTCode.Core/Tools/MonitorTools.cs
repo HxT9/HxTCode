@@ -67,7 +67,8 @@ public sealed class MonitorTool(Func<string> folder, Jobs jobs, Monitors monitor
         string started = plan.Job == null ? $"Started job {job.Id} in the background. " : "";
         return new ToolResult(started + $"Monitor {monitor.Id} watches job {job.Id}" +
             (monitor.Filter != null ? $" for lines matching /{monitor.Filter}/" : "") +
-            ". They come to you as messages; you don't need to wait or poll. It ends with the job, or with stop_monitor.",
+            ". They come to you as messages; you don't need to wait or poll. It ends with the job, or with stop_monitor." +
+            (plan.Job == null ? CommandTool.RunsIn(plan.Command!.Box) : ""),
             $"monitor {monitor.Id} on job {job.Id}", true);
     }
 }

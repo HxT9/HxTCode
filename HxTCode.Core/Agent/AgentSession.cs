@@ -711,8 +711,11 @@ public sealed class AgentSession : IAgentSession, IDisposable
     private Task<Approval> ConfirmCommand(CommandAsk ask, CancellationToken cancel)
     {
         DetailLine[] lines = ask.Command.Split('\n').Select((line, i) => new DetailLine((i == 0 ? "$ " : "  ") + line.TrimEnd('\r'), Tone.Command)).ToArray();
-        var details = new QuestionDetails(ask.Background ? "Run a command in the background" : "Run a command", ask.Folder, lines);
-        string question = ask.Background ? "Run this command in the background?" : "Run this command?";
+        string outside = ask.Unboxed ? " outside the sandbox" : "";
+        var details = new QuestionDetails((ask.Background ? "Run a command in the background" : "Run a command") + outside, ask.Folder, lines);
+        string question = (ask.Background ? "Run this command in the background" : "Run this command") + outside + "?";
+        if (ask.Unboxed)
+            return AskUser(question + " It can change anything you can.", ["Yes", "No"], cancel, details, answers: [Approval.Once, Approval.Deny]);
         if (ask.Prefixes.Count == 0)
             return AskUser(question, ["Yes", "No"], cancel, details, answers: [Approval.Once, Approval.Deny]);
         string prefixes = string.Join(", ", ask.Prefixes.Select(p => $"`{p}`"));

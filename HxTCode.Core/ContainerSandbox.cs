@@ -13,6 +13,10 @@ public sealed partial class ContainerSandbox(SandboxRules rules, ContainerBox bo
 
     public ShellProgram? Shell => InBoxShell;
 
+    public string Where => $"bash, in a Linux container ({box.Image}): the project is at {InBox(rules.Project)}, and other " +
+        "folders are there only when listed in outside_read or outside_write" +
+        (OperatingSystem.IsWindows() ? " (a Windows path like G:\\x\\y is /g/x/y in it). Windows programs don't exist there." : ".");
+
     // `engine` as given when it's a path to it, else found on PATH (with .exe on Windows); null when it isn't there.
     public static string? Find(string engine, Func<string, string?>? environment = null, Func<string, bool>? exists = null)
     {

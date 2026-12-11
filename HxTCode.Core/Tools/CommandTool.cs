@@ -6,13 +6,14 @@ namespace HxTCode.Tools;
 
 // A command the model wants to run, worked out but not started: the user is asked about it first.
 // Read and Write: folders outside the project it says it needs (full paths), for when it runs in a sandbox;
-// Box: the sandbox it runs in, once that's settled.
+// Box: the sandbox it runs in, once that's settled. Unboxed: the model asks to run it outside the sandbox.
 public sealed record CommandPlan(string Command, string Folder, TimeSpan Timeout, bool Background = false,
-    IReadOnlyList<string>? Read = null, IReadOnlyList<string>? Write = null, ISandbox? Box = null);
+    IReadOnlyList<string>? Read = null, IReadOnlyList<string>? Write = null, ISandbox? Box = null, bool Unboxed = false);
 
 // What the user is asked: the command, where it runs (and whether in the background), and the prefixes "don't ask again" would allow
-// (none when some part of it can't be allowed that way).
-public sealed record CommandAsk(string Command, string Folder, IReadOnlyList<string> Prefixes, bool Background = false);
+// (none when some part of it can't be allowed that way). Unboxed: it would run outside the sandbox.
+public sealed record CommandAsk(string Command, string Folder, IReadOnlyList<string> Prefixes, bool Background = false,
+    bool Unboxed = false);
 
 // Runs a shell command for the model, the same way "!" runs one for the user, in the folder "!"
 // commands run in. Each one is approved by the user, unless they allowed its prefix. With `jobs`, it
@@ -26,6 +27,7 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
         $"Run a shell command ({ShellProgram.Default.Name}{(OperatingSystem.IsWindows() ? " on Windows" : "")}) in the project folder, e.g. a build or the tests. " +
         "stdout and stderr come back together with the exit code; long output keeps its start and end. " +
         "The command can't read input: don't run anything that waits for it. The user approves each command." +
+        Sandboxes.ToolNote +
         (jobs != null ? " For something that keeps running (a server, an app, a watcher) set background: it returns at once " +
             "with a job id; read its output with command_output, stop it with stop_command." : ""),
         jobs != null
@@ -34,22 +36,27 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
                 ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}. Not for background."),
                 ("background", "boolean", "Run it in the background and return at once with a job id. Default false."),
                 ("outside_read", "array", OutsideRead),
-                ("outside_write", "array", OutsideWrite))
+                ("outside_write", "array", OutsideWrite),
+                ("outside_sandbox", "boolean", OutsideSandbox))
             : ToolBox.Schema(["command"],
                 ("command", "string", "The command line to run."),
                 ("timeout", "integer", $"Seconds before it is stopped. Default {(int)DefaultTimeout.TotalSeconds}, at most {(int)MaxTimeout.TotalSeconds}."),
                 ("outside_read", "array", OutsideRead),
-                ("outside_write", "array", OutsideWrite)));
+                ("outside_write", "array", OutsideWrite),
+                ("outside_sandbox", "boolean", OutsideSandbox)));
 
     private const string OutsideRead = "Folders outside the project the command needs to read (absolute paths). Commands may run in a " +
         "sandbox that only sees the project and the system's own folders: these are opened for it (the user is asked).";
     private const string OutsideWrite = "Folders outside the project the command needs to change files in (absolute paths); " +
         "like outside_read, for the sandbox (the user is asked).";
+    private const string OutsideSandbox = "Run it outside the sandbox. Only for what the sandbox stops and folders can't fix, " +
+        "e.g. a browser or an app that writes all over the system. The user is always asked. Default false.";
 
     // The hint the model gets when a boxed command fails.
     public const string SandboxHint = "It ran in a sandbox that only sees the project, the system's folders and folders the user allowed. " +
         "If it failed because a file or folder outside could not be found, read or written, run it again with that folder " +
-        "in outside_read or outside_write.";
+        "in outside_read or outside_write. If the sandbox stops it in a way folders can't fix (e.g. a browser), " +
+        "run it again with outside_sandbox: the user is asked.";
 
     public string Title(JsonObject arguments) =>
         (ToolBox.Flag(arguments, "background") ? "Start " : "Run ") + Shorten(ToolBox.Text(arguments, "command") ?? "?");
@@ -67,7 +74,7 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
             throw new ToolException("Commands can't run in the background here.");
         string here = folder();
         return new CommandPlan(command, here, timeout, background, Folders(arguments, "outside_read", here),
-            Folders(arguments, "outside_write", here));
+            Folders(arguments, "outside_write", here), Unboxed: ToolBox.Flag(arguments, "outside_sandbox"));
     }
 
     // The paths in the array `name` (strings), made full from `folder`.
@@ -94,7 +101,7 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
     {
         Job job = jobs!.Start(plan.Command, plan.Folder, started => started.ForModel = true, plan.Box);
         return new ToolResult($"Started job {job.Id} in the background. Read its output with command_output (id {job.Id}); " +
-            "stop it with stop_command.", $"job {job.Id}", true);
+            "stop it with stop_command." + RunsIn(plan.Box), $"job {job.Id}", true);
     }
 
     // Runs it; `output` gets the output as it comes. Running out of time stops it, and what it said
@@ -139,14 +146,17 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
                 (said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)"), $"moved to job {moved.Id}", true);
         int lines = said.Length == 0 ? 0 : said.Split('\n').Length;
         string head = exitCode is { } code ? $"Exit code {code}." : $"Stopped: it was still running after {(int)plan.Timeout.TotalSeconds} s.";
-        if (plan.Box?.Shell is { } boxShell)
-            head = $"It ran in {boxShell.Name}, in the sandbox. " + head;
+        if (plan.Box != null)
+            head = $"It ran in {plan.Box.Where} " + head;
         string body = said.Length > 0 ? $"\n```\n{said}\n```" : "\n(no output)";
         if (plan.Box != null && exitCode != 0)
             body += "\n" + SandboxHint;
         string summary = (exitCode is { } c ? $"exit {c}" : "timed out") + " · " + ReadFileTool.Plural(lines, "line");
         return new ToolResult(head + body, summary, exitCode == 0);
     }
+
+    // " It runs in cmd.exe, in the sandbox...", for a job started in a box; empty without one.
+    public static string RunsIn(ISandbox? box) => box != null ? $" It runs in {box.Where}" : "";
 
     private static string Shorten(string command)
     {

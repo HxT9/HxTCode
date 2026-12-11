@@ -47,8 +47,21 @@ public sealed class LongTurns(Func<DateTime> now)
             TurnEnd.Asking => "A question waits for you",
             _ => "Command done",
         };
-        int seconds = (int)Math.Round(took.TotalSeconds);
-        string time = seconds < 60 ? $"{seconds}s" : $"{seconds / 60}m {seconds % 60}s";
+        string time = Duration(took);
         return end == TurnEnd.Asking ? $"{what} (after {time})" : $"{what} in {time}";
+    }
+
+    // "Worked for 1m 31s - done 14:18", under each answer. `doneAt` is local time.
+    public static string Worked(TimeSpan took, DateTime doneAt) => $"Worked for {Duration(took)} - done {doneAt:HH:mm}";
+
+    // "42s", "1m 15s", "1h 2m 5s".
+    public static string Duration(TimeSpan took)
+    {
+        int seconds = (int)Math.Round(took.TotalSeconds);
+        if (seconds < 60)
+            return $"{seconds}s";
+        if (seconds < 3600)
+            return $"{seconds / 60}m {seconds % 60}s";
+        return $"{seconds / 3600}h {seconds / 60 % 60}m {seconds % 60}s";
     }
 }

@@ -77,6 +77,14 @@ public class LongTurnsTests
     public void TheNoteSaysWhatAndHowLong(TurnEnd end, int seconds, string text) =>
         Assert.Equal(text, LongTurns.Text(end, TimeSpan.FromSeconds(seconds)));
 
+    // The line under each answer: how long it took and when it was done.
+    [Theory]
+    [InlineData(91, "Worked for 1m 31s - done 14:18")]
+    [InlineData(7, "Worked for 7s - done 14:18")]
+    [InlineData(3725, "Worked for 1h 2m 5s - done 14:18")]
+    public void UnderEachAnswerHowLongAndWhen(int seconds, string text) =>
+        Assert.Equal(text, LongTurns.Worked(TimeSpan.FromSeconds(seconds), new DateTime(2026, 12, 11, 14, 18, 40)));
+
     [Theory]
     [InlineData("15", 15)]
     [InlineData(" 30s ", 30)]

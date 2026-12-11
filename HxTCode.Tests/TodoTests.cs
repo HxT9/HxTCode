@@ -66,7 +66,7 @@ public sealed class TodoTests : IDisposable
     {
         var items = Parse(Three);
 
-        Assert.Equal("☑ read the code\n▶ write the tests\n☐ run them", TodoList.Text(items));
+        Assert.Equal("☒ read the code\n▣ write the tests\n☐ run them", TodoList.Text(items));
         Assert.Equal("1/3 done", TodoList.Summary(items));
         Assert.False(TodoList.AllDone(items));
         Assert.True(TodoList.AllDone([Item("a", TodoStatus.Completed)]));
@@ -99,7 +99,7 @@ public sealed class TodoTests : IDisposable
 
         Assert.True(result.Ok);
         Assert.Equal("1/3 done", result.Summary);
-        Assert.Contains("▶ write the tests", result.Text);
+        Assert.Contains("▣ write the tests", result.Text);
         Assert.Equal(3, todos.Items.Count);
         Assert.Same(todos.Items, changed);
         Assert.Contains(box.Specs, s => s.Name == "todo_write");

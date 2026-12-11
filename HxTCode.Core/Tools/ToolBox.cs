@@ -48,14 +48,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         get {
             if (parent != null)
                 return parent.Specs.Where(spec => only!.Contains(spec.Name)).ToList();
-            string? boxed = null;
-            if (workspace != null && Policy.Settings?.Invoke() is { } options && SandboxModes.Applies(options.Sandbox, Policy.Mode)) {
-                var (kind, container) = options.SandboxFor(workspace.Root);
-                boxed = Sandboxes.Description(kind, container, workspace.Root);
-            }
+            // The same whatever the mode or the sandbox: a change would miss the model's cache.
             lock (byName)
-                return byName.Values.Where(Offered).Select(t => boxed != null && t is CommandTool or MonitorTool
-                    ? t.Spec with { Description = t.Spec.Description + boxed } : t.Spec).ToList();
+                return byName.Values.Where(Offered).Select(t => t.Spec).ToList();
         }
     }
 
@@ -370,12 +365,21 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         catch (ToolException e) {
             return Failed(e.Message);
         }
-        var (refused, note) = await ApproveAsync(plan, tool.Spec.Name, cancel);
-        if (refused != null)
-            return refused;
-        (refused, plan) = await BoxAsync(plan, cancel);
-        if (refused != null)
-            return refused;
+        ToolResult? refused;
+        string? note = null;
+        if (plan.Unboxed && Boxes()) {
+            refused = await ApproveUnboxedAsync(plan, tool.Spec.Name, cancel);
+            if (refused != null)
+                return refused;
+        }
+        else {
+            (refused, note) = await ApproveAsync(plan, tool.Spec.Name, cancel);
+            if (refused != null)
+                return refused;
+            (refused, plan) = await BoxAsync(plan, cancel);
+            if (refused != null)
+                return refused;
+        }
         try {
             if (plan.Background)
                 return Noted(tool.Start(plan), note);
@@ -438,6 +442,26 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         if (answer == Approval.Deny)
             return (Failed("The user did not allow running this command."), null);
         return (null, note);
+    }
+
+    // Whether commands run boxed now.
+    private bool Boxes() =>
+        workspace != null && Policy.Settings?.Invoke() is { } options && SandboxModes.Applies(options.Sandbox, Policy.Mode);
+
+    // A command to run outside the sandbox: only the user may say yes, every time. The mode, the judge
+    // and prefixes allowed before don't count, and there's no "for good".
+    private async Task<ToolResult?> ApproveUnboxedAsync(CommandPlan plan, string tool, CancellationToken cancel)
+    {
+        var request = new PermissionRequest(PermissionKind.Command, tool,
+            $"{(plan.Background ? "Run in the background" : "Run")} outside the sandbox: {plan.Command}\nFolder: {plan.Folder}");
+        var ask = new CommandAsk(plan.Command, plan.Folder, [], plan.Background, Unboxed: true);
+        var (answer, _) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel,
+            userOnly: true);
+        if (answer == null)
+            return Failed("Running a command outside the sandbox needs the user's OK, and there is nobody to ask.");
+        if (answer == Approval.Deny)
+            return Failed("The user did not allow running this command outside the sandbox.");
+        return null;
     }
 
     // When commands run boxed now: the plan with its box. The folders outside the project it asked for are
@@ -560,9 +584,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // allowed it already; `keep` saves a yes before the next question may look.
     public async Task<(Approval? Answer, string? Note)> PermitAsync(PermissionRequest request,
         Func<CancellationToken, Task<Approval>>? ask, CancellationToken cancel, Func<bool>? settled = null,
-        Action<Approval>? keep = null)
+        Action<Approval>? keep = null, bool userOnly = false)
     {
-        if (await Policy.AutoAllowAsync(request, cancel) is { } note)
+        if (!userOnly && await Policy.AutoAllowAsync(request, cancel) is { } note)
             return (Approval.Once, note);
         if (ask == null)
             return (null, null);

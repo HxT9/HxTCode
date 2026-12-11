@@ -36,6 +36,9 @@ public sealed partial class WriteLockSandbox(SandboxRules rules, string ledger) 
     // write: it won't start. cmd does.
     public ShellProgram? Shell => ShellProgram.Cmd;
 
+    public string Where => "cmd.exe, in the sandbox (not bash: use dir, type, findstr, where; chain with &&). " +
+        "It can't change files outside the project, except in folders listed in outside_write.";
+
     public Process Start(ProcessStartInfo start, IReadOnlyList<string> files, Action<Process> ready, Action<string?> line, out Task output)
     {
         CleanUp(ledger);

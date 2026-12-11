@@ -153,9 +153,12 @@ public sealed class SandboxToolTests : IDisposable
         other.Dispose();
     }
 
-    private Task<ToolResult> Run(string command, string[]? read = null, string[]? write = null, bool background = false)
+    private Task<ToolResult> Run(string command, string[]? read = null, string[]? write = null, bool background = false,
+        bool outside = false)
     {
         var arguments = new JsonObject { ["command"] = command };
+        if (outside)
+            arguments["outside_sandbox"] = true;
         if (read != null)
             arguments["outside_read"] = new JsonArray(read.Select(r => (JsonNode)r).ToArray());
         if (write != null)
@@ -276,7 +279,79 @@ public sealed class SandboxToolTests : IDisposable
         await Run("echo hi");
 
         Assert.Equal("mine", Assert.Single(made).Container?.Image);
-        Assert.Contains("Linux container (mine)", tools.Specs.Single(s => s.Name == "run_command").Description);
+    }
+
+    // The tool descriptions stay the same whatever the mode, so the model's cache isn't missed;
+    // the result says where a command ran.
+    [Fact]
+    public async Task TheToolsDontChangeWithTheModeAndTheResultSaysWhereItRan()
+    {
+        string Described() => string.Join("\n", tools.Specs.Select(s => s.Description));
+        string before = Described();
+        tools.Policy.Mode = PermissionMode.AllowAll;
+        Assert.Equal(before, Described());
+        Assert.Contains("The result says where it ran.", before);
+
+        ToolResult result = await Run("echo hi");
+        Assert.StartsWith("It ran in ", result.Text);
+        Assert.Contains("in the sandbox", result.Text);
+
+        ToolResult started = await Run("echo hi", background: true);
+        Assert.Contains("It runs in ", started.Text);
+    }
+
+    // Outside the sandbox: always asked, even when the mode allows everything, and never "for good".
+    [Fact]
+    public async Task OutsideTheSandboxTheUserIsAlwaysAsked()
+    {
+        var asks = new List<CommandAsk>();
+        tools.ConfirmCommand = (ask, _) => {
+            asks.Add(ask);
+            return Task.FromResult(Approval.Once);
+        };
+        tools.Policy.Mode = PermissionMode.AllowAll;
+
+        ToolResult result = await Run("echo hi", outside: true);
+
+        Assert.True(result.Ok);
+        Assert.True(Assert.Single(asks).Unboxed);
+        Assert.Empty(made);
+        Assert.Equal(0, box.Wrapped);
+    }
+
+    [Fact]
+    public async Task OutsideTheSandboxANoStopsIt()
+    {
+        tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Deny);
+        tools.Policy.Mode = PermissionMode.AllowAll;
+
+        ToolResult result = await Run("echo hi", outside: true);
+
+        Assert.False(result.Ok);
+        Assert.Contains("outside the sandbox", result.Text);
+        Assert.Empty(made);
+    }
+
+    // No sandbox right now: the flag changes nothing, the mode allows it as usual.
+    [Fact]
+    public async Task WithoutASandboxOutsideIsLikeAnyCommand()
+    {
+        options.Sandbox = SandboxMode.Off;
+        tools.Policy.Mode = PermissionMode.AllowAll;
+        tools.ConfirmCommand = (_, _) => throw new InvalidOperationException("asked");
+
+        ToolResult result = await Run("echo hi", outside: true);
+
+        Assert.True(result.Ok);
+    }
+
+    [Fact]
+    public void AContainerSaysItsImageAndWhereTheProjectIs()
+    {
+        var rules = new SandboxRules(temp.Root, [], [], Network: true);
+        string ran = new ContainerSandbox(rules, new ContainerBox("podman", "mine"), "podman").Where;
+        Assert.StartsWith("bash, in a Linux container (mine)", ran);
+        Assert.Contains(ContainerSandbox.InBox(temp.Root), ran);
     }
 
     [Fact]

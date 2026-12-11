@@ -47,6 +47,9 @@ public interface ISandbox
     // The shell commands run in, in this box; null: the usual one.
     ShellProgram? Shell => null;
 
+    // Where a command runs, for its result: "It ran in " + Where.
+    string Where => $"{(Shell ?? ShellProgram.Default).Name}, in the sandbox.";
+
     // A path the shell wrote (where it ended up), as the host sees it; null: it's only in the box.
     string? ToHost(string path) => path;
 }
@@ -79,16 +82,12 @@ public static class Sandboxes
     // box only stops changes.
     public static bool HidesReads(SandboxKind kind) => kind == SandboxKind.Container || !OperatingSystem.IsWindows();
 
-    // What the model is told about the box, added to run_command's description while it is on.
-    public static string Description(SandboxKind kind, ContainerBox container, string project) => kind == SandboxKind.Container
-        ? $" Right now commands run in a Linux container ({container.Image}), in bash: the project is at " +
-          $"{ContainerSandbox.InBox(project)}, and other folders are there only when listed in outside_read or outside_write" +
-          (OperatingSystem.IsWindows() ? " (a Windows path like G:\\x\\y is /g/x/y in it). Windows programs don't exist there." : ".")
-        : OperatingSystem.IsWindows()
-            ? " Right now commands run in a sandbox, in cmd.exe, not bash: use dir, type, findstr, where, not ls, cat, grep; " +
-              "chain with &&. They can't change files outside the project, except in folders listed in outside_write."
-            : " Right now commands run in a sandbox: only the project, the system's folders and folders listed in " +
-              "outside_read or outside_write are there.";
+    // What run_command's description says about the box. Always the same, so turning the box on or off
+    // doesn't change the tools (and miss the model's cache): each result says where it ran.
+    public static string ToolNote => OperatingSystem.IsWindows()
+        ? " When the user turns the sandbox on, commands run in cmd.exe instead (use dir, type, findstr, where, not ls, cat, grep; " +
+          "chain with &&), or in bash in a Linux container (a Windows path like G:\\x\\y is /g/x/y there). The result says where it ran."
+        : " When the user turns the sandbox on, commands run in a box, or in bash in a Linux container. The result says where it ran.";
 
     // "~/x" as the user's home folder; other paths as they are, made full.
     public static string Expand(string path, string home) =>
@@ -99,6 +98,9 @@ public static class Sandboxes
 // folders put back in.
 public sealed class Bubblewrap(SandboxRules rules, string bwrap = "bwrap") : ISandbox
 {
+    public string Where => $"{ShellProgram.Default.Name}, in the sandbox: only the project, the system's folders and " +
+        "folders listed in outside_read or outside_write are there.";
+
     // Read-only, when they are there. /run/systemd/resolve: where /etc/resolv.conf often points.
     private static readonly string[] System = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt", "/nix", "/snap",
         "/run/systemd/resolve"];

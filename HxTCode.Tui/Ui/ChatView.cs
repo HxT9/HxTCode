@@ -31,6 +31,8 @@ internal sealed class ChatView : IDisposable
     // command's output, and its stream.
     private bool answering;
     private string answerModel = "model";
+    // When the answer began: its "Worked for ..." line says how long it took.
+    private DateTime answerStarted;
     private TuiReplyView? live;
     private ReplyStream? reply;
     // The user's message the answer is to, for the paths it attached.
@@ -243,6 +245,7 @@ internal sealed class ChatView : IDisposable
             break;
         case AnswerStarted started:
             answering = true;
+            answerStarted = DateTime.Now;
             answerModel = started.Model;
             reply = null;
             live = null;
@@ -685,6 +688,8 @@ internal sealed class ChatView : IDisposable
             Reply().Note("\n" + ended.Error, palette.Error, 0);
         if (ShowSpeed && lastSpeed != null && reply != null)
             reply.Note("\n" + UsageText.Speed(lastSpeed), palette.Dim, Dim);
+        DateTime done = DateTime.Now;
+        reply?.Note("\n" + LongTurns.Worked(done - answerStarted, done), palette.Dim, Dim);
         reply?.Finish();
         live?.Close();
         answering = false;

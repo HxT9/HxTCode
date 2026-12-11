@@ -18,9 +18,10 @@ public static class TodoList
     private static readonly (string Name, TodoStatus Status)[] Statuses =
         [("pending", TodoStatus.Pending), ("in_progress", TodoStatus.InProgress), ("completed", TodoStatus.Completed)];
 
+    // Text-only boxes, one column wide: ☑ shows as a big blue emoji in some terminals.
     public static string Mark(TodoStatus status) => status switch {
-        TodoStatus.InProgress => "▶",
-        TodoStatus.Completed => "☑",
+        TodoStatus.InProgress => "▣",
+        TodoStatus.Completed => "☒",
         _ => "☐",
     };
 
