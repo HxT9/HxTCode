@@ -170,9 +170,11 @@ internal sealed class ServerScreen : IDisposable
 
     private void Open(HostedSession session)
     {
-        if (registry.Local(session.Key) is not { } agent) {
-            tui.Toast(session.Owner == SessionRegistry.ServerOwner ? "It's still starting, try again in a moment"
-                : "A CLI runs this one: use it there (once it closes, the server goes on with it and it opens here)", 5000);
+        AgentSession? agent = registry.Local(session.Key);
+        // A CLI's: joined through the server, like from another CLI.
+        IAgentSession? joined = agent == null && session.Owner != SessionRegistry.ServerOwner ? registry.Get(session.Key) : null;
+        if (agent == null && joined == null) {
+            tui.Toast("It's still starting, try again in a moment", 5000);
             return;
         }
         registry.Attach(session.Key, Attachment);
@@ -181,7 +183,13 @@ internal sealed class ServerScreen : IDisposable
         openView = tui.Panel(tui.Root);
         tui.SetSize(openView, 0, 1);
         // Leaving comes after the key that asked for it is handled.
-        open = new App(tui, openView, settings, settingsPath, agent, jobs, false, null, () => tui.Post(GoHome), "go back to the list");
+        open = agent != null
+            ? new App(tui, openView, settings, settingsPath, agent, jobs, false, null, () => tui.Post(GoHome), "go back to the list",
+                _ => tui.Post(GoHome))
+            : new App(tui, openView, settings, settingsPath, joined!, session.Folder, () => registry.Saved(session.Folder),
+                () => tui.Post(GoHome), "go back to the list", _ => tui.Post(GoHome));
+        if (agent == null)
+            open.ShowJoined("a CLI runs it");
         tui.Toast("/quit or Ctrl+C twice: back to the list (the session goes on)", 3000);
     }
 

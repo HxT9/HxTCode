@@ -41,13 +41,21 @@ string userMcp = Home.McpPath(Home.Variable, Home.UserProfile);
 using var mcp = new McpManager(McpConfig.Load(userMcp, Path.Combine(folder, ".mcp.json")));
 // Monitor events start turns on their own, with the connection of the moment.
 using var agent = new AgentSession(new Workspace(folder), sessions, jobs, mcp, userMcp, () => SearchProviders.From(settings.Web), () => settings.Connection);
-var app = new App(tui, tui.Root, settings, path, agent, jobs, continueLast, mode ?? settings.Permissions.Mode, tui.Stop);
+// The session's screen; a joined one goes over it (/sessions) until it's left.
+long home = tui.Panel(tui.Root);
+tui.SetSize(home, 0, 1);
+var joining = new Joining(tui, settings, path, home);
+var app = new App(tui, home, settings, path, agent, jobs, continueLast, mode ?? settings.Permissions.Mode, tui.Stop,
+    sessions: joining.Open);
 mcp.Start();
 // Shown on the HxTCode server once it's there (other UIs can attach); closing hands it over.
 HubLink? link = settings.Server.Link ? new HubLink(settings.Server.Url, agent, folder) : null;
+joining.Own = link?.Key;
+joining.Home = app;
 if (link != null)
     link.Changed += () => tui.Post(() => app.ShowLink(link.Linked, link.TakenOver));
 tui.Run();
+await joining.DisposeAsync();
 if (link != null)
     await link.DisposeAsync();
 jobs.StopAll(TimeSpan.FromSeconds(3));

@@ -2,7 +2,7 @@ using HxTCode.Connections;
 
 namespace HxTCode;
 
-public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Thinking, Init, Memory, HxtCacheContext, Quit, Unknown }
+public enum Command { None, Help, Settings, Clear, Resume, Jobs, Compact, Mcp, Plan, Thinking, Init, Memory, HxtCacheContext, Sessions, Quit, Unknown }
 
 public static class Commands
 {
@@ -12,6 +12,7 @@ public static class Commands
         ("settings", "", "Endpoint and model, style, permissions... (also /config)", Command.Settings),
         ("clear", "", "Start a new conversation", Command.Clear),
         ("resume", "", "Go back to a saved conversation", Command.Resume),
+        ("sessions", "", "The sessions on the HxTCode server: join one", Command.Sessions),
         ("jobs", "", "Commands running in the background", Command.Jobs),
         ("compact", "[focus]", "Summarize the conversation to free context, keeping most of the focus", Command.Compact),
         ("mcp", "[reload]", "MCP servers: tools, reconnect, disable; reload reads the config again", Command.Mcp),

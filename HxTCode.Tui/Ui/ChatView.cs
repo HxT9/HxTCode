@@ -19,10 +19,21 @@ internal sealed class ChatView : IDisposable
     private bool restyle;
 
     private readonly Tui tui;
-    private readonly AgentSession agent;
+    private readonly IAgentSession agent;
+    // The session itself when it runs in this process; null when it runs elsewhere (joined on the
+    // server): then what needs it here (jobs, MCP, memory, subagents, the modes) says to use it there.
+    private readonly AgentSession? local;
+    // The conversations saved for its folder, for /resume.
+    private readonly Func<IReadOnlyList<SessionInfo>> saved;
     // The model in use, for its name over saved answers.
     private readonly Func<IConnection> connection;
-    private Workspace workspace => agent.Workspace;
+    private readonly Workspace workspace;
+    // Plan mode as the session said last (a session elsewhere can't be asked).
+    private bool planShown;
+    // The mode of a session elsewhere: not the session's, only so the screen has one.
+    private readonly PermissionPolicy detached = new();
+
+    public bool Remote => local == null;
     private readonly List<long> items = [];
     private readonly InputHistory history = new();
     // What runs now ("Processing...", "Running..."), null when nothing does.
@@ -79,9 +90,9 @@ internal sealed class ChatView : IDisposable
     public bool Streaming => working != null;
 
     // The mode that lets tools go on without asking (Shift+Tab), and Auto mode's judge.
-    public PermissionPolicy Permissions => agent.Permissions;
+    public PermissionPolicy Permissions => local?.Permissions ?? detached;
 
-    public string ShellFolder => agent.ShellFolder;
+    public string ShellFolder => local?.ShellFolder ?? workspace.Root;
 
     // Tokens of the session on screen, as its requests go.
     public ChatUsage Usage { get; private set; } = ChatUsage.None;
@@ -98,8 +109,20 @@ internal sealed class ChatView : IDisposable
     // Plan mode: the model may only look, and shows a plan to approve before it changes anything.
     // A switch of its own, so a mode cycle can set it too.
     public bool PlanMode {
-        get => agent.PlanMode;
-        set => agent.PlanMode = value;
+        get => local?.PlanMode ?? planShown;
+        set {
+            if (local != null)
+                local.PlanMode = value;
+        }
+    }
+
+    // True (and a toast) when the session runs elsewhere, so `command` can't be done from here.
+    public bool Elsewhere(string command)
+    {
+        if (local != null)
+            return false;
+        tui.Toast($"This session runs elsewhere: use {command} where it runs", 4000);
+        return true;
     }
     // On the UI thread, also when the model's plan was approved.
     public event Action? PlanModeChanged;
@@ -108,14 +131,21 @@ internal sealed class ChatView : IDisposable
     private IDisposable? listening;
     private bool closed;
 
-    public ChatView(Tui tui, long parent, AgentSession agent, Func<IConnection> connection)
+    // `local` is `agent` itself when it runs in this process (null when it runs elsewhere).
+    public ChatView(Tui tui, long parent, IAgentSession agent, AgentSession? local, string folder, Func<IConnection> connection,
+        Func<IReadOnlyList<SessionInfo>> saved)
     {
         this.tui = tui;
         this.agent = agent;
+        this.local = local;
+        this.saved = saved;
         this.connection = connection;
-        agent.Agents.Changed += AgentsChanged;
-        foreach (string input in agent.Inputs())
-            history.Add(input);
+        workspace = local?.Workspace ?? new Workspace(folder);
+        if (local != null) {
+            local.Agents.Changed += AgentsChanged;
+            foreach (string input in local.Inputs())
+                history.Add(input);
+        }
 
         // As tall as the messages, so the prompt sits right under the last one; once they fill the
         // screen it scrolls and the prompt stays at the bottom.
@@ -221,9 +251,11 @@ internal sealed class ChatView : IDisposable
         closed = true;
         listening?.Dispose();
         live?.Close();
-        agent.Agents.Changed -= AgentsChanged;
-        agent.Jobs.Changed -= JobsChanged;
-        agent.Monitors.Changed -= JobsChanged;
+        if (local != null) {
+            local.Agents.Changed -= AgentsChanged;
+            local.Jobs.Changed -= JobsChanged;
+            local.Monitors.Changed -= JobsChanged;
+        }
         viewing?.Unwatch();
     }
 
@@ -321,7 +353,8 @@ internal sealed class ChatView : IDisposable
             todoItems = todos.Items;
             ShowTodos(todos.Items, todos.TurnOver);
             break;
-        case Agent.PlanModeChanged:
+        case Agent.PlanModeChanged plan:
+            planShown = plan.On;
             PlanModeChanged?.Invoke();
             break;
         case QuestionAsked question:
@@ -376,9 +409,11 @@ internal sealed class ChatView : IDisposable
 
     private void ShowAgentList()
     {
+        if (local == null)
+            return;
         // Those that ended leave, but for the one shown: it leaves once another chat is.
-        agent.Agents.RemoveEnded(viewing);
-        listed = agent.Agents.All;
+        local.Agents.RemoveEnded(viewing);
+        listed = local.Agents.All;
         if (viewing != null && !listed.Contains(viewing))
             ShowMainChat();
         tui.ListClear(AgentList);
@@ -710,7 +745,7 @@ internal sealed class ChatView : IDisposable
             RedrawIfRestyled();
     }
 
-    public Monitors Monitors => agent.Monitors;
+    public Monitors? Monitors => local?.Monitors;
 
     // A subagent ended: one row, "Agent find it #2 completed", that opens on its whole chat (only its
     // news, when the session was loaded), in a box of its own that scrolls.
@@ -724,7 +759,7 @@ internal sealed class ChatView : IDisposable
         tui.SetGap(box, 1);
         tui.SetFocusable(box, false);
         int rows;
-        if (agent.FinishedAgent(news.Id) is { } run) {
+        if (local?.FinishedAgent(news.Id) is { } run) {
             var chat = new AgentChat(tui, palette, box, run);
             IReadOnlyList<ChatChunk> said = run.Said;
             foreach (ChatChunk chunk in said)
@@ -859,8 +894,10 @@ internal sealed class ChatView : IDisposable
     // picking one shows it and can stop it.
     public void OpenJobs()
     {
-        var watching = agent.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
-        var all = agent.Jobs.All.Reverse().ToList();
+        if (Elsewhere("/jobs") || local == null)
+            return;
+        var watching = local.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
+        var all = local.Jobs.All.Reverse().ToList();
         if (all.Count == 0) {
             tui.Toast("No commands in the background");
             return;
@@ -878,7 +915,9 @@ internal sealed class ChatView : IDisposable
     // From the bar: only the jobs, newest first.
     public void OpenJobList()
     {
-        var all = agent.Jobs.All.Reverse().ToList();
+        if (local == null)
+            return;
+        var all = local.Jobs.All.Reverse().ToList();
         if (all.Count == 0) {
             tui.Toast("No commands in the background");
             return;
@@ -890,7 +929,9 @@ internal sealed class ChatView : IDisposable
     // From the bar: only the monitors, active ones on top.
     public void OpenMonitorList()
     {
-        var watching = agent.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
+        if (local == null)
+            return;
+        var watching = local.Monitors.All.Reverse().OrderByDescending(m => m.Active).ToList();
         if (watching.Count == 0) {
             tui.Toast("No monitors");
             return;
@@ -1405,11 +1446,19 @@ internal sealed class ChatView : IDisposable
     public void Resume(string id) => agent.Resume(id);
 
     // The newest saved session of this folder; false when there's none.
-    public bool ContinueLast() => agent.ContinueLast();
+    public bool ContinueLast() => local?.ContinueLast() ?? false;
 
     public void OpenSessions()
     {
-        var sessions = agent.Saved().Where(s => s.Id != agent.SessionId).ToList();
+        IReadOnlyList<SessionInfo> all;
+        try {
+            all = saved();
+        }
+        catch (Exception e) {
+            tui.Toast($"Couldn't list the saved sessions: {e.Message}", 4000, palette.Error);
+            return;
+        }
+        var sessions = all.Where(s => s.Id != agent.SessionId).ToList();
         if (sessions.Count == 0) {
             tui.Toast("No other saved sessions in this folder");
             return;
@@ -1462,7 +1511,7 @@ internal sealed class ChatView : IDisposable
                     reply.AppendText(text);
                 }
                 foreach (ToolCall call in m.ToolCalls ?? [])
-                    reply.BeginTool(call, agent.ToolTitle(call));
+                    reply.BeginTool(call, local?.ToolTitle(call) ?? call.Name);
                 break;
             case ChatRole.Tool when m.ToolCallId != null:
                 reply?.EndTool(new ToolCall(m.ToolCallId, "", ""), entry.Result ?? new ToolResult(m.Content, "", true));
@@ -1544,7 +1593,7 @@ internal sealed class ChatView : IDisposable
         if (text.Trim().Length == 0)
             return;
         history.Add(text);
-        agent.Remember(text);
+        local?.Remember(text);
     }
 
     // Up/Down at the prompt's first/last line.
@@ -1574,8 +1623,10 @@ internal sealed class ChatView : IDisposable
         tui.SetSize(JobBar, 1);
         SetJobBarVisible(false);
         bottomPicker = NewPicker(parent);
-        agent.Jobs.Changed += JobsChanged;
-        agent.Monitors.Changed += JobsChanged;
+        if (local != null) {
+            local.Jobs.Changed += JobsChanged;
+            local.Monitors.Changed += JobsChanged;
+        }
     }
 
     public long JobBar { get; private set; }
@@ -1593,7 +1644,7 @@ internal sealed class ChatView : IDisposable
 
     private void ShowJobBar()
     {
-        background = BackgroundItems.Of(agent.Jobs, agent.Monitors);
+        background = local != null ? BackgroundItems.Of(local.Jobs, local.Monitors) : [];
         tui.ListClear(JobBar);
         foreach (BackgroundItem item in background)
             tui.ListAdd(JobBar, item.Label);
@@ -1649,7 +1700,7 @@ internal sealed class ChatView : IDisposable
     // How far back: the files the model changed since the message show above the question.
     private void AskRewind(RewindPoint point)
     {
-        IReadOnlyList<FileRestore> files = agent.RewindPlan(point.Index);
+        IReadOnlyList<FileRestore> files = local?.RewindPlan(point.Index) ?? [];
         var choices = RewindChoices.For(files.Count);
         if (files.Count > 0) {
             (string, int)[] lines = files.Select(f => (RewindChoices.Describe(f, workspace.Relative(f.Full)), f.ChangedSince ? palette.Shell : Colors.Default))
@@ -1691,7 +1742,9 @@ internal sealed class ChatView : IDisposable
     // /memory: the instructions files first, then the memories; a pick shows one.
     public void OpenMemory()
     {
-        IReadOnlyList<Memory> saved = agent.Memories.List();
+        if (Elsewhere("/memory") || local == null)
+            return;
+        IReadOnlyList<Memory> saved = local.Memories.List();
         string project = Path.Combine(workspace.Root, Instructions.FileName);
         int loaded = Instructions.Find(workspace.Root, Instructions.UserFolder).Count;
         var rows = new List<string> { $"{Instructions.FileName} · {(File.Exists(project) ? "this project's" : "none yet: /init writes one")}" +
@@ -1732,7 +1785,7 @@ internal sealed class ChatView : IDisposable
     private void Forget(Memory memory)
     {
         try {
-            agent.Memories.Forget(memory.Name);
+            local!.Memories.Forget(memory.Name);
             tui.Toast($"Forgot \"{memory.Name}\"", 2000);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ToolException) {
@@ -1776,17 +1829,19 @@ internal sealed class ChatView : IDisposable
     // "/mcp reload" reads the config files again.
     public void OpenMcp(string argument = "")
     {
+        if (Elsewhere("/mcp") || local == null)
+            return;
         if (argument.Equals("reload", StringComparison.OrdinalIgnoreCase)) {
-            agent.ReloadMcp();
+            local.ReloadMcp();
             return;
         }
         if (argument.Length > 0) {
             tui.Toast("/mcp shows the servers, /mcp reload reads the config again");
             return;
         }
-        IReadOnlyList<McpServer> servers = agent.Mcp.Servers;
+        IReadOnlyList<McpServer> servers = local.Mcp.Servers;
         if (servers.Count == 0) {
-            tui.Toast($"No MCP servers. Add them to {agent.UserMcpPath} or .mcp.json in the project, then /mcp reload.", 6000);
+            tui.Toast($"No MCP servers. Add them to {local.UserMcpPath} or .mcp.json in the project, then /mcp reload.", 6000);
             return;
         }
         int width = servers.Max(s => s.Name.Length);
@@ -1814,17 +1869,17 @@ internal sealed class ChatView : IDisposable
             actions.Add(("View tools", () => OpenMcpTools(server)));
         if (server.Status == McpStatus.Disabled)
             actions.Add(("Enable", () => {
-                string? problem = agent.Mcp.Enable(server);
+                string? problem = local!.Mcp.Enable(server);
                 tui.Toast(problem == null ? $"Connecting to {server.Name}…" : $"Connecting, but couldn't save it: {problem}",
                     problem == null ? 1500 : 5000, problem == null ? Colors.Default : palette.Error);
             }));
         else {
             actions.Add(("Reconnect", () => {
-                agent.Mcp.Reconnect(server);
+                local!.Mcp.Reconnect(server);
                 tui.Toast($"Connecting to {server.Name} again…", 1500);
             }));
             actions.Add(("Disable", () => {
-                string? problem = agent.Mcp.Disable(server);
+                string? problem = local!.Mcp.Disable(server);
                 tui.Toast(problem == null ? $"Disabled {server.Name}: its tools are gone until you enable it"
                     : $"Disabled until HxTCode closes, couldn't save it: {problem}", problem == null ? 2500 : 5000,
                     problem == null ? Colors.Default : palette.Error);
@@ -1907,6 +1962,9 @@ internal sealed class ChatView : IDisposable
     }
 
     // `dismissed` runs when it closes without a pick.
+    // A list over the prompt; `pick` gets the row picked.
+    public void Choose(string title, IEnumerable<string> rows, Action<int> pick) => OpenPicker(title, rows, 0, pick);
+
     private void OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
     {
         if (atBottom)
@@ -2018,14 +2076,14 @@ internal sealed class ChatView : IDisposable
     {
         tui.SetText(welcomeInfo, "");
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        IReadOnlyList<SessionInfo> saved;
+        IReadOnlyList<SessionInfo> before;
         try {
-            saved = agent.Saved();
+            before = local?.Saved() ?? [];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-            saved = [];
+            before = [];
         }
-        var rows = WelcomeInfo.Rows(WelcomeInfo.Version(), FolderLabel.For(agent.ShellFolder, home), saved);
+        var rows = WelcomeInfo.Rows(WelcomeInfo.Version(), FolderLabel.For(ShellFolder, home), before);
         for (int i = 0; i < rows.Count; ++i) {
             tui.AppendStyled(welcomeInfo, $" {rows[i].Label,-8}", palette.Dim);
             tui.AppendStyled(welcomeInfo, rows[i].Text + (i < rows.Count - 1 ? "\n" : ""), palette.Text);

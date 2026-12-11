@@ -32,8 +32,12 @@ internal sealed class App : IDisposable
     private readonly DoubleTap clearPrompt = new(TimeSpan.FromSeconds(2));
     private readonly LongTurns turns = new();
 
-    private readonly Jobs jobs;
-    private readonly AgentSession agent;
+    private readonly Jobs? jobs;
+    private readonly IAgentSession agent;
+    // The session itself when it runs in this process (null: joined, it runs elsewhere).
+    private readonly AgentSession? local;
+    // /sessions: the sessions on the server, to join one (null where there's no such list).
+    private readonly Action<App>? sessions;
     // On the server (other UIs can attach), or taken over by it.
     private string linked = "";
     // /quit and Ctrl+C twice: what they do, and what the toast calls it.
@@ -43,35 +47,58 @@ internal sealed class App : IDisposable
 
     // The screen of `agent`, inside `root`. The permission mode is the session's unless `mode` says.
     public App(Tui tui, long root, Settings settings, string settingsPath, AgentSession agent, Jobs jobs, bool continueLast,
-        PermissionMode? mode, Action leave, string leaving = "quit")
+        PermissionMode? mode, Action leave, string leaving = "quit", Action<App>? sessions = null)
+        : this(tui, root, settings, settingsPath, agent, agent, agent.Workspace.Root, () => agent.Saved(), jobs, continueLast, mode,
+            leave, leaving, sessions)
+    {
+    }
+
+    // A session that runs elsewhere (on the server, or a CLI's there), joined: `saved` lists its folder's
+    // saved conversations.
+    public App(Tui tui, long root, Settings settings, string settingsPath, IAgentSession agent, string folder,
+        Func<IReadOnlyList<SessionInfo>> saved, Action leave, string leaving, Action<App>? sessions)
+        : this(tui, root, settings, settingsPath, agent, null, folder, saved, null, false, null, leave, leaving, sessions)
+    {
+    }
+
+    private App(Tui tui, long root, Settings settings, string settingsPath, IAgentSession agent, AgentSession? local, string folder,
+        Func<IReadOnlyList<SessionInfo>> saved, Jobs? jobs, bool continueLast, PermissionMode? mode, Action leave, string leaving,
+        Action<App>? sessions)
     {
         this.tui = tui;
         this.settings = settings;
         this.settingsPath = settingsPath;
         this.jobs = jobs;
         this.agent = agent;
+        this.local = local;
         this.leave = leave;
         this.leaving = leaving;
-        projectRoot = agent.Workspace.Root;
+        this.sessions = sessions;
+        projectRoot = folder;
 
-        chat = new ChatView(tui, root, agent, () => settings.Connection);
+        chat = new ChatView(tui, root, agent, local, folder, () => settings.Connection, saved);
         chat.FillCommands(LoadCommands());
-        jobs.Changed += JobsChanged;
-        chat.Monitors.Changed += JobsChanged;
+        if (jobs != null)
+            jobs.Changed += JobsChanged;
+        if (chat.Monitors != null)
+            chat.Monitors.Changed += JobsChanged;
         if (mode != null)
             chat.Permissions.Mode = mode.Value;
         savedMode = settings.Permissions.Mode;
         chat.PlanModeChanged += ShowMode;
-        chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), agent.Recent);
+        if (local != null)
+            chat.Permissions.Judge = new ModelJudge(() => settings.Permissions.JudgeConnection(settings.Connection), local.Recent);
         chat.Permissions.Settings = () => settings.Permissions;
         settingsView = new SettingsView(tui, root, settings, settingsPath);
         settingsView.Saved += () => {
             contextSize = null;
-            agent.ContextSize = null;
+            if (local != null)
+                local.ContextSize = null;
             askedContext = false;
             if (settings.Permissions.Mode != savedMode) {
                 savedMode = settings.Permissions.Mode;
-                chat.Permissions.Mode = savedMode;
+                if (local != null)
+                    chat.Permissions.Mode = savedMode;
             }
             ApplySettings();
         };
@@ -126,8 +153,10 @@ internal sealed class App : IDisposable
             return;
         closed = true;
         tui.Event -= OnEvent;
-        jobs.Changed -= JobsChanged;
-        chat.Monitors.Changed -= JobsChanged;
+        if (jobs != null)
+            jobs.Changed -= JobsChanged;
+        if (chat.Monitors != null)
+            chat.Monitors.Changed -= JobsChanged;
         chat.Dispose();
     }
 
@@ -151,8 +180,10 @@ internal sealed class App : IDisposable
     {
         ApplyStyle(settings.Style);
         chat.ShowSpeed = settings.Ui.ShowSpeed;
-        agent.AutoCompact = settings.Compact;
-        agent.ToolSteps = settings.ToolSteps;
+        if (local != null) {
+            local.AutoCompact = settings.Compact;
+            local.ToolSteps = settings.ToolSteps;
+        }
         tui.SetVisible(tokens, settings.Ui.ShowTokens);
         ShowStatus();
     }
@@ -171,6 +202,20 @@ internal sealed class App : IDisposable
     }
 
     // The server link changed: the model's line says so.
+    // A list over the prompt (the sessions to join); `pick` gets the row.
+    public void Choose(string title, IEnumerable<string> rows, Action<int> pick) => chat.Choose(title, rows, pick);
+
+    public void Toast(string text, int milliseconds = 3000) => tui.Toast(text, milliseconds);
+
+    public void Focus() => tui.Focus(chat.Prompt);
+
+    // Joined: where it runs, in the status line.
+    public void ShowJoined(string where)
+    {
+        linked = " · joined, " + where;
+        ShowStatus();
+    }
+
     public void ShowLink(bool linked, bool takenOver)
     {
         this.linked = takenOver ? " · the server took this session over" : linked ? " · on the server" : "";
@@ -222,6 +267,8 @@ internal sealed class App : IDisposable
     // Shift+Tab in the prompt: the next mode, for this run only (the default is in /settings).
     private void CycleMode()
     {
+        if (chat.Elsewhere("Shift+Tab"))
+            return;
         PermissionMode next = PermissionModes.Next(chat.Permissions.Mode);
         chat.Permissions.Mode = next;
         ShowMode();
@@ -242,7 +289,8 @@ internal sealed class App : IDisposable
                 if (closed || asked != settings.Connection)
                     return;
                 contextSize = size;
-                agent.ContextSize = size;
+                if (local != null)
+                    local.ContextSize = size;
                 ShowStatus();
             });
         });
@@ -499,7 +547,15 @@ internal sealed class App : IDisposable
         case Command.Mcp:
             chat.OpenMcp(Commands.Argument(text));
             break;
+        case Command.Sessions when sessions == null:
+            tui.Toast("No list of sessions here");
+            break;
+        case Command.Sessions:
+            sessions!(this);
+            break;
         case Command.Plan:
+            if (chat.Elsewhere("/plan"))
+                break;
             chat.PlanMode = !chat.PlanMode;
             tui.Toast(chat.PlanMode ? "Plan mode: the model looks around and plans, nothing changes (/plan again to leave)" : "Plan mode off", 2000);
             break;
