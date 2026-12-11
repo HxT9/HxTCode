@@ -364,6 +364,22 @@ public sealed partial class TelegramBotTests
         Assert.Equal("Say hello to Bob", Assert.Single(registry.List()).Title);
     }
 
+    // Every interface has every feature: each of the CLI's commands works from a chat too. /quit
+    // leaves the CLI; a chat has /detach for that.
+    [Fact]
+    public async Task EveryCliCommandWorksFromAChat()
+    {
+        await Type("/new");
+        await Local();
+
+        foreach (string name in Commands.All.Select(c => c.Name).Where(n => n != "quit")) {
+            await Type("/" + name);
+            Assert.Contains("/" + name, TelegramBot.Help("x"));
+        }
+
+        Assert.DoesNotContain(telegram.All(), m => m.Text.StartsWith("No command /"));
+    }
+
     // A session a CLI runs: the bot can't reach its insides.
     [Fact]
     public async Task ASessionRunElsewhereSaysToUseItsCli()

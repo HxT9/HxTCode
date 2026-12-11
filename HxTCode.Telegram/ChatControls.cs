@@ -253,6 +253,22 @@ public sealed partial class TelegramBot
                 [new Button("🗑 Delete", $"yd:{attachment}:{index}")]);
         }
 
+        // /hxt_cache_context: the engine writes this chat's newest cache snapshot to its disk.
+        private async Task SaveEngineCache()
+        {
+            if (bot.settings?.Connection is not HxtModelEngineConnection engine) {
+                await Say("/hxt_cache_context needs the HxT Model Engine endpoint (/settings).");
+                return;
+            }
+            try {
+                int files = await engine.SaveCacheAsync(engine.Model, session!.SessionId);
+                await Say(files > 0 ? $"💾 Context cache saved ({Plural(files, "file")})." : "💾 Context cache: nothing new to save.");
+            }
+            catch (ConnectionException e) {
+                await Say($"❌ Couldn't save the context cache: {e.Message}");
+            }
+        }
+
         // /thinking: the choices on their own (they go back to /settings' menu).
         private async Task OpenThinking()
         {

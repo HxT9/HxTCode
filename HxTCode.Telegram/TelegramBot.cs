@@ -95,6 +95,8 @@ public sealed partial class TelegramBot : IDisposable
         + "/init: have the model write HXTCODE.md for the project\n"
         + "/thinking: how hard the model thinks\n"
         + "/settings: model, endpoint, sandbox... for every session\n"
+        + "/hxt_cache_context: HxT Model Engine: save this chat's context cache to the engine's disk\n"
+        + "/help: this list\n"
         + "!command: run it in the session's folder\n"
         + "Anything else goes to the session.";
 
@@ -235,7 +237,8 @@ public sealed partial class TelegramBot : IDisposable
                 await Say("Detached: the session goes on without this chat.");
                 return;
             }
-            bool known = name is "stop" or "clear" or "compact" or "plan" or "mode" or "jobs" or "mcp" or "memory" or "init";
+            bool known = name is "stop" or "clear" or "compact" or "plan" or "mode" or "jobs" or "mcp" or "memory" or "init"
+                or "hxt_cache_context";
             if (session == null && !await GoOn()) {
                 await Say(known || Own(bot.folder(), typed) != null ? "No session yet: /sessions picks one, /new starts one."
                     : $"No command /{name}: /help says which there are.");
@@ -268,6 +271,9 @@ public sealed partial class TelegramBot : IDisposable
                 return;
             case "memory":
                 await OpenMemory();
+                return;
+            case "hxt_cache_context":
+                await SaveEngineCache();
                 return;
             }
             if (Own(folder, typed) is not { } own) {
