@@ -746,3 +746,114 @@ public sealed class WslArgumentsTests
         Assert.False(Sandboxes.HidesReads(SandboxKind.Wsl) && OperatingSystem.IsWindows());
     }
 }
+
+// The real WSL box, where WSL has a distro of the user's own with bubblewrap.
+public sealed class WslTests : IDisposable
+{
+    private readonly TempWorkspace project = new TempWorkspace().With("inside.txt", "inside\n");
+    private readonly TempWorkspace outside = new TempWorkspace().With("secret.txt", "secret\n");
+
+    public void Dispose()
+    {
+        project.Dispose();
+        outside.Dispose();
+    }
+
+    private WslSandbox? Box(IReadOnlyList<string>? write = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+        try {
+            return Sandboxes.Create(new SandboxRules(project.Root, [], write ?? [], Network: true, Wsl: new WslBox(""))) as WslSandbox;
+        }
+        catch (HxTCode.Tools.ToolException) {
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task ItRunsInLinuxInTheProject()
+    {
+        if (Box() is not { } box)
+            return;
+
+        ShellRun run = await Shell.RunAsync("cat inside.txt && uname -s && cd sub 2>/dev/null; mkdir -p sub && cd sub", project.Root, sandbox: box);
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains("inside", run.Output);
+        Assert.Contains("Linux", run.Output);
+        Assert.Equal(Path.Combine(project.Root, "sub"), run.EndedIn, ignoreCase: true);
+    }
+
+    [Fact]
+    public async Task OutsideCanBeReadButNotChanged()
+    {
+        if (Box() is not { } box)
+            return;
+        string secret = WslSandbox.InWsl(Path.Combine(outside.Root, "secret.txt"));
+
+        ShellRun run = await Shell.RunAsync($"cat '{secret}'; echo made > made.txt; echo x > '{secret}.new'", project.Root, sandbox: box);
+
+        Assert.Contains("secret", run.Output);
+        Assert.True(File.Exists(Path.Combine(project.Root, "made.txt")));
+        Assert.False(File.Exists(Path.Combine(outside.Root, "secret.txt.new")));
+    }
+
+    [Fact]
+    public async Task AFolderLetInCanBeChanged()
+    {
+        if (Box([outside.Root]) is not { } box)
+            return;
+
+        await Shell.RunAsync($"echo x > '{WslSandbox.InWsl(outside.Root)}/new.txt'", project.Root, sandbox: box);
+
+        Assert.True(File.Exists(Path.Combine(outside.Root, "new.txt")));
+    }
+
+    // A Windows program would run outside the box: it doesn't start.
+    [Fact]
+    public async Task WindowsProgramsDontRun()
+    {
+        if (Box() is not { } box)
+            return;
+        string made = Path.Combine(outside.Root, "escaped.txt");
+
+        ShellRun run = await Shell.RunAsync($"/mnt/c/Windows/System32/cmd.exe /c \"echo x> {made}\"; echo done", project.Root, sandbox: box);
+
+        Assert.Contains("done", run.Output);
+        Assert.False(File.Exists(made));
+    }
+
+    [Fact]
+    public async Task TheCachesStayWritable()
+    {
+        if (Box() is not { } box)
+            return;
+
+        ShellRun run = await Shell.RunAsync("touch ~/.cache/hxtcode-test && rm ~/.cache/hxtcode-test && echo ok", project.Root, sandbox: box);
+
+        Assert.Contains("ok", run.Output);
+    }
+
+    // Stopped (a timeout, Esc): what it runs in the distro is gone too.
+    [Fact]
+    public async Task StoppingItStopsItInTheDistro()
+    {
+        if (Box() is not { } box)
+            return;
+        string mark = "31." + Random.Shared.Next(100, 999);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Shell.RunAsync($"sleep {mark}", project.Root, cancel: cancel.Token, sandbox: box));
+
+        bool left = true;
+        for (int i = 0; i < 20 && left; ++i) {
+            await Task.Delay(500);
+            ShellRun check = await Shell.RunAsync($"wsl.exe -d {box.Distro} -e sh -c \"pgrep -f 'slee[p] {mark}' || echo none\"", project.Root,
+                shell: ShellProgram.Cmd);
+            left = !check.Output.Contains("none");
+        }
+        Assert.False(left);
+    }
+}

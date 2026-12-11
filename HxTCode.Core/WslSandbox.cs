@@ -95,6 +95,9 @@ public sealed partial class WslSandbox(SandboxRules rules, WslBox box, string ws
     // Throws when WSL, the distro or bubblewrap isn't there, saying what the user can do.
     public void Check() => found ??= Ready();
 
+    // The distro it runs in, once checked.
+    public string? Distro => found?.Distro;
+
     private (string Distro, string Home) Ready()
     {
         if (Found.TryGetValue(box.Distro.Trim(), out var known))
