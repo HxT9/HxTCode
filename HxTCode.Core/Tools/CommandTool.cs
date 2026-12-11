@@ -50,13 +50,13 @@ public sealed class CommandTool(Func<string> folder, Jobs? jobs = null) : ITool
     private const string OutsideWrite = "Folders outside the project the command needs to change files in (absolute paths); " +
         "like outside_read, for the sandbox (the user is asked).";
     private const string OutsideSandbox = "Run it outside the sandbox. Only for what the sandbox stops and folders can't fix, " +
-        "e.g. a browser or an app that writes all over the system. The user is always asked. Default false.";
+        "e.g. a browser or an app that writes all over the system. It may need the user's OK. Default false.";
 
     // The hint the model gets when a boxed command fails.
     public const string SandboxHint = "It ran in a sandbox that only sees the project, the system's folders and folders the user allowed. " +
         "If it failed because a file or folder outside could not be found, read or written, run it again with that folder " +
         "in outside_read or outside_write. If the sandbox stops it in a way folders can't fix (e.g. a browser), " +
-        "run it again with outside_sandbox: the user is asked.";
+        "run it again with outside_sandbox (it may need the user's OK).";
 
     public string Title(JsonObject arguments) =>
         (ToolBox.Flag(arguments, "background") ? "Start " : "Run ") + Shorten(ToolBox.Text(arguments, "command") ?? "?");

@@ -370,7 +370,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         ToolResult? refused;
         string? note = null;
         if (plan.Unboxed && Boxes()) {
-            refused = await ApproveUnboxedAsync(plan, tool.Spec.Name, cancel);
+            (refused, note) = await ApproveUnboxedAsync(plan, tool.Spec.Name, cancel);
             if (refused != null)
                 return refused;
         }
@@ -451,20 +451,19 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     private bool Boxes() =>
         workspace != null && Policy.Settings?.Invoke() is { } options && SandboxModes.Applies(options.Sandbox, Policy.Mode);
 
-    // A command to run outside the sandbox: only the user may say yes, every time. The mode, the judge
-    // and prefixes allowed before don't count, and there's no "for good".
-    private async Task<ToolResult?> ApproveUnboxedAsync(CommandPlan plan, string tool, CancellationToken cancel)
+    // A command to run outside the sandbox: the mode decides, like for any command (allow all runs it, the
+    // judge sees it's outside). Prefixes allowed before don't count, and there's no "for good".
+    private async Task<(ToolResult? Refused, string? Note)> ApproveUnboxedAsync(CommandPlan plan, string tool, CancellationToken cancel)
     {
         var request = new PermissionRequest(PermissionKind.Command, tool,
             $"{(plan.Background ? "Run in the background" : "Run")} outside the sandbox: {plan.Command}\nFolder: {plan.Folder}");
         var ask = new CommandAsk(plan.Command, plan.Folder, [], plan.Background, Unboxed: true);
-        var (answer, _) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel,
-            userOnly: true);
+        var (answer, note) = await PermitAsync(request, ConfirmCommand is { } confirm ? c => confirm(ask, c) : null, cancel);
         if (answer == null)
-            return Failed("Running a command outside the sandbox needs the user's OK, and there is nobody to ask.");
+            return (Failed("Running a command outside the sandbox needs the user's OK, and there is nobody to ask."), null);
         if (answer == Approval.Deny)
-            return Failed("The user did not allow running this command outside the sandbox.");
-        return null;
+            return (Failed("The user did not allow running this command outside the sandbox."), null);
+        return (null, note);
     }
 
     // When commands run boxed now: the plan with its box. The folders outside the project it asked for are
@@ -587,9 +586,9 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     // allowed it already; `keep` saves a yes before the next question may look.
     public async Task<(Approval? Answer, string? Note)> PermitAsync(PermissionRequest request,
         Func<CancellationToken, Task<Approval>>? ask, CancellationToken cancel, Func<bool>? settled = null,
-        Action<Approval>? keep = null, bool userOnly = false)
+        Action<Approval>? keep = null)
     {
-        if (!userOnly && await Policy.AutoAllowAsync(request, cancel) is { } note)
+        if (await Policy.AutoAllowAsync(request, cancel) is { } note)
             return (Approval.Once, note);
         if (ask == null)
             return (null, null);

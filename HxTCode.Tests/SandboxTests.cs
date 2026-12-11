@@ -300,22 +300,55 @@ public sealed class SandboxToolTests : IDisposable
         Assert.Contains("It runs in ", started.Text);
     }
 
-    // Outside the sandbox: always asked, even when the mode allows everything, and never "for good".
+    // Outside the sandbox, like Claude Code: allow all runs it without asking.
     [Fact]
-    public async Task OutsideTheSandboxTheUserIsAlwaysAsked()
+    public async Task OutsideTheSandboxAllowAllDoesntAsk()
     {
-        var asks = new List<CommandAsk>();
-        tools.ConfirmCommand = (ask, _) => {
-            asks.Add(ask);
-            return Task.FromResult(Approval.Once);
-        };
+        tools.ConfirmCommand = (_, _) => throw new InvalidOperationException("asked");
         tools.Policy.Mode = PermissionMode.AllowAll;
 
         ToolResult result = await Run("echo hi", outside: true);
 
         Assert.True(result.Ok);
-        Assert.True(Assert.Single(asks).Unboxed);
         Assert.Empty(made);
+        Assert.Equal(0, box.Wrapped);
+    }
+
+    // In auto mode the judge decides, and it's told the command runs outside the sandbox.
+    [Fact]
+    public async Task OutsideTheSandboxTheJudgeDecides()
+    {
+        var judge = new FakeJudge(new JudgeVerdict(true, "fine"));
+        tools.Policy.Judge = judge;
+        tools.Policy.Mode = PermissionMode.Auto;
+        tools.ConfirmCommand = (_, _) => throw new InvalidOperationException("asked");
+
+        ToolResult result = await Run("echo hi", outside: true);
+
+        Assert.True(result.Ok);
+        Assert.Contains("outside the sandbox", Assert.Single(judge.Asked).Details);
+        Assert.Equal(0, box.Wrapped);
+    }
+
+    // The judge says no: the user is asked, with Yes/No only (no "for good"), even if its prefix was allowed.
+    [Fact]
+    public async Task OutsideTheSandboxTheJudgesNoAsksTheUser()
+    {
+        tools.Policy.Judge = new FakeJudge(new JudgeVerdict(false, "risky"));
+        tools.Policy.Mode = PermissionMode.Auto;
+        tools.Commands.Allow(["echo"]);
+        var asks = new List<CommandAsk>();
+        tools.ConfirmCommand = (ask, _) => {
+            asks.Add(ask);
+            return Task.FromResult(Approval.Once);
+        };
+
+        ToolResult result = await Run("echo hi", outside: true);
+
+        Assert.True(result.Ok);
+        CommandAsk asked = Assert.Single(asks);
+        Assert.True(asked.Unboxed);
+        Assert.Empty(asked.Prefixes);
         Assert.Equal(0, box.Wrapped);
     }
 
@@ -339,7 +372,8 @@ public sealed class SandboxToolTests : IDisposable
     public async Task OutsideTheSandboxANoStopsIt()
     {
         tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Deny);
-        tools.Policy.Mode = PermissionMode.AllowAll;
+        tools.Policy.Judge = new FakeJudge(new JudgeVerdict(false, "risky"));
+        tools.Policy.Mode = PermissionMode.Auto;
 
         ToolResult result = await Run("echo hi", outside: true);
 
