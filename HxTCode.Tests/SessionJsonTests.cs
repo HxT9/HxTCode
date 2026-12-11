@@ -24,6 +24,7 @@ public class SessionJsonTests
         new AnswerChunk(ChatChunk.Usage(new ChatStats(10, 2, 5, 100.5, 20))),
         new AnswerEnded(true, "broke"),
         new ToolPrinted("c1", "line\n"),
+        new ToolRunning("c1"),
         new Working("Processing..."),
         new Working(null),
         new WorkStarted(),

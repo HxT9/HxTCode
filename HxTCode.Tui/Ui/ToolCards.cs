@@ -44,9 +44,10 @@ internal static class ToolCards
     private static char Kind(string line) =>
         line.StartsWith("@@") ? '@' : line.StartsWith('…') ? '…' : line.Length > 0 && line[0] is '+' or '-' ? line[0] : ' ';
 
-    // A command's title while it runs: "… Run x · 4s · timeout 2m · 3 lines".
-    public static string Running(string title, TimeSpan took, TimeSpan timeout, int lines) =>
-        $"… {title} · {(int)took.TotalSeconds}s · timeout {Span(timeout)}" + (lines > 0 ? " · " + ReadFileTool.Plural(lines, "line") : "");
+    // A command's title while it runs: "… Run x · 4s · timeout 2m · 3 lines"; `took` null: not started yet.
+    public static string Running(string title, TimeSpan? took, TimeSpan timeout, int lines) =>
+        $"… {title} · {(took is { } time ? $"{(int)time.TotalSeconds}s" : "waiting")} · timeout {Span(timeout)}" +
+        (lines > 0 ? " · " + ReadFileTool.Plural(lines, "line") : "");
 
     private static string Span(TimeSpan span) => span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds}s"
         : span.Seconds == 0 ? $"{(int)span.TotalMinutes}m" : $"{(int)span.TotalMinutes}m {span.Seconds}s";

@@ -76,6 +76,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
         tools.Confirm = ConfirmChange;
         tools.ConfirmCommand = ConfirmCommand;
         tools.Output = (id, piece) => Emit(new ToolPrinted(id, piece));
+        tools.CommandStarted = id => Emit(new ToolRunning(id));
         tools.ConfirmMcp = ConfirmMcp;
         tools.AskWeb = AskWeb;
         tools.Add([todos]);

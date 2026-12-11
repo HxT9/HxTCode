@@ -16,6 +16,7 @@ namespace HxTCode.Agent;
 [JsonDerivedType(typeof(AnswerChunk), "answerChunk")]
 [JsonDerivedType(typeof(AnswerEnded), "answerEnded")]
 [JsonDerivedType(typeof(ToolPrinted), "toolPrinted")]
+[JsonDerivedType(typeof(ToolRunning), "toolRunning")]
 [JsonDerivedType(typeof(Working), "working")]
 [JsonDerivedType(typeof(WorkStarted), "workStarted")]
 [JsonDerivedType(typeof(WorkEnded), "workEnded")]
@@ -64,6 +65,9 @@ public sealed record AnswerEnded(bool Stopped, string? Error) : SessionEvent;
 
 // What a running tool printed, by its call's id (a subagent's tools too).
 public sealed record ToolPrinted(string CallId, string Piece) : SessionEvent;
+
+// A command the model waits for began to run (asked and allowed by now), by its call's id.
+public sealed record ToolRunning(string CallId) : SessionEvent;
 
 // Something runs for the user (Label: "Processing...", "Compacting...", "Running..."), or nothing (null).
 public sealed record Working(string? Label) : SessionEvent;

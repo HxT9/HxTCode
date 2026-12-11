@@ -77,9 +77,11 @@ public sealed class PermissionOptions
     public List<string> SandboxWrite { get; set; } = [];
     // Which box, and for a container the engine and image; SandboxProjects overrides them for a project
     // (by its folder).
-    public SandboxKind SandboxKind { get; set; } = SandboxKind.Native;
+    public SandboxKind SandboxKind { get; set; } = OperatingSystem.IsWindows() ? SandboxKind.Wsl : SandboxKind.Native;
     public string SandboxEngine { get; set; } = "podman";
     public string SandboxImage { get; set; } = "mcr.microsoft.com/dotnet/sdk:10.0";
+    // The WSL box's distro (empty: the first that isn't podman's or docker's own).
+    public string SandboxDistro { get; set; } = "";
     public Dictionary<string, ProjectSandbox> SandboxProjects { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     // The box for the project in `folder`, and its container (used when the box is one).

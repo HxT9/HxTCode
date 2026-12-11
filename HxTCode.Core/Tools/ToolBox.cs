@@ -134,6 +134,8 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
     public Func<CommandAsk, CancellationToken, Task<Approval>>? ConfirmCommand { get; set; }
     // A running command's output as it comes, by tool call id (on a thread pool thread).
     public Action<string, string>? Output { get; set; }
+    // A command the model waits for begins to run (allowed, boxed if it is), by its call's id.
+    public Action<string>? CommandStarted { get; set; }
     // The command prefixes the user said not to ask about again.
     public CommandRules Commands { get; } = new();
     // Makes the box a command runs in, when commands are boxed (Policy.Settings says when).
@@ -383,6 +385,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
         try {
             if (plan.Background)
                 return Noted(tool.Start(plan), note);
+            CommandStarted?.Invoke(id);
             return Noted(await tool.RunAsync(plan, piece => Output?.Invoke(id, piece), cancel), note);
         }
         catch (Exception e) when (e is IOException or System.ComponentModel.Win32Exception or InvalidOperationException) {
@@ -524,7 +527,7 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             changing.Concat(write).Distinct().ToList(), options.SandboxNetwork,
             options.SandboxRead.Select(f => Sandboxes.Expand(f, home)).ToList(),
             options.SandboxWrite.Select(f => Sandboxes.Expand(f, home)).ToList(),
-            kind == SandboxKind.Container ? container : null);
+            kind == SandboxKind.Container ? container : null, kind == SandboxKind.Wsl ? new WslBox(options.SandboxDistro) : null);
         try {
             return (null, plan with { Box = MakeSandbox(rules) });
         }

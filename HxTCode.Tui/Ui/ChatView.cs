@@ -259,6 +259,10 @@ internal sealed class ChatView : IDisposable
         case AnswerEnded ended when answering:
             EndAnswer(ended);
             break;
+        case ToolRunning running:
+            live?.CommandStarted(running.CallId);
+            agentChat?.View.CommandStarted(running.CallId);
+            break;
         case ToolPrinted printed:
             live?.ToolOutput(printed.CallId, printed.Piece);
             agentChat?.View.ToolOutput(printed.CallId, printed.Piece);
@@ -631,7 +635,7 @@ internal sealed class ChatView : IDisposable
         tui.SetVisible(gap, visible);
         tui.SetVisible(promptBox, visible);
         shown = visible;
-        tui.SetVisible(JobBar, visible && background.Count > 0);
+        SetJobBarVisible(visible && background.Count > 0);
         tui.SetVisible(Spinner, visible && Streaming);
         ShowTodos(todoItems, turnOver: !Streaming);
         if (visible) {
@@ -1083,7 +1087,8 @@ internal sealed class ChatView : IDisposable
             // A command the model waits for: open from the start, the output in a box of up to OutputRows.
             public bool Command { get; init; }
             public TimeSpan Timeout { get; init; }
-            public long Started { get; } = Environment.TickCount64;
+            // When the command began to run (after the user's or the judge's yes); null before.
+            public long? Started { get; set; }
             public int Shown { get; set; }
         }
 
@@ -1189,7 +1194,17 @@ internal sealed class ChatView : IDisposable
         private static string Line(Looked call) => call.Title + (call.Summary is { Length: > 0 } summary ? " · " + summary : "");
 
         private static string Running(Card card) =>
-            ToolCards.Running(card.Title, TimeSpan.FromMilliseconds(Environment.TickCount64 - card.Started), card.Timeout, card.Lines);
+            ToolCards.Running(card.Title, card.Started is { } started ? TimeSpan.FromMilliseconds(Environment.TickCount64 - started) : null,
+                card.Timeout, card.Lines);
+
+        // The command began to run: its clock starts.
+        public void CommandStarted(string id)
+        {
+            if (!tools.TryGetValue(id, out Card? card) || !card.Command)
+                return;
+            card.Started ??= Environment.TickCount64;
+            tui.SetTitle(card.View, Running(card));
+        }
 
         private void Tick()
         {
@@ -1552,15 +1567,25 @@ internal sealed class ChatView : IDisposable
     // from the prompt gets there, Left/Right pick, Enter shows one, Up goes back.
     public void AddJobBar(long parent)
     {
+        // An empty row between the prompt and the bar.
+        jobGap = tui.Panel(parent);
+        tui.SetSize(jobGap, 1);
         JobBar = tui.Buttons(parent);
         tui.SetSize(JobBar, 1);
-        tui.SetVisible(JobBar, false);
+        SetJobBarVisible(false);
         bottomPicker = NewPicker(parent);
         agent.Jobs.Changed += JobsChanged;
         agent.Monitors.Changed += JobsChanged;
     }
 
     public long JobBar { get; private set; }
+    private long jobGap;
+
+    private void SetJobBarVisible(bool visible)
+    {
+        tui.SetVisible(jobGap, visible);
+        tui.SetVisible(JobBar, visible);
+    }
     private IReadOnlyList<BackgroundItem> background = [];
     private bool onJobBar;
     // The chat is on screen (not the settings).
@@ -1572,7 +1597,7 @@ internal sealed class ChatView : IDisposable
         tui.ListClear(JobBar);
         foreach (BackgroundItem item in background)
             tui.ListAdd(JobBar, item.Label);
-        tui.SetVisible(JobBar, background.Count > 0 && shown && !(atBottom && PickerOpen));
+        SetJobBarVisible(background.Count > 0 && shown && !(atBottom && PickerOpen));
         if (background.Count == 0 && onJobBar)
             LeaveJobBar();
     }
@@ -1885,7 +1910,7 @@ internal sealed class ChatView : IDisposable
     private void OpenPicker(string title, IEnumerable<string> rows, int selected, Action<int> pick, Action? dismissed = null)
     {
         if (atBottom)
-            tui.SetVisible(JobBar, false);
+            SetJobBarVisible(false);
         tui.ListClear(Picker);
         int count = 0;
         foreach (string row in rows) {

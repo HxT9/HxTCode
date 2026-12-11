@@ -319,6 +319,22 @@ public sealed class SandboxToolTests : IDisposable
         Assert.Equal(0, box.Wrapped);
     }
 
+    // The card's clock starts when the command does: after the user said yes, not when the model asked.
+    [Fact]
+    public async Task StartedIsToldOnlyOnceTheCommandRuns()
+    {
+        var started = new List<string>();
+        tools.CommandStarted = id => started.Add(id);
+        tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Deny);
+
+        await Run("echo hi");
+        Assert.Empty(started);
+
+        tools.ConfirmCommand = (_, _) => Task.FromResult(Approval.Once);
+        await Run("echo hi");
+        Assert.Equal(["c1"], started);
+    }
+
     [Fact]
     public async Task OutsideTheSandboxANoStopsIt()
     {
@@ -575,7 +591,7 @@ public sealed class ContainerArgumentsTests
         options.SandboxProjects[Project] = new ProjectSandbox { Kind = SandboxKind.Container, Image = "mine" };
 
         Assert.Equal((SandboxKind.Container, new ContainerBox("podman", "mine")), options.SandboxFor(Project + Path.DirectorySeparatorChar));
-        Assert.Equal((SandboxKind.Native, new ContainerBox("podman", "base")), options.SandboxFor(Other));
+        Assert.Equal((options.SandboxKind, new ContainerBox("podman", "base")), options.SandboxFor(Other));
     }
 }
 
@@ -649,5 +665,84 @@ public sealed class ContainerTests : IDisposable
         await Run(engine, $"echo x > {ContainerSandbox.InBox(outside.Root)}/new.txt", write: [outside.Root]);
 
         Assert.True(File.Exists(Path.Combine(outside.Root, "new.txt")));
+    }
+}
+
+// The WSL box: bash in a WSL distro, in bubblewrap. Everything reads, only the project and the folders let in change.
+public sealed class WslArgumentsTests
+{
+    private static readonly string Project = OperatingSystem.IsWindows() ? "G:\\Home\\p" : "/home/u/p";
+    private static readonly string Other = OperatingSystem.IsWindows() ? "D:\\data" : "/data";
+    private static readonly string Where = OperatingSystem.IsWindows() ? "C:\\t\\where.tmp" : "/t/where.tmp";
+
+    private static IReadOnlyList<string> Args(bool network = true) =>
+        new WslSandbox(new SandboxRules(Project, [], [Other], network), new WslBox("Ubuntu"))
+            .Arguments("Ubuntu", "/home/u", Project, ["-c", "echo hi"], [Where]);
+
+    private static int Find(IReadOnlyList<string> args, params string[] part)
+    {
+        for (int i = 0; i + part.Length <= args.Count; ++i)
+            if (args.Skip(i).Take(part.Length).SequenceEqual(part))
+                return i;
+        return -1;
+    }
+
+    [Fact]
+    public void WindowsPathsAreUnderMnt()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        Assert.Equal("/mnt/g/Home/p", WslSandbox.InWsl("G:\\Home\\p\\"));
+        Assert.Equal("G:\\Home\\p", WslSandbox.FromWsl("/mnt/g/Home/p"));
+        Assert.Null(WslSandbox.FromWsl("/home/u"));
+    }
+
+    [Fact]
+    public void EverythingReadsOnlyTheProjectAndTheFoldersLetInChange()
+    {
+        var args = Args();
+        Assert.Equal(["-d", "Ubuntu"], args.Take(2));
+        int all = Find(args, "--ro-bind", "/", "/");
+        Assert.True(all >= 0);
+        Assert.True(Find(args, "--bind-try", WslSandbox.InWsl(Project), WslSandbox.InWsl(Project)) > all);
+        Assert.True(Find(args, "--bind-try", WslSandbox.InWsl(Other), WslSandbox.InWsl(Other)) > all);
+        Assert.True(Find(args, "--bind", WslSandbox.InWsl(Where), WslSandbox.InWsl(Where)) > all);
+        Assert.True(Find(args, "--setenv", "HXT_WHERE", WslSandbox.InWsl(Where)) >= 0);
+        // Caches (uv, pip...) are in the distro: they stay, and letting them in costs nothing.
+        Assert.True(Find(args, "--bind", "/home/u/.cache", "/home/u/.cache") > all);
+        Assert.Equal(["--chdir", WslSandbox.InWsl(Project), "--", "bash", "-c", "echo hi"], args.TakeLast(6));
+    }
+
+    // Windows programs would run outside the box: the way to them is shut.
+    [Fact]
+    public void WindowsProgramsCantBeStarted()
+    {
+        var args = Args();
+        Assert.True(Find(args, "--tmpfs", "/run/WSL") > Find(args, "--ro-bind", "/", "/"));
+        Assert.True(Find(args, "--unsetenv", "WSL_INTEROP") >= 0);
+    }
+
+    [Fact]
+    public void TheNetworkIsCutOnlyWhenNotAllowed()
+    {
+        Assert.DoesNotContain("--unshare-net", Args());
+        Assert.Contains("--unshare-net", Args(network: false));
+    }
+
+    // No distro set: the first one that isn't podman's or docker's own.
+    [Theory]
+    [InlineData("", new[] { "podman-machine-default", "Ubuntu", "Debian" }, "Ubuntu")]
+    [InlineData("Debian", new[] { "Ubuntu", "Debian" }, "Debian")]
+    [InlineData("", new[] { "podman-machine-default", "docker-desktop", "docker-desktop-data" }, null)]
+    [InlineData("Arch", new[] { "Ubuntu" }, null)]
+    public void TheDistroIsTheOneSetOrTheFirstOfTheUsers(string wanted, string[] installed, string? picked) =>
+        Assert.Equal(picked, WslSandbox.Pick(installed, wanted));
+
+    [Fact]
+    public void OnWindowsWslIsTheDefaultBox()
+    {
+        var options = new PermissionOptions();
+        Assert.Equal(OperatingSystem.IsWindows() ? SandboxKind.Wsl : SandboxKind.Native, options.SandboxKind);
+        Assert.False(Sandboxes.HidesReads(SandboxKind.Wsl) && OperatingSystem.IsWindows());
     }
 }

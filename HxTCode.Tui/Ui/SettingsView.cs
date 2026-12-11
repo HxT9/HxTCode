@@ -70,6 +70,7 @@ internal sealed class SettingsView
     private readonly long sandboxKind;
     private readonly long sandboxEngine;
     private readonly long sandboxImage;
+    private readonly long sandboxDistro;
     private readonly long permissionButtons;
     private readonly long web;
     private readonly long searchProviders;
@@ -215,7 +216,7 @@ internal sealed class SettingsView
                 tui.ChoiceAdd(stepsChoice, name);
         });
         steps = stepsChoice;
-        long judgeUrlBox = 0, judgeModelBox = 0, sandboxChoice = 0, networkChoice = 0, kindChoice = 0, engineBox = 0, imageBox = 0;
+        long judgeUrlBox = 0, judgeModelBox = 0, sandboxChoice = 0, networkChoice = 0, kindChoice = 0, engineBox = 0, imageBox = 0, distroBox = 0;
         (permissions, modes, permissionButtons) = ChoiceSection("Permissions: mode at startup (Shift+Tab changes it while chatting)",
             PermissionModes.Names, multi: false, panel => {
                 long note = tui.TextView(panel);
@@ -241,9 +242,10 @@ internal sealed class SettingsView
                     tui.ChoiceAdd(kindChoice, name);
                 engineBox = Field(panel, "Container engine (podman, docker or its path)");
                 imageBox = Field(panel, "Container image (one project's own: SandboxProjects in settings.json)");
+                distroBox = Field(panel, "WSL distro (empty: the first that isn't podman's or docker's)");
             });
         (judgeUrl, judgeModel, sandbox, sandboxNetwork) = (judgeUrlBox, judgeModelBox, sandboxChoice, networkChoice);
-        (sandboxKind, sandboxEngine, sandboxImage) = (kindChoice, engineBox, imageBox);
+        (sandboxKind, sandboxEngine, sandboxImage, sandboxDistro) = (kindChoice, engineBox, imageBox, distroBox);
         long box = 0;
         (web, searchProviders, webButtons) = ChoiceSection("Web search", WebOptions.Names, multi: false, panel => {
             box = tui.TextBox(panel);
@@ -347,6 +349,7 @@ internal sealed class SettingsView
                 tui.ChoiceCheck(sandboxKind, (int)settings.Permissions.SandboxKind);
                 tui.SetText(sandboxEngine, settings.Permissions.SandboxEngine);
                 tui.SetText(sandboxImage, settings.Permissions.SandboxImage);
+                tui.SetText(sandboxDistro, settings.Permissions.SandboxDistro);
             }
             else if (e.Index == 6) {
                 Open(web, searchProviders);
@@ -375,7 +378,7 @@ internal sealed class SettingsView
             return true;
         }
         // Enter in a judge field empties it: put the text back.
-        if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel || e.Handle == sandboxEngine || e.Handle == sandboxImage)) {
+        if (e.Type == EventType.Submit && (e.Handle == judgeUrl || e.Handle == judgeModel || e.Handle == sandboxEngine || e.Handle == sandboxImage || e.Handle == sandboxDistro)) {
             tui.SetText(e.Handle, e.Text ?? "");
             return true;
         }
@@ -519,7 +522,8 @@ internal sealed class SettingsView
                 Picked(sandbox, SandboxModes.Names.Length, (int)saved.Sandbox) != (int)saved.Sandbox ||
                 tui.ChoiceChecked(sandboxNetwork, 0) != saved.SandboxNetwork ||
                 Picked(sandboxKind, SandboxModes.KindNames.Length, (int)saved.SandboxKind) != (int)saved.SandboxKind ||
-                (engineText.Length > 0 && engineText != saved.SandboxEngine) || (imageText.Length > 0 && imageText != saved.SandboxImage);
+                (engineText.Length > 0 && engineText != saved.SandboxEngine) || (imageText.Length > 0 && imageText != saved.SandboxImage) ||
+                tui.GetText(sandboxDistro).Trim() != saved.SandboxDistro;
         }
         if (openSection == web)
             return Picked(searchProviders, WebOptions.Names.Length, (int)settings.Web.Search) != (int)settings.Web.Search ||
@@ -685,6 +689,7 @@ internal sealed class SettingsView
             settings.Permissions.SandboxEngine = engine;
         if (tui.GetText(sandboxImage).Trim() is { Length: > 0 } image)
             settings.Permissions.SandboxImage = image;
+        settings.Permissions.SandboxDistro = tui.GetText(sandboxDistro).Trim();
         Write();
     }
 

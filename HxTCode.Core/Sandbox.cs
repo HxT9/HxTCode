@@ -9,17 +9,18 @@ namespace HxTCode;
 [JsonConverter(typeof(JsonStringEnumConverter<SandboxMode>))]
 public enum SandboxMode { Off, Auto, Always }
 
-// Which box: the system's own (bubblewrap on Linux, a write-lock on Windows), or a container (podman or
-// docker, a Linux one on both).
+// Which box: the system's own (bubblewrap on Linux, a write-lock on Windows), a container (podman or
+// docker, a Linux one on both), or on Windows a WSL distro with bubblewrap (elsewhere it's the system's own).
 [JsonConverter(typeof(JsonStringEnumConverter<SandboxKind>))]
-public enum SandboxKind { Native, Container }
+public enum SandboxKind { Native, Container, Wsl }
 
 public static class SandboxModes
 {
     // In the order of the enum, as /settings shows them.
     public static readonly string[] Names = ["Off", "In Auto and Allow all", "Always"];
     public static readonly string[] KindNames = ["Native (Windows: commands can't change files outside the project; Linux: bubblewrap)",
-        "Container (podman or docker: commands run in Linux, see only the project)"];
+        "Container (podman or docker: commands run in Linux, see only the project)",
+        "WSL (Windows: commands run in Linux in your WSL distro, with bubblewrap; Windows programs don't run)"];
 
     // Whether a command runs boxed now, in `mode`.
     public static bool Applies(SandboxMode sandbox, PermissionMode mode) =>
@@ -29,12 +30,16 @@ public static class SandboxModes
 // A container box: the engine's program (podman, docker or a full path) and the image commands run in.
 public sealed record ContainerBox(string Engine, string Image);
 
+// A WSL box: the distro (empty: the first that isn't podman's or docker's own).
+public sealed record WslBox(string Distro);
+
 // What a boxed command may reach: the project (to change), folders to read, folders to change, and the
 // network or not. Everything else outside the system's own folders is hidden. Fixed: the folders from the
 // settings, always let in (Windows lets them in for good, so it isn't redone for each command).
 // Container: run in that container instead of the system's own box.
 public sealed record SandboxRules(string Project, IReadOnlyList<string> Read, IReadOnlyList<string> Write, bool Network,
-    IReadOnlyList<string>? FixedRead = null, IReadOnlyList<string>? FixedWrite = null, ContainerBox? Container = null);
+    IReadOnlyList<string>? FixedRead = null, IReadOnlyList<string>? FixedWrite = null, ContainerBox? Container = null,
+    WslBox? Wsl = null);
 
 // Runs a command in a box.
 public interface ISandbox
@@ -68,6 +73,11 @@ public static class Sandboxes
             return new ContainerSandbox(rules, container, ContainerSandbox.Find(container.Engine)
                 ?? throw new ToolException($"Commands run in a container now, but {container.Engine} isn't installed or isn't on PATH. " +
                     "Ask the user to install it, or to pick another sandbox in /settings."));
+        if (rules.Wsl is { } wsl && OperatingSystem.IsWindows()) {
+            var box = new WslSandbox(rules, wsl);
+            box.Check();
+            return box;
+        }
         if (OperatingSystem.IsWindows())
             return new WriteLockSandbox(rules, Ledger);
         if (!OperatingSystem.IsLinux())
@@ -86,7 +96,8 @@ public static class Sandboxes
     // doesn't change the tools (and miss the model's cache): each result says where it ran.
     public static string ToolNote => OperatingSystem.IsWindows()
         ? " When the user turns the sandbox on, commands run in cmd.exe instead (use dir, type, findstr, where, not ls, cat, grep; " +
-          "chain with &&), or in bash in a Linux container (a Windows path like G:\\x\\y is /g/x/y there). The result says where it ran."
+          "chain with &&), or in bash in Linux: in WSL (a Windows path like G:\\x\\y is /mnt/g/x/y there) or a container (/g/x/y). " +
+          "The result says where it ran."
         : " When the user turns the sandbox on, commands run in a box, or in bash in a Linux container. The result says where it ran.";
 
     // "~/x" as the user's home folder; other paths as they are, made full.

@@ -57,6 +57,11 @@ public class ToolCardsTests
         Assert.Equal("… Run x · 0s · timeout 45s", ToolCards.Running("Run x", TimeSpan.Zero, TimeSpan.FromSeconds(45), 0));
     }
 
+    // Not started yet (the user, the judge or other tools come first): no clock, its timeout hasn't begun.
+    [Fact]
+    public void ACommandNotStartedYetIsWaiting() =>
+        Assert.Equal("… Run x · waiting · timeout 45s", ToolCards.Running("Run x", null, TimeSpan.FromSeconds(45), 0));
+
     [Fact]
     public void TheTimeoutIsTheCommandsOwnOrTheDefault()
     {
