@@ -302,7 +302,7 @@ std::unique_ptr<Panel> Panel::remove(Panel* child)
     return owned;
 }
 
-std::vector<int> Panel::childSizes(int total, int cross) const
+std::vector<int> Panel::childSizes(int total, int cross, bool* overflow) const
 {
     // Fitted children only make sense along a column: measure() gives a height.
     bool column = direction == Direction::Column;
@@ -334,6 +334,18 @@ std::vector<int> Panel::childSizes(int total, int cross) const
         int give = std::min(fixedSizes[i], fixedTotal - total);
         fixedSizes[i] -= give;
         fixedTotal -= give;
+    }
+    // Still too tall: nobody is squeezed, the column scrolls (see layout).
+    if (overflow)
+        *overflow = column && fixedTotal > total;
+    if (overflow && *overflow) {
+        std::vector<int> sizes;
+        for (size_t i = 0; i < childPanels.size(); ++i) {
+            const Panel& child = *childPanels[i];
+            bool flexes = child.fixedSize <= 0 && child.fixedSize != FitContent;
+            sizes.push_back(!child.visible ? 0 : !flexes ? fixedSizes[i] : child.flex > 0 ? std::min(child.measure(cross), total) : 0);
+        }
+        return sizes;
     }
 
     int leftover = std::max(0, total - fixedTotal);
@@ -375,9 +387,17 @@ void Panel::layout(const Rect& r)
     area = r;
     Rect inner = contentRect();
     bool column = direction == Direction::Column;
-    std::vector<int> sizes = column ? childSizes(inner.height, inner.width) : childSizes(inner.width, inner.height);
+    bool overflow = false;
+    std::vector<int> sizes = column ? childSizes(inner.height, inner.width, &overflow) : childSizes(inner.width, inner.height);
 
-    int offset = 0;
+    // Too tall: the children keep their heights and slide up by the scroll; drawing cuts the rest.
+    overflowRows = 0;
+    if (overflow)
+        for (int size : sizes)
+            overflowRows += size;
+    scrollRows = std::clamp(scrollRows, 0, std::max(0, overflowRows - inner.height));
+
+    int offset = overflow ? -scrollRows : 0;
     for (size_t i = 0; i < childPanels.size(); ++i) {
         Panel& child = *childPanels[i];
         if (!child.visible) {
@@ -390,6 +410,38 @@ void Panel::layout(const Rect& r)
         child.layout(childRect);
         offset += sizes[i];
     }
+}
+
+bool Panel::scrollColumn(int rows)
+{
+    int max = std::max(0, overflowRows - contentRect().height);
+    int next = std::clamp(scrollRows + rows, 0, max);
+    if (next == scrollRows)
+        return false;
+    scrollRows = next;
+    return true;
+}
+
+bool Panel::reveal(const Panel& descendant)
+{
+    if (overflowRows == 0)
+        return false;
+    Rect view = contentRect();
+    Rect target = descendant.rect();
+    int shift = 0;
+    if (target.y < view.y)
+        shift = target.y - view.y;
+    else if (target.y + target.height > view.y + view.height)
+        // Show the bottom, but never push the top out of sight.
+        shift = std::min(target.y + target.height - (view.y + view.height), target.y - view.y);
+    return shift != 0 && scrollColumn(shift);
+}
+
+bool Panel::onMouse(const TerminalEvent& event, UiEvents&)
+{
+    if (overflowRows == 0 || event.mouse != MouseAction::Wheel)
+        return false;
+    return scrollColumn(event.key == MouseButton::WheelUp ? -3 : 3);
 }
 
 namespace {

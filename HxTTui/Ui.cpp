@@ -295,7 +295,8 @@ Panel* Ui::hitTest(Panel& panel, int x, int y)
 {
     if (!panel.visible || !panel.rect().contains(x, y))
         return nullptr;
-    if (!panel.showsChildren())
+    // Children only show inside the child area (a scrolled column's are cut there).
+    if (!panel.showsChildren() || !panel.childArea().contains(x, y))
         return &panel;
 
     // Later children draw on top, so test them first.

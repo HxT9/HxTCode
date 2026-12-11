@@ -96,7 +96,8 @@ public:
     // Where the children may draw: the content, unless the panel places them elsewhere.
     virtual Rect childArea() const { return contentRect(); }
     // `descendant` just got the focus: scroll so it can be seen. True when something moved.
-    virtual bool reveal(const Panel& /*descendant*/) { return false; }
+    // A plain column scrolls when its children don't fit (see layout).
+    virtual bool reveal(const Panel& descendant);
 
     virtual bool focusable() const { return false; }
     // An arrow the focused panel doesn't use moves the focus to the next panel that way, unless this says no.
@@ -114,7 +115,8 @@ public:
 
     // Return true when the event was used. Widgets may push events for the app into `out`.
     virtual bool onKey(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
-    virtual bool onMouse(const TerminalEvent& /*event*/, UiEvents& /*out*/) { return false; }
+    // A plain column that doesn't fit scrolls with the wheel.
+    virtual bool onMouse(const TerminalEvent& event, UiEvents& out);
     virtual bool onPaste(const std::string& /*utf8*/, UiEvents& /*out*/) { return false; }
 
     // Absolute cursor position while focused; false hides the cursor.
@@ -128,8 +130,10 @@ public:
 protected:
     void setRect(const Rect& r) { area = r; }
     // Size along the main axis of each child when there are `total` cells (0 for hidden ones).
-    // `cross` is the other axis, which FitContent children are measured at.
-    std::vector<int> childSizes(int total, int cross) const;
+    // `cross` is the other axis, which FitContent children are measured at. A column whose fixed
+    // and fitted children don't fit even after shrinking gives every child its own height instead
+    // (flex ones what they measure, at most `total`) and sets `overflow`: the sizes add up to more.
+    std::vector<int> childSizes(int total, int cross, bool* overflow = nullptr) const;
     // Height a child takes in a column: fixed, fitted or measured.
     static int stackedHeight(const Panel& child, int width);
     // Rows the frame (border, header...) takes around the content at `width`.
@@ -141,6 +145,10 @@ private:
     Panel* parentPanel = nullptr;
     std::vector<std::unique_ptr<Panel>> childPanels;
     Rect area;
+    // A column too tall for its rect: its children's total height (0 when they fit), and how far it's scrolled.
+    int overflowRows = 0;
+    int scrollRows = 0;
+    bool scrollColumn(int rows);
     // The effect's frame last animated to (time / Effects::frameMs).
     int64_t effectFrame = 0;
 };

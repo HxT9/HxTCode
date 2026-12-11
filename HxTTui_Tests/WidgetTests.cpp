@@ -80,7 +80,8 @@ public:
         Assert::AreEqual(0, b->rect().height);
     }
 
-    TEST_METHOD(FixedSizesClampWhenSpaceRunsOut)
+    // Too tall: every child keeps its height (the column scrolls), drawing cuts what's below.
+    TEST_METHOD(FixedSizesKeepTheirHeightWhenSpaceRunsOut)
     {
         Panel root(1);
         Panel* a = root.add(std::make_unique<Panel>(2));
@@ -91,7 +92,67 @@ public:
         root.layout({ 0, 0, 10, 6 });
 
         Assert::AreEqual(4, a->rect().height);
-        Assert::AreEqual(2, b->rect().height);
+        Assert::IsTrue(Rect{ 0, 4, 10, 4 } == b->rect());
+    }
+
+    // A flex text box in a too-tall column isn't squeezed to nothing: it gets the rows it measures.
+    TEST_METHOD(ATooTallColumnGivesFlexChildrenTheirOwnHeight)
+    {
+        Panel root(1);
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        a->fixedSize = 4;
+        Panel* box = root.add(std::make_unique<TextBox>(3));
+        box->border = true;
+        Panel* c = root.add(std::make_unique<Panel>(4));
+        c->fixedSize = 6;
+
+        root.layout({ 0, 0, 10, 8 });
+
+        Assert::IsTrue(Rect{ 0, 4, 10, 3 } == box->rect());
+        Assert::IsTrue(Rect{ 0, 7, 10, 6 } == c->rect());
+    }
+
+    // Focusing something below the bottom scrolls the column so it shows; wheel scrolls too.
+    TEST_METHOD(ATooTallColumnScrollsToTheFocusAndWithTheWheel)
+    {
+        Panel root(1);
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        a->fixedSize = 4;
+        Panel* c = root.add(std::make_unique<Panel>(3));
+        c->fixedSize = 6;
+        root.layout({ 0, 0, 10, 8 });
+
+        Assert::IsTrue(root.reveal(*c));
+        root.layout({ 0, 0, 10, 8 });
+        Assert::IsTrue(Rect{ 0, 2, 10, 6 } == c->rect());
+        Assert::AreEqual(-2, a->rect().y);
+        Assert::IsFalse(root.reveal(*c));
+
+        TerminalEvent wheel{ TerminalEventType::Mouse };
+        wheel.mouse = MouseAction::Wheel;
+        wheel.key = MouseButton::WheelUp;
+        UiEvents out;
+        Assert::IsTrue(root.onMouse(wheel, out));
+        root.layout({ 0, 0, 10, 8 });
+        Assert::AreEqual(0, a->rect().y);
+        // At the top already: nothing to scroll, the wheel goes on to the parent.
+        Assert::IsFalse(root.onMouse(wheel, out));
+    }
+
+    // A column that fits doesn't scroll.
+    TEST_METHOD(AColumnThatFitsDoesntScroll)
+    {
+        Panel root(1);
+        Panel* a = root.add(std::make_unique<Panel>(2));
+        a->fixedSize = 4;
+        root.layout({ 0, 0, 10, 8 });
+
+        Assert::IsFalse(root.reveal(*a));
+        TerminalEvent wheel{ TerminalEventType::Mouse };
+        wheel.mouse = MouseAction::Wheel;
+        wheel.key = MouseButton::WheelDown;
+        UiEvents out;
+        Assert::IsFalse(root.onMouse(wheel, out));
     }
 };
 

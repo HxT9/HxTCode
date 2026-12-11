@@ -137,11 +137,13 @@ internal sealed class SettingsView
         url = tui.TextBox(endpoint);
         tui.SetBorder(url, true);
         tui.SetTitle(url, "URL (Enter reloads the models)");
+        tui.SetSize(url, NativeMethods.SizeFit);
 
         apiKey = tui.TextBox(endpoint);
         tui.SetBorder(apiKey, true);
         tui.SetTitle(apiKey, "API key (empty for local servers; Enter reloads the models)");
         tui.TextBoxHidden(apiKey, true);
+        tui.SetSize(apiKey, NativeMethods.SizeFit);
 
         // One row with the pick; Enter opens the list, so long lists don't push Save off the screen.
         model = tui.Choice(endpoint);
@@ -198,6 +200,7 @@ internal sealed class SettingsView
                 notifySeconds = tui.TextBox(panel);
                 tui.SetBorder(notifySeconds, true);
                 tui.SetTitle(notifySeconds, "Long means more than (seconds)");
+                tui.SetSize(notifySeconds, NativeMethods.SizeFit);
             });
         notifyAfter = notifySeconds;
         long stepsChoice = 0;
