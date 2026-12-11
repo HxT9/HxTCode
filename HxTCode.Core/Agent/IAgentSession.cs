@@ -35,6 +35,13 @@ public interface IAgentHost
     Task<IAgentSession> AttachAsync(string key, CancellationToken cancel = default);
 }
 
+// A host that runs some sessions itself: the session behind one attached there, to reach all of it
+// (plan mode, jobs, MCP...); null when it runs elsewhere (a CLI's).
+public interface ILocalSessions
+{
+    AgentSession? Local(IAgentSession attached);
+}
+
 // A running session: its key (the same for as long as it runs), the folder it works in, its
 // conversation's id, who runs it, how many UIs are attached, and its first message ("" before one).
 public sealed record HostedSession(string Key, string Folder, string SessionId, string Owner, int Attached, bool Busy, string Title = "");

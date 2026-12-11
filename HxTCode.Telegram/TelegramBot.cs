@@ -8,7 +8,7 @@ namespace HxTCode.Telegram;
 // The bot: each Telegram chat can attach to one session of the host. What's written there goes in;
 // what happens comes out as messages: the answer in one message edited as it grows (Telegram lets a
 // bot edit only so often), questions with a button per choice. Only `users` may use it.
-public sealed class TelegramBot : IDisposable
+public sealed partial class TelegramBot : IDisposable
 {
     // Telegram's limit is 4096 characters a message.
     public const int MaxText = 4000;
@@ -22,13 +22,22 @@ public sealed class TelegramBot : IDisposable
     private readonly Action<string> log;
     private readonly ConcurrentDictionary<long, ChatLink> chats = new();
     private readonly ChatMemory memory;
+    // The server's settings (/settings, /thinking change them for every session), where they're saved,
+    // and the user's own commands.
+    private readonly Settings? settings;
+    private readonly string settingsPath;
+    private readonly string commandsFolder;
 
     // `folder` is where /new starts a session unless it says; a turn longer than `longTurn` ends with
     // a message of its own (a phone notification: edits make none). `memory` keeps each chat's
     // conversation, to go on with it after a restart.
     public TelegramBot(ITelegram telegram, IAgentHost host, IEnumerable<long> users, Func<string> folder, Action<string>? log = null,
-        TimeSpan? editEvery = null, TimeSpan? longTurn = null, ChatMemory? memory = null)
+        TimeSpan? editEvery = null, TimeSpan? longTurn = null, ChatMemory? memory = null, Settings? settings = null,
+        string settingsPath = "", string commandsFolder = "")
     {
+        this.settings = settings;
+        this.settingsPath = settingsPath;
+        this.commandsFolder = commandsFolder;
         this.telegram = telegram;
         this.memory = memory ?? new ChatMemory(null);
         this.host = host;
@@ -78,6 +87,14 @@ public sealed class TelegramBot : IDisposable
         + "/stop: stop the answer\n"
         + "/clear: a new conversation\n"
         + "/compact [focus]: summarize the conversation to free context\n"
+        + "/plan: plan mode on/off: look around and plan first, change nothing\n"
+        + "/mode: the session's permission mode\n"
+        + "/jobs: commands running in the background\n"
+        + "/mcp [reload]: MCP servers; reload reads the config again\n"
+        + "/memory: memories and instructions files\n"
+        + "/init: have the model write HXTCODE.md for the project\n"
+        + "/thinking: how hard the model thinks\n"
+        + "/settings: model, endpoint, sandbox... for every session\n"
         + "!command: run it in the session's folder\n"
         + "Anything else goes to the session.";
 
@@ -89,7 +106,7 @@ public sealed class TelegramBot : IDisposable
 
     // One chat: what it's attached to and what's on its way out. Everything runs on its own queue,
     // one thing at a time, in order (the user's messages, the session's events, the edits).
-    private sealed class ChatLink : IDisposable
+    private sealed partial class ChatLink : IDisposable
     {
         private readonly TelegramBot bot;
         private readonly long chat;
@@ -168,7 +185,7 @@ public sealed class TelegramBot : IDisposable
         public async Task HandleAsync(Incoming incoming)
         {
             if (incoming.PressId != null) {
-                await Press(incoming.PressId, incoming.Data ?? "");
+                await Press(incoming.PressId, incoming.Data ?? "", incoming.Message);
                 return;
             }
             string typed = (incoming.Text ?? "").Trim();
@@ -195,7 +212,13 @@ public sealed class TelegramBot : IDisposable
             string argument = space < 0 ? "" : typed[space..].Trim();
             switch (name) {
             case "start" or "help":
-                await Say(Help(bot.folder()));
+                await Say(Help(bot.folder()) + OwnHelp());
+                return;
+            case "settings" or "config":
+                await OpenSettings();
+                return;
+            case "thinking":
+                await OpenThinking();
                 return;
             case "sessions":
                 await List();
@@ -212,25 +235,59 @@ public sealed class TelegramBot : IDisposable
                 await Say("Detached: the session goes on without this chat.");
                 return;
             }
-            if (name is not ("stop" or "clear" or "compact")) {
+            bool known = name is "stop" or "clear" or "compact" or "plan" or "mode" or "jobs" or "mcp" or "memory" or "init";
+            if (session == null && !await GoOn()) {
+                await Say(known || Own(bot.folder(), typed) != null ? "No session yet: /sessions picks one, /new starts one."
+                    : $"No command /{name}: /help says which there are.");
+                return;
+            }
+            switch (name) {
+            case "stop":
+                session!.Stop();
+                return;
+            case "clear":
+                session!.Clear();
+                return;
+            case "compact":
+                session!.Compact(argument);
+                return;
+            case "init":
+                session!.Init();
+                return;
+            case "plan":
+                await TogglePlan();
+                return;
+            case "mode":
+                await OpenModes();
+                return;
+            case "jobs":
+                await OpenJobs();
+                return;
+            case "mcp":
+                await OpenMcp(argument);
+                return;
+            case "memory":
+                await OpenMemory();
+                return;
+            }
+            if (Own(folder, typed) is not { } own) {
                 await Say($"No command /{name}: /help says which there are.");
                 return;
             }
-            if (session == null && !await GoOn()) {
-                await Say("No session yet: /sessions picks one, /new starts one.");
+            string message = own.Expand(CustomCommands.Parse(typed)!.Value.Arguments).Trim();
+            if (message.Length == 0) {
+                await Say($"/{own.Name} has no text.");
                 return;
             }
-            if (name == "stop")
-                session!.Stop();
-            else if (name == "clear")
-                session!.Clear();
-            else
-                session!.Compact(argument);
+            mine.Add(message);
+            session!.Send(message);
         }
 
-        private async Task Press(string pressId, string data)
+        private async Task Press(string pressId, string data, int? pressed)
         {
             await bot.telegram.PressedAsync(pressId);
+            if (await Control(data, pressed))
+                return;
             if (data == "new")
                 await StartIn(bot.folder());
             else if (data.StartsWith("open:"))
@@ -457,6 +514,10 @@ public sealed class TelegramBot : IDisposable
                     && DateTimeOffset.Now - since >= bot.longTurn)
                     await Say($"✅ Done in {Took(DateTimeOffset.Now - since)}");
                 turnStarted = null;
+                break;
+            case PlanModeChanged plan:
+                await Finish();
+                await Say(plan.On ? "📝 Plan mode: the model looks around and plans, nothing changes (/plan again to leave)." : "📝 Plan mode off.");
                 break;
             case MessageQueued:
                 await Say("⏳ Queued: it goes in at the model's next step.");

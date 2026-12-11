@@ -8,7 +8,7 @@ using HxTCode.Tools;
 namespace HxTCode.Tests;
 
 // The bot against the server's sessions, with a Telegram that only keeps what it was sent.
-public sealed class TelegramBotTests : IDisposable
+public sealed partial class TelegramBotTests : IDisposable
 {
     private const long Chat = 7;
     private const long Me = 42;
@@ -19,6 +19,7 @@ public sealed class TelegramBotTests : IDisposable
     private SessionRegistry registry;
     private readonly FakeTelegram telegram = new();
     private TelegramBot bot;
+    private readonly Settings settings = new();
 
     public TelegramBotTests()
     {
@@ -36,7 +37,10 @@ public sealed class TelegramBotTests : IDisposable
 
     private TelegramBot Bot(TimeSpan longTurn) =>
         new(telegram, new RegistryHost(registry, "telegram"), [Me], () => temp.Root, editEvery: TimeSpan.FromMilliseconds(20), longTurn: longTurn,
-            memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")));
+            memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")), settings: settings, settingsPath: SettingsPath,
+            commandsFolder: Path.Combine(temp.Root, ".commands"));
+
+    private string SettingsPath => Path.Combine(temp.Root, "settings.json");
 
     public void Dispose()
     {
@@ -48,7 +52,14 @@ public sealed class TelegramBotTests : IDisposable
 
     private Task Type(string text) => bot.HandleAsync(new Incoming(Chat, Me, text));
 
-    private Task Press(string data) => bot.HandleAsync(new Incoming(Chat, Me, null, "press" + data, data));
+    private Task Press(string data, int? message = null) => bot.HandleAsync(new Incoming(Chat, Me, null, "press" + data, data, message));
+
+    // The session the chat is attached to, as the server runs it.
+    private async Task<AgentSession> Local()
+    {
+        await Shown(t => t.StartsWith("📎"));
+        return registry.Local(Assert.Single(registry.List()).Key)!;
+    }
 
     private async Task<FakeTelegram.Sent> Shown(Func<string, bool> fits)
     {
@@ -214,12 +225,166 @@ public sealed class TelegramBotTests : IDisposable
     [Fact]
     public async Task ACommandUnknownToTheBotSaysSo()
     {
-        await Type("/plan@HxTCodeBot");
-        await Shown(t => t.StartsWith("No command /plan:"));
+        await Type("/nope@HxTCodeBot");
+        await Shown(t => t.StartsWith("No command /nope:"));
 
         Assert.Contains("/sessions", TelegramBot.Help("x"));
         Assert.Equal("1m 05s", TelegramBot.Took(TimeSpan.FromSeconds(65)));
         Assert.Equal("2h 00m", TelegramBot.Took(TimeSpan.FromHours(2)));
+    }
+}
+
+// The CLI's commands, from a chat.
+public sealed partial class TelegramBotTests
+{
+    [Fact]
+    public async Task PlanTurnsPlanModeOnAndOff()
+    {
+        await Type("/new");
+        AgentSession local = await Local();
+
+        await Type("/plan");
+        await Shown(t => t.StartsWith("📝 Plan mode: "));
+        Assert.True(local.PlanMode);
+
+        await Type("/plan");
+        await Shown(t => t == "📝 Plan mode off.");
+        Assert.False(local.PlanMode);
+    }
+
+    [Fact]
+    public async Task ModeSetsTheSessionsPermissionMode()
+    {
+        await Type("/new");
+        AgentSession local = await Local();
+
+        await Type("/mode");
+        FakeTelegram.Sent modes = await Shown(t => t == "Permission mode: Normal");
+        Assert.StartsWith("✓ Normal", modes.Buttons![0].Text);
+        await Press(modes.Buttons[(int)PermissionMode.AllowAll].Data, modes.Id);
+
+        await Shown(t => t == "Permission mode: Allow all");
+        Assert.Equal(PermissionMode.AllowAll, local.Permissions.Mode);
+    }
+
+    // The menu's message becomes the choices, then the menu again with the change; it's saved.
+    [Fact]
+    public async Task SettingsChangeInPlaceAndAreSaved()
+    {
+        await Type("/settings");
+        FakeTelegram.Sent menu = await Shown(t => t.StartsWith("⚙️ Settings"));
+        Button sandbox = Assert.Single(menu.Buttons!, b => b.Text.StartsWith("Sandbox: "));
+        await Press(sandbox.Data, menu.Id);
+        await TestCommands.Until(() => telegram.All()[menu.Id - 1].Text == "Sandbox");
+
+        Button always = Assert.Single(telegram.All()[menu.Id - 1].Buttons!, b => b.Text == "Always");
+        await Press(always.Data, menu.Id);
+
+        await TestCommands.Until(() => telegram.All()[menu.Id - 1].Text.Contains("✔ Sandbox: Always"));
+        Assert.Equal(SandboxMode.Always, settings.Permissions.Sandbox);
+        Assert.Equal(SandboxMode.Always, Settings.Load(SettingsPath).Permissions.Sandbox);
+    }
+
+    [Fact]
+    public async Task StepsGoToTheAttachedSessionToo()
+    {
+        await Type("/new");
+        AgentSession local = await Local();
+        await Type("/settings");
+        FakeTelegram.Sent menu = await Shown(t => t.StartsWith("⚙️ Settings"));
+
+        await Press("sv:steps:" + Array.IndexOf(StepLimits.Choices, 200), menu.Id);
+
+        await TestCommands.Until(() => local.ToolSteps == 200);
+        Assert.Equal(200, settings.ToolSteps);
+    }
+
+    [Fact]
+    public async Task JobsListsThemAndOneCanBeStopped()
+    {
+        await Type("/new");
+        await Local();
+        Job job = jobs.Start(OperatingSystem.IsWindows() ? "echo started& ping -n 30 127.0.0.1 >nul" : "echo started; sleep 30", temp.Root);
+
+        await Type("/jobs");
+        FakeTelegram.Sent list = await Shown(t => t.StartsWith("Commands in the background"));
+        Button row = Assert.Single(list.Buttons!, b => b.Text.StartsWith($"● {job.Id} "));
+        await TestCommands.Until(() => job.Tail(5).Any(l => l.Contains("started")));
+        await Press(row.Data);
+
+        FakeTelegram.Sent shown = await Shown(t => t.StartsWith($"Job {job.Id} ·") && t.Contains("started"));
+        await Press(Assert.Single(shown.Buttons!, b => b.Text == "⏹ Stop it").Data);
+
+        await TestCommands.Until(() => !job.Running);
+    }
+
+    [Fact]
+    public async Task MemoryShowsOneAndCanForgetIt()
+    {
+        await Type("/new");
+        AgentSession local = await Local();
+        local.Memories.Save("tabs", "Indent with tabs", "feedback", "Always tabs.");
+
+        await Type("/memory");
+        FakeTelegram.Sent list = await Shown(t => t.StartsWith("Memory · 1 memory"));
+        Assert.StartsWith("📄 HXTCODE.md · none yet", list.Buttons![0].Text);
+        await Press(Assert.Single(list.Buttons, b => b.Text.StartsWith("[feedback] tabs")).Data);
+        FakeTelegram.Sent memory = await Shown(t => t.StartsWith("🧠 [feedback] tabs") && t.Contains("Always tabs."));
+
+        await Press(Assert.Single(memory.Buttons!).Data);
+
+        await Shown(t => t == "🗑 Forgot \"tabs\".");
+        Assert.Empty(local.Memories.List());
+    }
+
+    [Fact]
+    public async Task McpWithNoServersSaysWhereToAddThem()
+    {
+        await Type("/new");
+        await Local();
+
+        await Type("/mcp");
+
+        await Shown(t => t.StartsWith("No MCP servers."));
+    }
+
+    [Fact]
+    public async Task TheUsersOwnCommandsGoToTheSession()
+    {
+        Directory.CreateDirectory(Path.Combine(temp.Root, ".commands"));
+        File.WriteAllText(Path.Combine(temp.Root, ".commands", "greet.md"), "Say hello to $ARGUMENTS");
+        await Type("/help");
+        await Shown(t => t.Contains("Your commands:\n/greet"));
+        await Type("/new");
+        await Local();
+
+        await Type("/greet Bob");
+
+        await Shown(t => t == "Hi there");
+        Assert.Equal("Say hello to Bob", Assert.Single(registry.List()).Title);
+    }
+
+    // A session a CLI runs: the bot can't reach its insides.
+    [Fact]
+    public async Task ASessionRunElsewhereSaysToUseItsCli()
+    {
+        bot.Dispose();
+        bot = new TelegramBot(telegram, new Elsewhere(new RegistryHost(registry, "telegram")), [Me], () => temp.Root,
+            editEvery: TimeSpan.FromMilliseconds(20), memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")));
+        await Type("/new");
+        await Shown(t => t.StartsWith("📎"));
+
+        await Type("/plan");
+
+        await Shown(t => t == "This session runs in a CLI: use /plan there.");
+    }
+
+    private sealed class Elsewhere(IAgentHost host) : IAgentHost
+    {
+        public Task<IReadOnlyList<HostedSession>> ListAsync(CancellationToken cancel = default) => host.ListAsync(cancel);
+        public Task<IReadOnlyList<SessionInfo>> SavedAsync(string folder, CancellationToken cancel = default) => host.SavedAsync(folder, cancel);
+        public Task<IAgentSession> StartAsync(string folder, CancellationToken cancel = default) => host.StartAsync(folder, cancel);
+        public Task<IAgentSession> AttachAsync(string key, CancellationToken cancel = default) => host.AttachAsync(key, cancel);
     }
 }
 

@@ -13,7 +13,8 @@ internal sealed class TelegramService(SessionRegistry registry, Settings setting
         var api = new TelegramApi(options.Token);
         using var bot = new TelegramBot(api, new RegistryHost(registry, "telegram"), options.Users,
             () => ServerRows.StartFolder(settings.Server, Environment.CurrentDirectory), message => logger.LogWarning("{Message}", message),
-            memory: new ChatMemory(Path.Combine(SessionStore.DefaultRoot, "telegram-chats.json")));
+            memory: new ChatMemory(Path.Combine(SessionStore.DefaultRoot, "telegram-chats.json")), settings: settings,
+            settingsPath: Settings.DefaultPath, commandsFolder: Home.CommandsFolder(Home.Variable, Home.UserProfile));
         await api.RunAsync(bot.HandleAsync, message => logger.LogWarning("{Message}", message), stopping);
     }
 }

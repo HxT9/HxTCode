@@ -4,8 +4,10 @@ namespace HxTCode.Server;
 
 // The server's sessions for a UI inside the server (the Telegram bot): while it listens to one, it
 // counts as attached to it (so it isn't closed as idle).
-public sealed class RegistryHost(SessionRegistry registry, string name) : IAgentHost
+public sealed class RegistryHost(SessionRegistry registry, string name) : IAgentHost, ILocalSessions
 {
+    public AgentSession? Local(IAgentSession attached) => attached is Attached session ? registry.Local(session.Key) : null;
+
     public Task<IReadOnlyList<HostedSession>> ListAsync(CancellationToken cancel = default) => Task.FromResult(registry.List());
 
     public Task<IReadOnlyList<SessionInfo>> SavedAsync(string folder, CancellationToken cancel = default) =>
@@ -21,6 +23,7 @@ public sealed class RegistryHost(SessionRegistry registry, string name) : IAgent
 
     private sealed class Attached(SessionRegistry registry, string key, string attachment, IAgentSession session) : IAgentSession
     {
+        public string Key => key;
         public string SessionId => session.SessionId;
 
         public IDisposable Listen(Action<SessionEvent> listener, long after = 0)

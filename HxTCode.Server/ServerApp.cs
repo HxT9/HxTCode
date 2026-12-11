@@ -21,7 +21,7 @@ public static class ServerApp
             builder.WebHost.UseUrls(DefaultUrl);
         if (quiet)
             builder.Logging.ClearProviders();
-        builder.Services.AddSingleton(_ => new SessionRegistry(make ?? RealSessions(() => Settings.Load(Settings.DefaultPath), ServerJobs()),
+        builder.Services.AddSingleton(_ => new SessionRegistry(make ?? RealSessions(settings is { } shared ? () => shared : () => Settings.Load(Settings.DefaultPath), ServerJobs()),
             idleTimeout ?? TimeSpan.FromMinutes(30), grace: grace));
         builder.Services.AddSingleton<Attachments>();
         if (settings is { Telegram.Token.Length: > 0 }) {

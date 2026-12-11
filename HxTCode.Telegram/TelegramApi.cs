@@ -53,7 +53,7 @@ public sealed class TelegramApi(string token) : ITelegram
                 offset = update.Id + 1;
                 Incoming? incoming = update switch {
                     { Message: { Text: { } text, From: { } from } message } => new Incoming(message.Chat.Id, from.Id, text),
-                    { CallbackQuery: { Message: { } message } press } => new Incoming(message.Chat.Id, press.From.Id, null, press.Id, press.Data),
+                    { CallbackQuery: { Message: { } message } press } => new Incoming(message.Chat.Id, press.From.Id, null, press.Id, press.Data, message.MessageId),
                     _ => null,
                 };
                 if (incoming == null)
