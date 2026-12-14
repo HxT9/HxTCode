@@ -6,6 +6,10 @@ using HxTCode.Native;
 using HxTCode.Tools;
 using HxTCode.Ui;
 
+// "--update": build HxTCode again from its sources, and that's all.
+if (args.Contains("--update"))
+    return await Updater.RunAsync(Console.Out);
+
 Home.BringOld();
 string path = Settings.DefaultPath;
 Settings settings = Settings.Load(path);
