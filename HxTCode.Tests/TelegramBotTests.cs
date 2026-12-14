@@ -38,7 +38,7 @@ public sealed partial class TelegramBotTests : IDisposable
     private TelegramBot Bot(TimeSpan longTurn) =>
         new(telegram, new RegistryHost(registry, "telegram"), [Me], () => temp.Root, editEvery: TimeSpan.FromMilliseconds(20), longTurn: longTurn,
             memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")), settings: settings, settingsPath: SettingsPath,
-            commandsFolder: Path.Combine(temp.Root, ".commands"));
+            commandsFolder: Path.Combine(temp.Root, ".commands"), cliReturn: TimeSpan.Zero);
 
     private string SettingsPath => Path.Combine(temp.Root, "settings.json");
 
@@ -155,6 +155,44 @@ public sealed partial class TelegramBotTests : IDisposable
         Assert.Equal(id, registry.List()[0].SessionId);
         Assert.Equal("hello", registry.List()[0].Title);
         Assert.Equal(2, telegram.All().Count(m => m.Text == "Hi there"));
+    }
+
+    // The server restarted while a CLI ran the chat's session: the chat waits for the CLI to come back
+    // (it does within seconds) and goes on in its session, not in a copy resumed from the file.
+    [Fact]
+    public async Task AfterARestartTheChatWaitsForTheCliRunningItsSession()
+    {
+        new ChatMemory(Path.Combine(temp.Root, "chats.json")).Set(Chat, new ChatMemory.Place(temp.Root, "cli-session"));
+        bot.Dispose();
+        bot = new(telegram, new RegistryHost(registry, "telegram"), [Me], () => temp.Root, editEvery: TimeSpan.FromMilliseconds(20),
+            memory: new ChatMemory(Path.Combine(temp.Root, "chats.json")), cliReturn: TimeSpan.FromSeconds(10));
+        var cli = new CliSession();
+        _ = Task.Delay(500).ContinueWith(_ => registry.Register("k", temp.Root, "cli-session", "conn", cli));
+
+        await Type("from the chat");
+
+        Assert.Equal(["from the chat"], cli.Sent);
+        HostedSession only = Assert.Single(registry.List());
+        Assert.Equal("cli", only.Owner);
+    }
+
+    // A CLI's session, as the server sees it: what's sent to it.
+    private sealed class CliSession : IAgentSession
+    {
+        public List<string> Sent { get; } = [];
+        public string SessionId => "cli-session";
+        public IDisposable Listen(Action<SessionEvent> listener, long after = 0) => throw new NotSupportedException();
+        public void Send(string prompt) => Sent.Add(prompt);
+        public void Stop() { }
+        public void Answer(int id, int row) { }
+        public void RunShell(string command) { }
+        public void MoveToBackground() { }
+        public void Compact(string focus) { }
+        public void TakeBack() { }
+        public void Clear() { }
+        public void Resume(string id) { }
+        public void Rewind(RewindPoint point, RewindMode mode) { }
+        public void Init() { }
     }
 
     [Fact]
@@ -380,6 +418,44 @@ public sealed partial class TelegramBotTests
         Assert.DoesNotContain(telegram.All(), m => m.Text.StartsWith("No command /"));
     }
 
+    // Telegram's "/" menu has the bot's commands and the user's own ones, as Telegram takes them.
+    [Fact]
+    public async Task TheMenuHasEveryCommand()
+    {
+        settings.Connection = new HxtModelEngineConnection();
+        Directory.CreateDirectory(Path.Combine(temp.Root, ".commands"));
+        File.WriteAllText(Path.Combine(temp.Root, ".commands", "greet.md"), "---\ndescription: Says hi\n---\nSay hello");
+        File.WriteAllText(Path.Combine(temp.Root, ".commands", "Bad-Name.md"), "Nope");
+
+        await bot.ShowCommandsAsync();
+
+        foreach (var (name, _, _) in TelegramBot.Menu)
+            Assert.Contains(telegram.Menu, c => c.Name == name);
+        Assert.Contains(telegram.Menu, c => c.Name == "greet" && c.Does == "Says hi");
+        Assert.DoesNotContain(telegram.Menu, c => c.Name == "Bad-Name");
+        Assert.All(telegram.Menu, c => Assert.Matches("^[a-z0-9_]{1,32}$", c.Name));
+        Assert.All(telegram.Menu, c => Assert.InRange(c.Does.Length, 1, 256));
+    }
+
+    // /hxt_cache_context is only for the HxT Model Engine: the menu and /help have it only then.
+    [Fact]
+    public async Task TheEnginesCommandComesAndGoesWithTheEndpoint()
+    {
+        settings.OtherConnections = [new HxtModelEngineConnection()];
+        await bot.ShowCommandsAsync();
+        Assert.DoesNotContain(telegram.Menu, c => c.Name == "hxt_cache_context");
+        await Type("/help");
+        await Shown(t => t.StartsWith("HxTCode\n") && !t.Contains("/hxt_cache_context"));
+
+        await Type("/settings");
+        FakeTelegram.Sent menu = await Shown(t => t.StartsWith("⚙️ Settings"));
+        await Press("sv:endpoint:1", menu.Id);
+
+        await TestCommands.Until(() => telegram.Menu.Any(c => c.Name == "hxt_cache_context"));
+        await Type("/help");
+        await Shown(t => t.StartsWith("HxTCode\n") && t.Contains("/hxt_cache_context"));
+    }
+
     // A session a CLI runs: the bot can't reach its insides.
     [Fact]
     public async Task ASessionRunElsewhereSaysToUseItsCli()
@@ -441,6 +517,14 @@ internal sealed class FakeTelegram : ITelegram
             Assert.NotEqual(text, sent[message - 1].Text);
             sent[message - 1] = sent[message - 1] with { Text = text, Buttons = buttons };
         }
+        return Task.CompletedTask;
+    }
+
+    public IReadOnlyList<(string Name, string Does)> Menu { get; private set; } = [];
+
+    public Task SetCommandsAsync(IReadOnlyList<(string Name, string Does)> commands, CancellationToken cancel = default)
+    {
+        Menu = commands;
         return Task.CompletedTask;
     }
 

@@ -27,14 +27,19 @@ public sealed partial class TelegramBot : IDisposable
     private readonly Settings? settings;
     private readonly string settingsPath;
     private readonly string commandsFolder;
+    // A CLI that ran a chat's session comes back this long after the server starts (it tries every
+    // 5 s): until then a missing session may be a CLI's on its way, not one to resume from its file.
+    private readonly TimeSpan cliReturn;
+    private readonly DateTimeOffset startedAt = DateTimeOffset.UtcNow;
 
     // `folder` is where /new starts a session unless it says; a turn longer than `longTurn` ends with
     // a message of its own (a phone notification: edits make none). `memory` keeps each chat's
     // conversation, to go on with it after a restart.
     public TelegramBot(ITelegram telegram, IAgentHost host, IEnumerable<long> users, Func<string> folder, Action<string>? log = null,
         TimeSpan? editEvery = null, TimeSpan? longTurn = null, ChatMemory? memory = null, Settings? settings = null,
-        string settingsPath = "", string commandsFolder = "")
+        string settingsPath = "", string commandsFolder = "", TimeSpan? cliReturn = null)
     {
+        this.cliReturn = cliReturn ?? TimeSpan.FromSeconds(10);
         this.settings = settings;
         this.settingsPath = settingsPath;
         this.commandsFolder = commandsFolder;
@@ -78,27 +83,60 @@ public sealed partial class TelegramBot : IDisposable
             chat.Dispose();
     }
 
-    public static string Help(string folder) =>
+    // The bot's commands: their name, what they take, and what they do ({folder}: where /new starts).
+    // They're also the "/" menu Telegram shows.
+    public static readonly IReadOnlyList<(string Name, string Takes, string Does)> Menu = [
+        ("sessions", "", "the sessions on the server, tap one to use it"),
+        ("new", "[folder]", "a new session (in {folder} when no folder is said)"),
+        ("resume", "", "go back to a saved conversation"),
+        ("detach", "", "leave the session (it goes on)"),
+        ("stop", "", "stop the answer"),
+        ("clear", "", "a new conversation"),
+        ("compact", "[focus]", "summarize the conversation to free context"),
+        ("plan", "", "plan mode on/off: look around and plan first, change nothing"),
+        ("mode", "", "the session's permission mode"),
+        ("jobs", "", "commands running in the background"),
+        ("mcp", "[reload]", "MCP servers; reload reads the config again"),
+        ("memory", "", "memories and instructions files"),
+        ("init", "", "have the model write HXTCODE.md for the project"),
+        ("thinking", "", "how hard the model thinks"),
+        ("settings", "", "model, endpoint, sandbox... for every session"),
+        ("hxt_cache_context", "", "HxT Model Engine: save this chat's context cache to the engine's disk"),
+        ("help", "", "this list"),
+    ];
+
+    // Without a connection: every command, also those for one endpoint only.
+    public static string Help(string folder, IConnection? connection = null) =>
         "HxTCode\n"
-        + "/sessions: the sessions on the server, tap one to use it\n"
-        + $"/new [folder]: a new session (in {folder} when no folder is said)\n"
-        + "/resume: go back to a saved conversation\n"
-        + "/detach: leave the session (it goes on)\n"
-        + "/stop: stop the answer\n"
-        + "/clear: a new conversation\n"
-        + "/compact [focus]: summarize the conversation to free context\n"
-        + "/plan: plan mode on/off: look around and plan first, change nothing\n"
-        + "/mode: the session's permission mode\n"
-        + "/jobs: commands running in the background\n"
-        + "/mcp [reload]: MCP servers; reload reads the config again\n"
-        + "/memory: memories and instructions files\n"
-        + "/init: have the model write HXTCODE.md for the project\n"
-        + "/thinking: how hard the model thinks\n"
-        + "/settings: model, endpoint, sandbox... for every session\n"
-        + "/hxt_cache_context: HxT Model Engine: save this chat's context cache to the engine's disk\n"
-        + "/help: this list\n"
+        + string.Concat(Offered(connection).Select(c => $"/{c.Name}{(c.Takes == "" ? "" : " " + c.Takes)}: {c.Does.Replace("{folder}", folder)}\n"))
         + "!command: run it in the session's folder\n"
         + "Anything else goes to the session.";
+
+    // The commands for this endpoint (/hxt_cache_context only for the HxT Model Engine), like the CLI's "/" list.
+    private static IEnumerable<(string Name, string Takes, string Does)> Offered(IConnection? connection) =>
+        connection == null ? Menu : Menu.Where(c => Commands.Offered(c.Name, connection));
+
+    // Puts the commands in Telegram's "/" menu: the bot's, then the user's own ones (those Telegram
+    // takes: a-z, 0-9 and _, 32 at most). Shown again when /settings changes the endpoint. A project's own commands still work when typed, but they
+    // change with the session, and the menu is one for every chat.
+    public async Task ShowCommandsAsync(CancellationToken cancel = default)
+    {
+        var menu = Offered(settings?.Connection).Select(c => (c.Name, Shorten(c.Does.Replace("{folder}", "the start folder"), 256))).ToList();
+        var names = menu.Select(c => c.Name).ToHashSet();
+        if (commandsFolder != "")
+            foreach (CustomCommand own in CustomCommands.Load(folder(), commandsFolder).Where(c => !c.Project))
+                if (MenuName().IsMatch(own.Name) && names.Add(own.Name))
+                    menu.Add((own.Name, Shorten(own.Description is { Length: > 0 } d ? d : "your command", 256)));
+        try {
+            await telegram.SetCommandsAsync(menu, cancel);
+        }
+        catch (Exception e) when (e is not OperationCanceledException) {
+            log($"Telegram: the command menu: {e.Message}");
+        }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9_]{1,32}$")]
+    private static partial System.Text.RegularExpressions.Regex MenuName();
 
     // "1m 05s".
     public static string Took(TimeSpan took) =>
@@ -214,7 +252,7 @@ public sealed partial class TelegramBot : IDisposable
             string argument = space < 0 ? "" : typed[space..].Trim();
             switch (name) {
             case "start" or "help":
-                await Say(Help(bot.folder()) + OwnHelp());
+                await Say(Help(bot.folder(), bot.settings?.Connection) + OwnHelp());
                 return;
             case "settings" or "config":
                 await OpenSettings();
@@ -344,13 +382,20 @@ public sealed partial class TelegramBot : IDisposable
 
         // The conversation this chat was in (before a restart, say), when there's one: in the session
         // that runs it, or a new one that resumes it. False when there's none, or it can't go on.
+        // Right after a restart it first waits for a CLI running it to come back: a copy resumed from
+        // the file would go on apart from the CLI, and the chat wouldn't see the CLI anymore.
         private async Task<bool> GoOn(ChatMemory.Place? place = null)
         {
             if ((place ??= bot.memory.Get(chat)) == null)
                 return false;
-            if ((await bot.host.ListAsync()).FirstOrDefault(s => s.SessionId == place.SessionId) is { } running) {
-                Attach(await bot.host.AttachAsync(running.Key), running.Folder);
-                return true;
+            while (true) {
+                if ((await bot.host.ListAsync()).FirstOrDefault(s => s.SessionId == place.SessionId) is { } running) {
+                    Attach(await bot.host.AttachAsync(running.Key), running.Folder);
+                    return true;
+                }
+                if (DateTimeOffset.UtcNow - bot.startedAt >= bot.cliReturn)
+                    break;
+                await Task.Delay(250);
             }
             IAgentSession started;
             try {

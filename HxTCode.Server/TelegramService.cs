@@ -15,6 +15,7 @@ internal sealed class TelegramService(SessionRegistry registry, Settings setting
             () => ServerRows.StartFolder(settings.Server, Environment.CurrentDirectory), message => logger.LogWarning("{Message}", message),
             memory: new ChatMemory(Path.Combine(SessionStore.DefaultRoot, "telegram-chats.json")), settings: settings,
             settingsPath: Settings.DefaultPath, commandsFolder: Home.CommandsFolder(Home.Variable, Home.UserProfile));
+        await bot.ShowCommandsAsync(stopping);
         await api.RunAsync(bot.HandleAsync, message => logger.LogWarning("{Message}", message), stopping);
     }
 }

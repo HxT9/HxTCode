@@ -15,4 +15,6 @@ public interface ITelegram
     Task EditAsync(long chat, int message, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default);
     // A button press was seen (`text` shows on top of the chat for a moment).
     Task PressedAsync(string pressId, string? text = null, CancellationToken cancel = default);
+    // The "/" menu: each command's name (no "/") and what it does.
+    Task SetCommandsAsync(IReadOnlyList<(string Name, string Does)> commands, CancellationToken cancel = default);
 }

@@ -208,6 +208,28 @@ public sealed class ServerTests : IAsyncLifetime
         Assert.Equal(here.All().Select(e => e.GetType()), heard.All().Select(e => e.GetType()));
     }
 
+    // Telegram joins a CLI's session: what's typed in the CLI later, and the answers, show in the chat.
+    [Fact]
+    public async Task TelegramJoinedToACliSessionSeesWhatComesLater()
+    {
+        var (session, link) = Cli();
+        await using HubLink _ = link;
+        await TestCommands.Until(() => link.Linked);
+        var telegram = new FakeTelegram();
+        using var bot = new HxTCode.Telegram.TelegramBot(telegram, new RegistryHost(app.Services.GetRequiredService<SessionRegistry>(), "telegram"),
+            [42], () => temp.Root, editEvery: TimeSpan.FromMilliseconds(20), memory: new HxTCode.Telegram.ChatMemory(Path.Combine(temp.Root, "chats.json")));
+        await bot.HandleAsync(new HxTCode.Telegram.Incoming(7, 42, "/sessions"));
+        await TestCommands.Until(() => telegram.All().Any(m => m.Buttons is { Count: > 0 }));
+        HxTCode.Telegram.Button pick = telegram.All().Last(m => m.Buttons is { Count: > 0 }).Buttons![0];
+        await bot.HandleAsync(new HxTCode.Telegram.Incoming(7, 42, null, "p", pick.Data, telegram.All().Count));
+        await TestCommands.Until(() => telegram.All().Any(m => m.Text.StartsWith("📎")));
+
+        session.Send("typed in the cli");
+
+        await TestCommands.Until(() => telegram.All().Any(m => m.Text == "💬 typed in the cli"));
+        await TestCommands.Until(() => telegram.All().Any(m => m.Text.Contains("Hi there")));
+    }
+
     [Fact]
     public async Task AClosingCliHandsItsSessionToTheServer()
     {

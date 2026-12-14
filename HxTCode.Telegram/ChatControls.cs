@@ -448,6 +448,9 @@ public sealed partial class TelegramBot
             }
             var (text, buttons) = Menu(note);
             await Show(pressed, text, buttons);
+            // Some commands are for one endpoint only.
+            if (key == "endpoint")
+                await bot.ShowCommandsAsync();
         }
     }
 }

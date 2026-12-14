@@ -23,6 +23,9 @@ public sealed class TelegramApi(string token) : ITelegram
     public Task PressedAsync(string pressId, string? text = null, CancellationToken cancel = default) =>
         client.AnswerCallbackQuery(pressId, text, cancellationToken: cancel);
 
+    public Task SetCommandsAsync(IReadOnlyList<(string Name, string Does)> commands, CancellationToken cancel = default) =>
+        client.SetMyCommands(commands.Select(c => new BotCommand { Command = c.Name, Description = c.Does }), cancellationToken: cancel);
+
     private static InlineKeyboardMarkup? Keyboard(IReadOnlyList<Button>? buttons) =>
         buttons is { Count: > 0 } ? new InlineKeyboardMarkup(buttons.Select(b => new[] { InlineKeyboardButton.WithCallbackData(b.Text, b.Data) })) : null;
 
