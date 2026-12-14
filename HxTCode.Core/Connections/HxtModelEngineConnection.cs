@@ -79,6 +79,32 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
         return ParseOptions(await ReadJson(response, cancel));
     }
 
+    // The engine has no llama.cpp /props: its context is the model's "context_length" option, the one
+    // the loaded model has, else the one it's set to (0 is the model's trained one, not said there).
+    public override async Task<int?> ContextSizeAsync(CancellationToken cancel = default)
+    {
+        if (Model.Length > 0)
+            try {
+                using HttpResponseMessage response = await Send(HttpMethod.Get, ModelPath(Model, "options"), null,
+                    HttpCompletionOption.ResponseContentRead, cancel);
+                if (ContextTokens(await ReadJson(response, cancel)) is int size)
+                    return size;
+            }
+            catch (Exception e) when (e is not OperationCanceledException) {
+                // An older engine: try as llama.cpp.
+            }
+        return await base.ContextSizeAsync(cancel);
+    }
+
+    public static int? ContextTokens(JsonNode? options)
+    {
+        JsonObject? option = (options?["options"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(o => Str(o["name"]) == "context_length");
+        foreach (JsonNode? tokens in new[] { option?["loaded_with"], option?["value"], options?["context_length"] })
+            if (Num(tokens) is > 0 and var size)
+                return (int)size;
+        return null;
+    }
+
     // Only the options in `changes` are touched.
     public async Task SetOptionsAsync(string model, JsonObject changes, CancellationToken cancel = default) =>
         (await Send(HttpMethod.Post, ModelPath(model, "options"), changes, HttpCompletionOption.ResponseContentRead, cancel)).Dispose();

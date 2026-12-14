@@ -1,4 +1,5 @@
 using HxTCode.Connections;
+using HxTCode.Tools;
 
 namespace HxTCode.Tests;
 
@@ -20,39 +21,14 @@ public class CompactCommandTests
 
 public class CompactionRequestTests
 {
-    private static readonly ChatMessage[] Conversation = [
-        new(ChatRole.User, "fix the bug in a.cs"),
-        new(ChatRole.Assistant, "Looking.", [new ToolCall("c1", "read_file", "{\"path\":\"a.cs\"}")]),
-        new(ChatRole.Tool, new string('x', Compaction.ToolTextMax + 10), ToolCallId: "c1"),
-        new(ChatRole.Assistant, "Fixed the off by one."),
-    ];
-
     [Fact]
-    public void TheConversationGoesAsOneTextWithASystemPrompt()
+    public void TheAskSaysWhatToWriteAndTheFocus()
     {
-        var request = Compaction.Request(Conversation, null);
-
-        Assert.Equal([ChatRole.System, ChatRole.User], request.Select(m => m.Role));
-        Assert.Contains("Next steps", request[0].Content);
-        string text = request[1].Content;
-        Assert.Contains("[user]\nfix the bug in a.cs", text);
-        Assert.Contains("(called read_file {\"path\":\"a.cs\"})", text);
-        Assert.Contains("Fixed the off by one.", text);
-        Assert.DoesNotContain("focus", request[0].Content);
+        Assert.Contains("Next steps", Compaction.Ask(null));
+        Assert.Contains("Do not call any tools", Compaction.Ask(null));
+        Assert.DoesNotContain("Focus", Compaction.Ask(null));
+        Assert.EndsWith("Focus most on: the parser", Compaction.Ask("  the parser "));
     }
-
-    [Fact]
-    public void LongToolResultsAreCut()
-    {
-        string text = Compaction.Request(Conversation, null)[1].Content;
-
-        Assert.Contains("… (10 more characters)", text);
-        Assert.DoesNotContain(new string('x', Compaction.ToolTextMax + 1), text);
-    }
-
-    [Fact]
-    public void TheFocusGoesInTheSystemPrompt() =>
-        Assert.EndsWith("focus on: the parser", Compaction.Request(Conversation, "  the parser ")[0].Content);
 
     [Theory]
     [InlineData(850, 1000, true)]
@@ -112,13 +88,31 @@ public class ChatSessionCompactTests
         string summary = await session.CompactAsync(connection, "numbers");
 
         Assert.Equal("## Goals\ncount to two", summary);
-        Assert.Null(connection.Tools[0]);
-        Assert.Contains("numbers", connection.Calls[0][0].Content);
+        Assert.EndsWith("Focus most on: numbers", connection.Calls[0][^1].Content);
         var only = Assert.Single(session.Messages);
         Assert.Equal(ChatRole.User, only.Role);
         Assert.Equal(Compaction.Message(summary), only.Content);
         Assert.True(Compaction.IsSummary(only));
         Assert.Equal(summary, Assert.Single(added).Summary);
+    }
+
+    // The engine's cache: the request is the last one (system prompt, tools, conversation id, messages)
+    // with the ask after it, not a new prompt the cache has nothing of.
+    [Fact]
+    public async Task TheRequestIsTheLastOneWithTheAskAfterIt()
+    {
+        var session = new ChatSession(ToolBox.ReadOnly(new Workspace(Path.GetTempPath())), "be nice") { Conversation = "c1" };
+        var connection = new FakeConnection { Script = [[ChatChunk.Answer("1")], [ChatChunk.Answer("sum")]] };
+        await foreach (ChatChunk _ in session.SendAsync(connection, "one")) { }
+
+        await session.CompactAsync(connection);
+
+        var (last, compact) = (connection.Calls[0], connection.Calls[1]);
+        Assert.Equal([.. last.Select(m => m.Content), "1"], compact.SkipLast(1).Select(m => m.Content));
+        Assert.Equal(Compaction.Ask(null), compact[^1].Content);
+        Assert.NotEmpty(connection.Tools[1]!);
+        Assert.Equal(connection.Tools[0]!.Select(t => t.Name), connection.Tools[1]!.Select(t => t.Name));
+        Assert.Equal(["c1", "c1"], connection.Conversations);
     }
 
     [Fact]

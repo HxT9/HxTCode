@@ -49,6 +49,31 @@ public sealed class AgentSessionTests : IDisposable
 
     private Task Idle() => Next<Working>(w => w.Label == null);
 
+    // No UI tells it the context size (a server's session): it asks the endpoint itself, so a full
+    // context is compacted before the next prompt.
+    [Fact]
+    public async Task AutoCompactWorksWithoutAUiThatKnowsTheContextSize()
+    {
+        var fake = new FakeConnection {
+            Size = 1000,
+            Script = [
+                [ChatChunk.Answer("a long answer"), ChatChunk.Usage(new ChatStats(900, 0, 100))],
+                [ChatChunk.Answer("the summary")],
+                [ChatChunk.Answer("next answer")],
+            ],
+        };
+        model = fake;
+        agent.Send("first");
+        await Idle();
+        await TestCommands.Until(() => agent.ContextSize == 1000);
+
+        agent.Send("second");
+
+        await Next<Compacted>();
+        await TestCommands.Until(() => fake.Calls.Count == 3);
+        Assert.StartsWith(Compaction.Header, fake.Calls[2][^1].Content);
+    }
+
     [Fact]
     public async Task APromptIsAnsweredInEvents()
     {

@@ -52,8 +52,22 @@ internal sealed class FakeConnection(params string[] pieces) : IConnection
     public ChatChunk[][]? Script { get; init; }
     public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
     public List<IReadOnlyList<ToolSpec>?> Tools { get; } = [];
+    // The conversation id each request named.
+    public List<string?> Conversations { get; } = [];
+
+    public IAsyncEnumerable<ChatChunk> ChatAsync(IReadOnlyList<ChatMessage> messages, IReadOnlyList<ToolSpec>? tools, string? conversation,
+        CancellationToken cancel = default)
+    {
+        Conversations.Add(conversation);
+        return ChatAsync(messages, tools, cancel);
+    }
 
     public string DisplayType => "fake";
+
+    // What ContextSizeAsync says.
+    public int? Size { get; init; }
+
+    public Task<int?> ContextSizeAsync(CancellationToken cancel = default) => Task.FromResult(Size);
 
     public Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken cancel = default) =>
         Task.FromResult<IReadOnlyList<string>>(["fake"]);

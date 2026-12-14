@@ -1,4 +1,3 @@
-using System.Text;
 using HxTCode.Connections;
 
 namespace HxTCode;
@@ -18,9 +17,6 @@ public static class Compaction
 
     // The choices in /settings: off, then compact at one of these.
     public static readonly int[] Percents = [70, 75, 80, 85, 90, 95];
-
-    // A tool's text longer than this is cut in what the summary is made from.
-    public const int ToolTextMax = 2000;
 
     public static string Message(string summary) => Header + "\n\n" + summary.Trim();
 
@@ -53,48 +49,21 @@ public static class Compaction
     public static string[] ChoiceNames() =>
         ["Off", .. Percents.Select(p => $"When the context is {p}% full")];
 
-    // The request that asks for the summary: the conversation as one text, so no tools are needed.
-    // `focus` is what the user wants it to keep most.
-    public static List<ChatMessage> Request(IReadOnlyList<ChatMessage> messages, string? focus)
+    // The last message of the request for the summary. The request is the conversation as the model
+    // last saw it (system prompt, tools, messages) with this after it: the engine's cache has all of
+    // that already, so only this is new to it. `focus` is what the user wants it to keep most.
+    public static string Ask(string? focus)
     {
-        string system =
-            "You summarize a conversation between a user and HxTCode, a coding assistant, so that it can go on " +
-            "with only your summary and no other memory of it. Write a dense summary in markdown with these sections: " +
+        string ask =
+            "Stop the work here and write a summary of this conversation so far, so that it can go on with only your " +
+            "summary and no other memory of it. Do not call any tools. Write a dense summary in markdown with these sections: " +
             "Goals, Decisions, Files (each file looked at or changed, and how), Current state, Next steps. " +
             "Keep exact names, paths, commands, errors and small bits of code that matter. " +
-            "Write only the summary: no greeting, no questions, no tool calls.";
+            "Write only the summary: no greeting, no questions.";
         if (!string.IsNullOrWhiteSpace(focus))
-            system += " The user asks you to focus on: " + focus.Trim();
-        string user = "<conversation>\n" + Transcript(messages) + "</conversation>\n\nSummarize the conversation above.";
-        return [new ChatMessage(ChatRole.System, system), new ChatMessage(ChatRole.User, user)];
+            ask += " Focus most on: " + focus.Trim();
+        return ask;
     }
-
-    public static string Transcript(IReadOnlyList<ChatMessage> messages)
-    {
-        var text = new StringBuilder();
-        foreach (ChatMessage m in messages) {
-            switch (m.Role) {
-            case ChatRole.User:
-                text.Append("[user]\n").Append(m.Content.Trim()).Append("\n\n");
-                break;
-            case ChatRole.Assistant:
-                text.Append("[assistant]\n");
-                if (m.Content.Trim().Length > 0)
-                    text.Append(m.Content.Trim()).Append('\n');
-                foreach (ToolCall call in m.ToolCalls ?? [])
-                    text.Append("(called ").Append(call.Name).Append(' ').Append(call.Arguments).Append(")\n");
-                text.Append('\n');
-                break;
-            case ChatRole.Tool:
-                text.Append("[tool result]\n").Append(Cut(m.Content.Trim())).Append("\n\n");
-                break;
-            }
-        }
-        return text.ToString();
-    }
-
-    private static string Cut(string text) =>
-        text.Length <= ToolTextMax ? text : text[..ToolTextMax] + $"\n… ({text.Length - ToolTextMax} more characters)";
 
     // The messages the model sees: from the last compaction on.
     public static IEnumerable<ChatMessage> ForModel(IReadOnlyList<SessionEntry> entries)

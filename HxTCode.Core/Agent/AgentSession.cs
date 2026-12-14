@@ -508,6 +508,34 @@ public sealed class AgentSession : IAgentSession, IDisposable
     {
         Usage = usage;
         Emit(new UsageChanged(usage));
+        LearnContextSize();
+    }
+
+    // The endpoint and model ContextSize was asked for: auto compact needs it, in every UI (the
+    // server's sessions have no screen to ask for them).
+    private (IConnection Connection, string Model)? sizedFor;
+
+    // Asks the endpoint for its context size once, and again when the endpoint or model changes.
+    private void LearnContextSize()
+    {
+        IConnection now = connection();
+        (IConnection, string) asking = (now, ModelName(now));
+        if (sizedFor == asking)
+            return;
+        sizedFor = asking;
+        _ = Task.Run(async () => {
+            int? size = null;
+            try {
+                size = await now.ContextSizeAsync();
+            }
+            catch (Exception) {
+                // Not known: no auto compact until it is.
+            }
+            mailbox.Post(() => {
+                if (sizedFor == asking && size != null)
+                    ContextSize = size;
+            });
+        });
     }
 
     private void Save(Action write)

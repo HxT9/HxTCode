@@ -63,6 +63,25 @@ public class HxtModelEngineTests
         Assert.Equal("http://engine:9000/v1/models", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
     }
 
+    // The engine has no /props: the context is its context_length option (the loaded one first).
+    [Theory]
+    [InlineData("{\"options\":[{\"name\":\"context_length\",\"value\":500000,\"loaded_with\":400000}]}", 400000)]
+    [InlineData("{\"options\":[{\"name\":\"context_length\",\"value\":300000}]}", 300000)]
+    [InlineData("{\"options\":[{\"name\":\"context_length\",\"value\":0}]}", null)]
+    [InlineData("{\"context_length\":200000}", 200000)]
+    public void TheContextSizeIsTheContextLengthOption(string options, int? size) =>
+        Assert.Equal(size, HxtModelEngineConnection.ContextTokens(System.Text.Json.Nodes.JsonNode.Parse(options)));
+
+    [Fact]
+    public async Task TheContextSizeAsksTheModelsOptions()
+    {
+        var (engine, handler) = Engine("{\"options\":[{\"name\":\"context_length\",\"value\":400000,\"loaded_with\":400000}]}");
+        engine.Model = "q";
+
+        Assert.Equal(400000, await engine.ContextSizeAsync());
+        Assert.Equal("http://engine:9000/v1/models/q/options", handler.Requests[0].Request.RequestUri!.AbsoluteUri);
+    }
+
     private static (HxtModelEngineConnection Engine, FakeHandler Handler) Engine(string answer = "{}")
     {
         var handler = new FakeHandler((_, _) => FakeHandler.Text(answer));
