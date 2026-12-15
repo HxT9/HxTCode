@@ -417,6 +417,13 @@ void HxTTui_text_follow_tail(HxTTuiApp* app, long view, int follow) {
 	}
 }
 
+void HxTTui_text_scrollbar(HxTTuiApp* app, long view, int enabled) {
+	if (TextView* text = findAs<TextView>(app, view)) {
+		text->scrollbar = enabled != 0;
+		app->ui.markDirty();
+	}
+}
+
 void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex) {
 	if (Panel* p = findAs<Panel>(app, panel)) {
 		p->fixedSize = fixed > 0 ? fixed : fixed == HXTTUI_SIZE_FIT ? Panel::FitContent : 0;

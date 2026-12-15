@@ -196,6 +196,9 @@ public:
 
     // On (the default): shows the end, and new text keeps it there. Off: starts at the top.
     void setFollowTail(bool on) { followTail = on; if (!on) scroll = 0; }
+    // A column on the right for a scrollbar, drawn while there's more than fits.
+    bool scrollbar = false;
+    Rect contentIn(const Rect& outer) const override;
 
     // Wrapped lines at the current width.
     int lineCount() const { return static_cast<int>(rendered(contentRect().width).lines.size()); }

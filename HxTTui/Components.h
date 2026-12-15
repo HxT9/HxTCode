@@ -85,6 +85,8 @@ public:
     bool focusable() const override { return canFocus; }
     bool showsChildren() const override { return open; }
     Rect contentIn(const Rect& outer) const override;
+    // Children stack at their own heights (as measure() adds them up), not equal flex shares.
+    void layout(const Rect& r) override;
     int measure(int width) const override;
     void draw(Painter& painter, bool focused) const override;
     bool onKey(const TerminalEvent& event, UiEvents& out) override;

@@ -153,6 +153,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_text_follow_tail")]
     public static partial void TextFollowTail(nint app, CLong view, int follow);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_text_scrollbar")]
+    public static partial void TextScrollbar(nint app, CLong view, int enabled);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_boxed")]
     public static partial void ExpanderSetBoxed(nint app, CLong expander, int boxed);
 

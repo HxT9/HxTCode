@@ -484,6 +484,62 @@ public:
         Assert::AreEqual(std::u32string(U"line"), ui.screen().row(2).substr(4, 4));
     }
 
+    // Each child gets the rows it needs, not an equal share: a short hint under a long command
+    // doesn't take half the box (empty rows) while the command is cut.
+    TEST_METHOD(AnOpenBoxStacksItsChildrenAtTheirHeights)
+    {
+        Ui ui;
+        ui.resize(30, 30);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->boxed = true;
+        tool->setExpanded(true);
+        TextView* command = ui.create<TextView>(tool->id());
+        command->setText("1\n2\n3\n4\n5\n6\n7\n8");
+        TextView* output = ui.create<TextView>(tool->id());
+        output->flex = 0;
+        TextView* hint = ui.create<TextView>(tool->id());
+        hint->setText("hint");
+        ui.render();
+
+        Assert::AreEqual(8, command->rect().height);
+        Assert::AreEqual(1, hint->rect().height);
+        Assert::AreEqual(command->rect().y + 8, hint->rect().y);
+        Assert::AreEqual(12, tool->rect().height);
+    }
+
+    // A framed text with a scrollbar: the bar shows only while there's more than fits.
+    TEST_METHOD(AScrollbarShowsWhileTheTextIsTallerThanItsRows)
+    {
+        Ui ui;
+        ui.resize(20, 20);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->setExpanded(true);
+        TextView* output = ui.create<TextView>(tool->id());
+        output->border = true;
+        output->scrollbar = true;
+        output->maxSize = 5;
+        output->setText("1\n2\n3\n4\n5\n6");
+        ui.render();
+
+        Rect r = output->rect();
+        Assert::AreEqual(5, r.height);
+        Assert::AreEqual<uint32_t>(0x256D, ui.screen().at(r.x, r.y).ch);
+        int bar = r.x + r.width - 2;
+        // Following the tail: the thumb is at the bottom.
+        Assert::AreEqual<uint32_t>(0x2502, ui.screen().at(bar, r.y + 1).ch);
+        Assert::AreEqual<uint32_t>(0x2503, ui.screen().at(bar, r.y + 3).ch);
+        Assert::AreEqual(std::u32string(U"6"), ui.screen().row(r.y + 3).substr(r.x + 1, 1));
+
+        output->setText("1\n2");
+        ui.markDirty();
+        ui.render();
+        r = output->rect();
+        Assert::AreEqual(4, r.height);
+        Assert::AreEqual<uint32_t>(U' ', ui.screen().at(r.x + r.width - 2, r.y + 1).ch);
+    }
+
     // A text with more lines than its max: that many rows, and it scrolls inside.
     TEST_METHOD(MaxSizeHoldsATextToItsRows)
     {

@@ -461,6 +461,9 @@ int Panel::contentWidth(int width) const
 
 int Panel::stackedHeight(const Panel& child, int width)
 {
+    // No size and no flex share: no rows (as childSizes gives it).
+    if (child.fixedSize == 0 && child.flex == 0)
+        return 0;
     return child.fixedSize > 0 ? child.fixedSize : child.cappedMeasure(width);
 }
 
@@ -696,11 +699,33 @@ void TextView::scrollBy(int lines)
     followTail = scroll >= max;
 }
 
+Rect TextView::contentIn(const Rect& outer) const
+{
+    Rect r = Panel::contentIn(outer);
+    if (scrollbar)
+        r.width = std::max(0, r.width - 1);
+    return r;
+}
+
 void TextView::draw(Painter& painter, bool focused) const
 {
     Panel::draw(painter, focused);
 
     Rect inner = contentRect();
+    if (int max = maxScroll(); scrollbar && max > 0 && inner.height > 0) {
+        int lines = inner.height + max;
+        int thumb = std::max(1, inner.height * inner.height / lines);
+        int thumbTop = scrollTop() * (inner.height - thumb) / max;
+        Style track = style;
+        track.fg = Theme::Track;
+        Style bar = style;
+        bar.fg = Theme::Thumb;
+        int x = inner.x + inner.width;
+        for (int row = 0; row < inner.height; ++row) {
+            bool onThumb = row >= thumbTop && row < thumbTop + thumb;
+            painter.put(x, inner.y + row, onThumb ? U'\x2503' : U'\x2502', onThumb ? bar : track);
+        }
+    }
     const Rendered& view = rendered(inner.width);
     const std::u32string& text = markdownEnabled ? view.text : content;
     const std::vector<Style>& textStyles = markdownEnabled ? view.styles : styles;

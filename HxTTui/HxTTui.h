@@ -262,6 +262,8 @@ extern "C" {
 	// A text view taller than its rows: 1 shows its end, and new text keeps it there (the default);
 	// 0 starts it at the top.
 	HXTTUI_API void HxTTui_text_follow_tail(HxTTuiApp* app, long view, int follow);
+	// 1: a column on the right of the text view for a scrollbar, drawn while there's more than fits.
+	HXTTUI_API void HxTTui_text_scrollbar(HxTTuiApp* app, long view, int enabled);
 	// A night sky behind the panel: dim stars that fade in and out, drawn under its content.
 	// Same as HxTTui_set_effect with HXTTUI_EFFECT_STARS (or NONE).
 	HXTTUI_API void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled);

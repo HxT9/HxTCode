@@ -140,6 +140,8 @@ internal sealed unsafe class Tui : IDisposable
     public void SetMaxSize(long panel, int rows) => NativeMethods.SetMaxSize(app, H(panel), rows);
     // A text taller than its rows: true shows its end (the default), false its start.
     public void FollowTail(long view, bool follow) => NativeMethods.TextFollowTail(app, H(view), follow ? 1 : 0);
+    // A scrollbar column on the right of a text view, drawn while there's more than fits.
+    public void TextScrollbar(long view, bool on = true) => NativeMethods.TextScrollbar(app, H(view), on ? 1 : 0);
     public void ExpanderBoxed(long expander, bool boxed = true) => NativeMethods.ExpanderSetBoxed(app, H(expander), boxed ? 1 : 0);
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);

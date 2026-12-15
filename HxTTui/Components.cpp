@@ -308,6 +308,24 @@ Rect Expander::contentIn(const Rect& outer) const
     return { r.x + 2, r.y + 1, std::max(0, r.width - 2), std::max(0, r.height - 1) };
 }
 
+void Expander::layout(const Rect& r)
+{
+    // Takes the rect; the children it laid out in flex shares are moved right after.
+    Panel::layout(r);
+    Rect inner = contentRect();
+    int y = inner.y;
+    int bottom = inner.y + inner.height;
+    for (const auto& child : children()) {
+        if (!child->visible) {
+            child->layout({ inner.x, y, 0, 0 });
+            continue;
+        }
+        int height = std::min(stackedHeight(*child, inner.width), std::max(0, bottom - y));
+        child->layout({ inner.x, y, inner.width, height });
+        y += height;
+    }
+}
+
 int Expander::measure(int width) const
 {
     if (open)

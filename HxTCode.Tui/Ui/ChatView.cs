@@ -832,7 +832,7 @@ internal sealed class ChatView : IDisposable
             tui.SetFocusable(summaryCard, false);
             summaryText = tui.TextView(summaryCard);
             tui.SetFocusable(summaryText, false);
-            tui.SetMaxSize(summaryText, BoxRows);
+            Inner(tui, summaryText, BoxRows);
             summaryLines = 1;
         }
         summaryLines += piece.Count(c => c == '\n');
@@ -1068,7 +1068,7 @@ internal sealed class ChatView : IDisposable
         tui.SetFocusable(output, false);
         // No rows until there's output; then as many as it has (wrapped at the width now), up to OutputRows.
         tui.SetSize(output, 0);
-        tui.SetMaxSize(output, OutputRows);
+        Inner(tui, output, OutputRows);
         return new ShellBox(message, output);
     }
 
@@ -1083,6 +1083,14 @@ internal sealed class ChatView : IDisposable
 
     // Rows a command's output box takes at most; past that it scrolls.
     private const int OutputRows = 9;
+
+    // A text inside a box: its own frame, up to `rows` rows of text (more scroll, with a bar).
+    private static void Inner(Tui tui, long view, int rows)
+    {
+        tui.SetBorder(view, true);
+        tui.TextScrollbar(view);
+        tui.SetMaxSize(view, rows + 2);
+    }
 
     // Under a command while it runs.
     private static long BackgroundHint(Tui tui, long parent, Palette palette)
@@ -1139,7 +1147,7 @@ internal sealed class ChatView : IDisposable
             tui.SetFocusable(thinking, false);
             thoughts = tui.TextView(thinking);
             tui.SetFocusable(thoughts, false);
-            tui.SetMaxSize(thoughts, BoxRows);
+            Inner(tui, thoughts, BoxRows);
         }
 
         public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, palette.Dim, Italic);
@@ -1231,7 +1239,7 @@ internal sealed class ChatView : IDisposable
                 }
                 tools[call.Id].Output = tui.TextView(card);
                 tui.SetFocusable(tools[call.Id].Output, false);
-                tui.SetMaxSize(tools[call.Id].Output, PreviewLines);
+                Inner(tui, tools[call.Id].Output, PreviewLines);
                 tui.AppendStyled(tools[call.Id].Output, "… waiting for the result", palette.Dim, Dim);
                 return;
             }
@@ -1246,7 +1254,7 @@ internal sealed class ChatView : IDisposable
             tui.SetFocusable(tools[call.Id].Output, false);
             // No rows until there's output (FitOutput).
             tui.SetSize(tools[call.Id].Output, 0);
-            tui.SetMaxSize(tools[call.Id].Output, OutputRows);
+            Inner(tui, tools[call.Id].Output, OutputRows);
             tools[call.Id].Hint = BackgroundHint(tui, card, palette);
         }
 
@@ -1262,7 +1270,7 @@ internal sealed class ChatView : IDisposable
                 long lines = tui.TextView(card);
                 tui.SetFocusable(lines, false);
                 // Many calls: a box that scrolls, the newest at the bottom.
-                tui.SetMaxSize(lines, BoxRows);
+                Inner(tui, lines, BoxRows);
                 group = new Group(card, lines);
             }
             group.Calls.Add(new Looked(call.Id, call.Name, title));
@@ -1403,7 +1411,7 @@ internal sealed class ChatView : IDisposable
             // Its start shows first; more scroll.
             tui.FollowTail(output, false);
             if (result.Ok && ToolCards.ShowsDiff(card.Tool)) {
-                tui.SetMaxSize(output, ToolCards.DiffRows(card.Tool));
+                Inner(tui, output, ToolCards.DiffRows(card.Tool));
                 var lines = ToolCards.Diff(result.Text, LineDiff.MaxLines);
                 for (int i = 0; i < lines.Count; ++i) {
                     var (line, kind) = lines[i];
@@ -1446,7 +1454,7 @@ internal sealed class ChatView : IDisposable
                 tui.SetFocusable(card, false);
                 long text = tui.TextView(card);
                 tui.SetFocusable(text, false);
-                tui.SetMaxSize(text, BoxRows);
+                Inner(tui, text, BoxRows);
                 writing[call.Id] = written = new Written(card, text);
             }
             if (call.Name.Length > 0)
