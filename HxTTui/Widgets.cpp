@@ -1097,9 +1097,12 @@ bool TextArea::completerKey(const TerminalEvent& event, UiEvents& out)
 {
     Completer* open = nullptr;
     for (Completer* completer : completers)
-        if (completer->visible && completer->count() > 0)
+        if (completer->visible)
             open = completer;
     if (!open || (event.modifiers & (Modifier::Ctrl | Modifier::Alt)))
+        return false;
+    // Open with no matches: only Esc is the list's (it closes it); the rest is the prompt's.
+    if (open->count() == 0 && event.key != 0x1B)
         return false;
 
     // A command's arguments: Up/Down/Tab pick among its choices (the hint row is only to read),
@@ -1824,7 +1827,8 @@ void Completer::filter(std::u32string_view query)
     }
     selection = items.empty() ? -1 : 0;
     scroll = 0;
-    visible = active && !items.empty();
+    // Open with no matches too ("No matches"): hiding it moved the prompt on every key.
+    visible = active;
 }
 
 std::u32string Completer::selectedLabel() const
@@ -1851,6 +1855,12 @@ void Completer::draw(Painter& painter, bool focused) const
         labelWidth = std::max(labelWidth, 1 + Unicode::width(entry.label) + (after.empty() ? 0 : 1 + Unicode::width(after)));
     }
     int descriptionX = inner.x + 1 + std::min(labelWidth, inner.width / 2) + 2;
+
+    if (count() == 0 && inner.height > 0) {
+        Style dim = style;
+        dim.attrs |= Attr::Dim;
+        p.text(inner.x + 2, inner.y, Unicode::fit(U"No matches", std::max(0, inner.width - 2)), dim);
+    }
 
     std::vector<size_t> hits;
     for (int row = 0; row < inner.height && top + row < count(); ++row) {

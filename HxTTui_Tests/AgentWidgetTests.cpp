@@ -255,7 +255,8 @@ public:
         Assert::IsTrue(p.commands->visible);
         Assert::AreEqual(3, p.commands->count());
         p.ui.render();
-        Assert::AreEqual(3, p.commands->rect().height);
+        // Its rows are kept while it's open, empty ones too: the prompt doesn't move as matches change.
+        Assert::AreEqual(p.commands->maxRows, p.commands->rect().height);
         Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Query, ""));
     }
 
@@ -298,10 +299,30 @@ public:
         Assert::AreEqual(std::u32string(U"clear"), p.commands->selectedLabel());
     }
 
-    TEST_METHOD(NoMatchHidesIt)
+    // Regression: the list hid when nothing matched (and while entries were refilled), and came back
+    // on the next key: the prompt jumped up and down. It stays, same rows, and says so; Enter is the
+    // prompt's again, Esc closes it.
+    TEST_METHOD(NoMatchKeepsItsRows)
     {
         Prompt p;
-        p.keys(U"/zzz");
+        p.keys(U"/h");
+        p.ui.render();
+        int y = p.area->rect().y;
+        p.keys(U"zz");
+        Assert::IsTrue(p.commands->visible);
+        Assert::AreEqual(0, p.commands->count());
+        Assert::AreEqual(y, p.area->rect().y);
+        Assert::IsTrue(p.row(p.commands->rect().y).find(U"No matches") != std::u32string::npos);
+
+        p.key('\r');
+        Assert::IsTrue(hasEvent(p.out, UiEvent::Kind::Submit, "/hzz"));
+    }
+
+    TEST_METHOD(EscClosesAnEmptyList)
+    {
+        Prompt p;
+        p.keys(U"/zz");
+        p.key(0x1B);
         Assert::IsFalse(p.commands->visible);
     }
 
@@ -336,7 +357,7 @@ public:
         Prompt p;
         p.commands->addEntry("compact", "Free context", "[focus]");
         p.keys(U"/focus");
-        Assert::IsFalse(p.commands->visible);
+        Assert::AreEqual(0, p.commands->count());
     }
 
     // After "/command ", its arguments stay shown while they're typed; Enter sends what's typed.
@@ -488,7 +509,7 @@ public:
         Prompt p;
         p.commands->clearEntries();
         p.keys(U"/x");
-        Assert::IsFalse(p.commands->visible);
+        Assert::AreEqual(0, p.commands->count());
         p.commands->addEntry("xray");
         Assert::IsTrue(p.commands->visible);
     }

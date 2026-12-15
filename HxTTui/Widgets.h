@@ -444,7 +444,8 @@ public:
     bool focusable() const override { return false; }
     void draw(Painter& painter, bool focused) const override;
     bool onMouse(const TerminalEvent& event, UiEvents& out) override;
-    int measure(int width) const override { return std::min(count(), maxRows) + frameHeight(width); }
+    // maxRows while open, empty ones too (more scroll): the prompt doesn't move as the matches change.
+    int measure(int width) const override { return maxRows + frameHeight(width); }
 
 private:
     struct Entry {
