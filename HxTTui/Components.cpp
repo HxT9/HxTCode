@@ -301,14 +301,20 @@ void Expander::setExpanded(bool value, UiEvents* out)
 
 Rect Expander::contentIn(const Rect& outer) const
 {
-    // Below the header, indented under the title.
+    // Below the header, indented under the title; boxed: inside the frame, a column of room each side.
     Rect r = Panel::contentIn(outer);
+    if (boxed)
+        return { r.x + 4, r.y + 2, std::max(0, r.width - 6), std::max(0, r.height - 3) };
     return { r.x + 2, r.y + 1, std::max(0, r.width - 2), std::max(0, r.height - 1) };
 }
 
 int Expander::measure(int width) const
 {
-    return open ? Panel::measure(width) : frameHeight(width);
+    if (open)
+        return Panel::measure(width);
+    // Only the header (and a border of the panel's own).
+    constexpr int tall = 1 << 20;
+    return tall - Panel::contentIn({ 0, 0, width, tall }).height + 1;
 }
 
 int Expander::headerRow() const
@@ -335,6 +341,14 @@ void Expander::draw(Painter& painter, bool focused) const
     Style heading = line;
     heading.attrs |= Attr::Bold;
     painter.text(head.x + 2, head.y, Unicode::fit(title, std::max(0, head.width - 2)), heading);
+
+    Rect frame = { head.x + 2, head.y + 1, head.width - 2, Panel::contentIn(rect()).height - 1 };
+    if (boxed && open && frame.width >= 2 && frame.height >= 2) {
+        Style edge = style;
+        edge.fg = Theme::Border;
+        edge.attrs = 0;
+        painter.box(frame, edge);
+    }
 }
 
 bool Expander::onKey(const TerminalEvent& event, UiEvents& out)

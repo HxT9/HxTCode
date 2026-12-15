@@ -9,7 +9,7 @@ public sealed class SessionRelay(string sessionId) : IAgentSession
 {
     private readonly Lock gate = new();
     private long seq;
-    private readonly List<SessionEvent> log = [];
+    private readonly EventLog log = new();
     private readonly List<Action<SessionEvent>> listeners = [];
     private IAgentSession? runner;
     private IDisposable? feeding;
@@ -80,7 +80,7 @@ public sealed class SessionRelay(string sessionId) : IAgentSession
     public IDisposable Listen(Action<SessionEvent> listener, long after = 0)
     {
         lock (gate) {
-            foreach (SessionEvent e in log)
+            foreach (SessionEvent e in log.All)
                 if (e.Seq > after)
                     listener(e);
             listeners.Add(listener);

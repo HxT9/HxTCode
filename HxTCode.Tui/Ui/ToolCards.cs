@@ -27,15 +27,46 @@ internal static class ToolCards
     // Tools whose card opens on their diff once they're done.
     public static bool ShowsDiff(string tool) => tool is "edit_file" or "write_file";
 
-    // Diff lines a card shows at most: a new file shows only its start.
+    // Rows a change's box takes before it scrolls: a new file less, it's mostly all new.
     public static int DiffRows(string tool) => tool == "write_file" ? 10 : 20;
 
     // A change's result ("Changed path:" then the diff) as lines and their kind ('+', '-', ' ', '@',
-    // '…'), at most `rows` of them and then how many more there are.
+    // '…'), at most `rows` of them and then how many more there are. Each line starts with its number
+    // (a removed one its old number); a part's "@@ line N" header becomes a "⋯" between the parts.
     public static IReadOnlyList<(string Line, char Kind)> Diff(string result, int rows)
     {
         string[] lines = result.TrimEnd('\n').Split('\n').Skip(1).Select(l => l.TrimEnd('\r')).ToArray();
-        var shown = lines.Take(rows).Select(line => (line, Kind(line))).ToList();
+        var numbered = new List<(int? Number, string Line, char Kind)>();
+        // The new text's line; how many more lines the new text has than the old one so far.
+        int line = 1, grown = 0;
+        foreach (string text in lines.Take(rows)) {
+            char kind = Kind(text);
+            int? number = null;
+            switch (kind) {
+            case '@':
+                if (int.TryParse(text.AsSpan(text.LastIndexOf(' ') + 1), out int start))
+                    line = start;
+                break;
+            case '-':
+                number = line - grown;
+                --grown;
+                break;
+            case '+':
+                number = line++;
+                ++grown;
+                break;
+            case ' ':
+                number = line++;
+                break;
+            }
+            numbered.Add((number, text, kind));
+        }
+        int width = numbered.Max(n => n.Number)?.ToString().Length ?? 1;
+        var shown = numbered.Select(n => (n.Kind switch {
+            '@' => new string(' ', width) + " ⋯",
+            '…' => n.Line,
+            _ => $"{n.Number?.ToString().PadLeft(width)} {n.Line}",
+        }, n.Kind)).ToList();
         if (lines.Length > rows)
             shown.Add(($"… +{ReadFileTool.Plural(lines.Length - rows, "line")}", '…'));
         return shown;
@@ -72,6 +103,29 @@ internal static class ToolCards
         if (fields.Count > rows)
             lines.Add($"… +{fields.Count - rows} more");
         return lines;
+    }
+
+    // A JSON text as it streams in, with its escapes undone (\n a new line, \" a quote...), so what the
+    // model writes for a tool reads like it will be. An escape split between two pieces waits for the next.
+    public sealed class Unescaper
+    {
+        private bool escaped;
+
+        public string Feed(string piece)
+        {
+            var text = new System.Text.StringBuilder(piece.Length);
+            foreach (char c in piece) {
+                if (escaped) {
+                    escaped = false;
+                    text.Append(c switch { 'n' => "\n", 't' => "\t", 'r' => "", '"' => "\"", '\\' => "\\", '/' => "/", _ => "\\" + c });
+                }
+                else if (c == '\\')
+                    escaped = true;
+                else
+                    text.Append(c);
+            }
+            return text.ToString();
+        }
     }
 
     // The timeout run_command gives the command, as it works it out.

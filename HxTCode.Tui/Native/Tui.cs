@@ -136,6 +136,11 @@ internal sealed unsafe class Tui : IDisposable
         for (int role = 0; role < colors.Length; ++role)
             NativeMethods.SetThemeColor(app, role, colors[role]);
     }
+    // rows > 0: a fitted or measured height is at most that; a text view with more lines scrolls.
+    public void SetMaxSize(long panel, int rows) => NativeMethods.SetMaxSize(app, H(panel), rows);
+    // A text taller than its rows: true shows its end (the default), false its start.
+    public void FollowTail(long view, bool follow) => NativeMethods.TextFollowTail(app, H(view), follow ? 1 : 0);
+    public void ExpanderBoxed(long expander, bool boxed = true) => NativeMethods.ExpanderSetBoxed(app, H(expander), boxed ? 1 : 0);
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);
     // While it has the focus, Shift+Tab comes as a key event instead of moving the focus back.

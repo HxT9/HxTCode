@@ -309,7 +309,7 @@ std::vector<int> Panel::childSizes(int total, int cross, bool* overflow) const
     auto fixedOf = [&](const Panel& child) {
         if (child.fixedSize > 0)
             return child.fixedSize;
-        return child.fixedSize == FitContent && column ? child.measure(cross) : 0;
+        return child.fixedSize == FitContent && column ? child.cappedMeasure(cross) : 0;
     };
 
     // Measured once: fitted children can be costly to measure.
@@ -343,7 +343,7 @@ std::vector<int> Panel::childSizes(int total, int cross, bool* overflow) const
         for (size_t i = 0; i < childPanels.size(); ++i) {
             const Panel& child = *childPanels[i];
             bool flexes = child.fixedSize <= 0 && child.fixedSize != FitContent;
-            sizes.push_back(!child.visible ? 0 : !flexes ? fixedSizes[i] : child.flex > 0 ? std::min(child.measure(cross), total) : 0);
+            sizes.push_back(!child.visible ? 0 : !flexes ? fixedSizes[i] : child.flex > 0 ? std::min(child.cappedMeasure(cross), total) : 0);
         }
         return sizes;
     }
@@ -461,7 +461,13 @@ int Panel::contentWidth(int width) const
 
 int Panel::stackedHeight(const Panel& child, int width)
 {
-    return child.fixedSize > 0 ? child.fixedSize : child.measure(width);
+    return child.fixedSize > 0 ? child.fixedSize : child.cappedMeasure(width);
+}
+
+int Panel::cappedMeasure(int width) const
+{
+    int height = measure(width);
+    return maxSize > 0 ? std::min(height, maxSize) : height;
 }
 
 int Panel::measure(int width) const

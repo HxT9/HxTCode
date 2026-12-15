@@ -19,8 +19,10 @@ internal sealed class ToolCallAssembler
 
     public bool Any => calls.Count > 0;
 
-    public void Feed(JsonArray pieces)
+    // What the pieces add to the arguments, as ToolWriting chunks (for the screen, while it's written).
+    public List<ChatChunk> Feed(JsonArray pieces)
     {
+        var writing = new List<ChatChunk>();
         foreach (JsonNode? piece in pieces) {
             if (piece == null)
                 continue;
@@ -36,11 +38,14 @@ internal sealed class ToolCallAssembler
                 call.Name = name;
             JsonNode? arguments = function?["arguments"];
             // Most servers stream a string; a few send the arguments as a JSON object.
-            if (arguments is JsonValue raw && raw.TryGetValue(out string? text))
-                call.Arguments.Append(text);
-            else if (arguments is JsonObject obj)
-                call.Arguments.Append(obj.ToJsonString());
+            string? added = arguments is JsonValue raw && raw.TryGetValue(out string? text) ? text
+                : arguments is JsonObject obj ? obj.ToJsonString() : null;
+            if (string.IsNullOrEmpty(added))
+                continue;
+            call.Arguments.Append(added);
+            writing.Add(ChatChunk.Writing(new ToolCall($"writing_{index}", call.Name, ""), added));
         }
+        return writing;
     }
 
     // The finished calls, in index order. Calls without a name are dropped; calls without an id get one.

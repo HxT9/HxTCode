@@ -18,7 +18,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
     private long seq;
     // The events since the screen last started over (a SessionReset, which is then the first), for
     // a UI that comes late; and who listens.
-    private readonly List<SessionEvent> log = [];
+    private readonly EventLog log = new();
     private readonly List<Action<SessionEvent>> listeners = [];
 
     private readonly Workspace workspace;
@@ -150,7 +150,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
     public IDisposable Listen(Action<SessionEvent> listener, long after = 0)
     {
         lock (emitting) {
-            foreach (SessionEvent e in log)
+            foreach (SessionEvent e in log.All)
                 if (e.Seq > after)
                     listener(e);
             listeners.Add(listener);
@@ -328,7 +328,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
             string? summary = null;
             string? error = null;
             try {
-                summary = await compacting.CompactAsync(talkTo, focus, cancel.Token);
+                summary = await compacting.CompactAsync(talkTo, focus, cancel.Token, piece => Emit(new SummaryWriting(piece)));
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
             catch (Exception e) {

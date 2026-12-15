@@ -511,6 +511,8 @@ public sealed partial class TelegramBot : IDisposable
                 await Finish();
                 toolsShown.Clear();
                 break;
+            // What the model is writing (a tool call's ToolWriting pieces, SummaryWriting) isn't shown here:
+            // Telegram lets a bot edit a message only so often, and the call or the summary comes whole after.
             case AnswerChunk { Chunk: var chunk }:
                 if (chunk.Kind == ChunkKind.Text)
                     Write(chunk.Text);

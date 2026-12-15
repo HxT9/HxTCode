@@ -81,7 +81,9 @@ public sealed class AgentRun(int id, string title, string task, CancellationToke
     {
         Action<ChatChunk>? watch;
         lock (gate) {
-            chunks.Add(chunk);
+            // What it's writing shows while it's watched; the call comes whole after.
+            if (chunk.Kind != ChunkKind.ToolWriting)
+                chunks.Add(chunk);
             watch = watcher;
         }
         watch?.Invoke(chunk);

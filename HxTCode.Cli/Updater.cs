@@ -28,7 +28,9 @@ internal static class Updater
 
         if (MsBuild() is { } msbuild) {
             output.WriteLine("HxTTui (native UI library)...");
+            // SolutionDir: built alone, it would go to its own folder, not the one HxTCode.Tui takes it from.
             if (await Run(msbuild, [Path.Combine(repo, "HxTTui", "HxTTui.vcxproj"), $"-p:Configuration={configuration}", $"-p:Platform={platform}",
+                    $"-p:SolutionDir={repo}{Path.DirectorySeparatorChar}",
                     "-nologo", "-v:m", "-clp:ErrorsOnly;NoSummary"], repo) != 0) {
                 output.WriteLine("HxTTui: the build failed, nothing changed.");
                 return 1;
@@ -46,7 +48,7 @@ internal static class Updater
                 return 1;
             }
             int changed = Swap(staging, target);
-            output.WriteLine(changed == 0 ? $"{project}: already up to date." : $"{project}: {changed} files updated.");
+            output.WriteLine(changed == 0 ? $"{project}: already up to date." : $"{project}: {changed} {(changed == 1 ? "file" : "files")} updated.");
         }
         output.WriteLine("Done. HxTCode windows and the server that are running keep the old version until they start again.");
         return 0;

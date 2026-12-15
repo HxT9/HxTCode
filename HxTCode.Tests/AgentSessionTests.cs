@@ -70,6 +70,8 @@ public sealed class AgentSessionTests : IDisposable
         agent.Send("second");
 
         await Next<Compacted>();
+        // The summary showed while it was written.
+        Assert.Contains(Events().OfType<SummaryWriting>(), w => w.Piece == "the summary");
         await TestCommands.Until(() => fake.Calls.Count == 3);
         Assert.StartsWith(Compaction.Header, fake.Calls[2][^1].Content);
     }

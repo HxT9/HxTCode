@@ -40,6 +40,7 @@ public class SessionJsonTests
         new ShellEnded(),
         new FolderChanged("C:\\p"),
         new Compacted("summary"),
+        new SummaryWriting("## Goals"),
         new TodosChanged([new TodoItem("do it", TodoStatus.InProgress)], true),
         new PlanModeChanged(true),
         new QuestionAsked(3, "Run this command?", ["Yes", "No"], new QuestionDetails("Run", "C:\\p", [new DetailLine("$ ls", Tone.Command)]), "plan"),

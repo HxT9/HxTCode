@@ -72,6 +72,9 @@ public:
     int flex = 1;
     // With FitContent: gives up rows when the column is too short, so the panels after it still fit.
     bool shrinks = false;
+    // > 0: a fitted or measured height (in a column) is at most this many rows. A text view that
+    // gets fewer rows than its text scrolls.
+    int maxSize = 0;
     // Moves on the background, under the content (it animates while on). See Effects.h.
     Effect effect = Effect::None;
     bool border = false;
@@ -136,6 +139,8 @@ protected:
     std::vector<int> childSizes(int total, int cross, bool* overflow = nullptr) const;
     // Height a child takes in a column: fixed, fitted or measured.
     static int stackedHeight(const Panel& child, int width);
+    // measure(), held to maxSize.
+    int cappedMeasure(int width) const;
     // Rows the frame (border, header...) takes around the content at `width`.
     int frameHeight(int width) const;
     int contentWidth(int width) const;
@@ -188,6 +193,9 @@ public:
     int measure(int width) const override;
 
     // Mouse selection is the Ui's (it spans panels); a click without a drag on a link raises Link.
+
+    // On (the default): shows the end, and new text keeps it there. Off: starts at the top.
+    void setFollowTail(bool on) { followTail = on; if (!on) scroll = 0; }
 
     // Wrapped lines at the current width.
     int lineCount() const { return static_cast<int>(rendered(contentRect().width).lines.size()); }

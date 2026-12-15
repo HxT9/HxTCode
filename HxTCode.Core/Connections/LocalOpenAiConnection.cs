@@ -128,7 +128,8 @@ public class LocalOpenAiConnection : IOpenAiConnection
                 foreach (ChatChunk chunk in tags.Feed(delta.Content))
                     yield return chunk;
             if (delta.ToolCalls != null)
-                calls.Feed(delta.ToolCalls);
+                foreach (ChatChunk writing in calls.Feed(delta.ToolCalls))
+                    yield return writing;
             if (stats != null)
                 yield return ChatChunk.Usage(stats);
         }

@@ -31,6 +31,7 @@ namespace HxTCode.Agent;
 [JsonDerivedType(typeof(ShellEnded), "shellEnded")]
 [JsonDerivedType(typeof(FolderChanged), "folderChanged")]
 [JsonDerivedType(typeof(Compacted), "compacted")]
+[JsonDerivedType(typeof(SummaryWriting), "summary-writing")]
 [JsonDerivedType(typeof(TodosChanged), "todosChanged")]
 [JsonDerivedType(typeof(PlanModeChanged), "planModeChanged")]
 [JsonDerivedType(typeof(QuestionAsked), "questionAsked")]
@@ -105,6 +106,46 @@ public sealed record FolderChanged(string Folder) : SessionEvent;
 
 // /compact (or auto-compact) done: the summary the model goes on from.
 public sealed record Compacted(string Summary) : SessionEvent;
+
+// A piece of the summary while the model writes it (before Compacted, or a stop or an error).
+public sealed record SummaryWriting(string Piece) : SessionEvent;
+
+// A session's kept events. The pieces of what the model is writing (a tool call, a summary) stay only
+// until what they make comes whole: a UI that attaches later gets that, not every piece again.
+public sealed class EventLog
+{
+    private readonly List<SessionEvent> events = [];
+    // Where the first piece still kept is (-1: none).
+    private int writingFrom = -1;
+
+    public IReadOnlyList<SessionEvent> All => events;
+
+    public static bool Writing(SessionEvent e) => e is SummaryWriting or AnswerChunk { Chunk.Kind: ChunkKind.ToolWriting };
+
+    private static bool EndsWriting(SessionEvent e) =>
+        e is Compacted or AnswerEnded or Working { Label: null } or AnswerChunk { Chunk.Kind: ChunkKind.ToolCall };
+
+    public void Add(SessionEvent e)
+    {
+        if (writingFrom >= 0 && EndsWriting(e)) {
+            int kept = writingFrom;
+            for (int i = writingFrom; i < events.Count; ++i)
+                if (!Writing(events[i]))
+                    events[kept++] = events[i];
+            events.RemoveRange(kept, events.Count - kept);
+            writingFrom = -1;
+        }
+        if (writingFrom < 0 && Writing(e))
+            writingFrom = events.Count;
+        events.Add(e);
+    }
+
+    public void Clear()
+    {
+        events.Clear();
+        writingFrom = -1;
+    }
+}
 
 public sealed record TodosChanged(IReadOnlyList<TodoItem> Items, bool TurnOver) : SessionEvent;
 

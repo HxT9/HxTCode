@@ -17,6 +17,8 @@ internal interface IReplyView
     void EndTool(ToolCall call, ToolResult result);
     // How a long tool (a subagent) is getting on, while it runs.
     void ToolStatus(ToolCall call, string status);
+    // A piece of a tool call the model is writing (`call` has its name); BeginTool follows with the whole call.
+    void ToolWriting(ToolCall call, string piece);
 }
 
 // Turns a streamed reply into pieces in the order they came: every thinking phase gets its own box,
@@ -38,6 +40,11 @@ internal sealed class ReplyStream(IReplyView view, TimeProvider? time = null)
         if (chunk is { Kind: ChunkKind.ToolStatus, Call: { } running }) {
             // Subagents report while other things show: it doesn't end the piece being filled.
             view.ToolStatus(running, chunk.Text);
+            return;
+        }
+        if (chunk is { Kind: ChunkKind.ToolWriting, Call: { } writing }) {
+            Close();
+            view.ToolWriting(writing, chunk.Text);
             return;
         }
         if (chunk.Call is { } call && chunk.Kind is ChunkKind.ToolCall or ChunkKind.ToolResult) {

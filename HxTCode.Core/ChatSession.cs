@@ -359,7 +359,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
     // the history through Added). The request is the last one with the ask after it, so the engine's
     // cache is used; tool calls in the answer are ignored. `focus` says what to keep most. Stopped or
     // failed, the history stays as it was. Returns the summary.
-    public async Task<string> CompactAsync(IConnection connection, string? focus = null, CancellationToken cancel = default)
+    // `writing` gets the summary's pieces as they come.
+    public async Task<string> CompactAsync(IConnection connection, string? focus = null, CancellationToken cancel = default,
+        Action<string>? writing = null)
     {
         var summary = new StringBuilder();
         ChatStats? live = null;
@@ -369,8 +371,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     live = stats;
                     UsageChanged?.Invoke(Usage.Plus(stats, live: true));
                 }
-                else if (chunk.Kind == ChunkKind.Text)
+                else if (chunk.Kind == ChunkKind.Text) {
                     summary.Append(chunk.Text);
+                    writing?.Invoke(chunk.Text);
+                }
             }
         }
         finally {

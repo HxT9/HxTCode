@@ -296,8 +296,11 @@ public class LocalOpenAiConnectionTests
         await foreach (ChatChunk chunk in Connect(handler).ChatAsync([new(ChatRole.User, "hi")]))
             chunks.Add(chunk);
 
-        Assert.Equal([ChunkKind.Text, ChunkKind.ToolCall], chunks.Select(c => c.Kind));
-        Assert.Equal(new ToolCall("c9", "glob", "{\"pattern\":\"*.cs\"}"), chunks[1].Call);
+        // What the model writes shows as it comes, then the whole call.
+        Assert.Equal([ChunkKind.Text, ChunkKind.ToolWriting, ChunkKind.ToolWriting, ChunkKind.ToolCall], chunks.Select(c => c.Kind));
+        Assert.Equal(["{\"pattern\":", "\"*.cs\"}"], chunks.Where(c => c.Kind == ChunkKind.ToolWriting).Select(c => c.Text));
+        Assert.All(chunks.Where(c => c.Kind == ChunkKind.ToolWriting), c => Assert.Equal("glob", c.Call!.Name));
+        Assert.Equal(new ToolCall("c9", "glob", "{\"pattern\":\"*.cs\"}"), chunks[3].Call);
     }
 
     [Fact]

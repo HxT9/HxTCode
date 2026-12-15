@@ -459,6 +459,73 @@ public:
         Assert::IsFalse(tool.expanded());
     }
 
+    // Boxed and open: the content sits in a rounded frame, indented under the title; closed, one row.
+    TEST_METHOD(BoxedPutsTheContentInAFrame)
+    {
+        Ui ui;
+        ui.resize(20, 8);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->boxed = true;
+        tool->title = U"edit";
+        ui.create<TextView>(tool->id())->setText("line");
+        ui.render();
+        Assert::AreEqual(1, tool->rect().height);
+
+        tool->setExpanded(true);
+        ui.markDirty();
+        ui.render();
+
+        Assert::AreEqual(4, tool->rect().height);
+        Assert::AreEqual<uint32_t>(0x256D, ui.screen().at(2, 1).ch);
+        Assert::AreEqual<uint32_t>(0x2502, ui.screen().at(2, 2).ch);
+        Assert::AreEqual<uint32_t>(0x2502, ui.screen().at(19, 2).ch);
+        Assert::AreEqual<uint32_t>(0x2570, ui.screen().at(2, 3).ch);
+        Assert::AreEqual(std::u32string(U"line"), ui.screen().row(2).substr(4, 4));
+    }
+
+    // A text with more lines than its max: that many rows, and it scrolls inside.
+    TEST_METHOD(MaxSizeHoldsATextToItsRows)
+    {
+        Ui ui;
+        ui.resize(20, 20);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->setExpanded(true);
+        TextView* output = ui.create<TextView>(tool->id());
+        output->maxSize = 3;
+        output->setText("1\n2\n3\n4\n5\n6");
+        ui.render();
+
+        Assert::AreEqual(3, output->rect().height);
+        Assert::AreEqual(4, tool->rect().height);
+
+        output->setText("1\n2");
+        ui.markDirty();
+        ui.render();
+        Assert::AreEqual(2, output->rect().height);
+    }
+
+    // Measured, not fixed: a narrower window wraps it to more rows.
+    TEST_METHOD(AFittedTextFollowsTheWidth)
+    {
+        Ui ui;
+        ui.resize(40, 20);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        Expander* tool = ui.create<Expander>(scroll->id());
+        tool->setExpanded(true);
+        TextView* output = ui.create<TextView>(tool->id());
+        output->maxSize = 10;
+        output->setText("one two three four");
+        ui.render();
+        Assert::AreEqual(1, output->rect().height);
+
+        ui.resize(14, 20);
+        ui.render();
+
+        Assert::IsTrue(output->rect().height > 1);
+    }
+
     TEST_METHOD(HiddenChildrenAreSkippedByTab)
     {
         Ui ui;

@@ -19,6 +19,7 @@ public class ReplyStreamTests
         public void BeginTool(ToolCall call, string title) => Calls.Add($"tool{{{call.Id}:{title}");
         public void EndTool(ToolCall call, ToolResult result) => Calls.Add($"}}{call.Id}:{result.Summary}");
         public void ToolStatus(ToolCall call, string status) => Calls.Add($"~{call.Id}:{status}");
+        public void ToolWriting(ToolCall call, string piece) => Calls.Add($"w:{call.Name}:{piece}");
     }
 
     private sealed class ManualTime : TimeProvider

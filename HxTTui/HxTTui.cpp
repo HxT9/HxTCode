@@ -403,6 +403,20 @@ void HxTTui_set_direction(HxTTuiApp* app, long panel, HxTTuiDirection direction)
 	}
 }
 
+void HxTTui_set_max_size(HxTTuiApp* app, long panel, int rows) {
+	if (Panel* p = findAs<Panel>(app, panel)) {
+		p->maxSize = std::max(0, rows);
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_text_follow_tail(HxTTuiApp* app, long view, int follow) {
+	if (TextView* text = findAs<TextView>(app, view)) {
+		text->setFollowTail(follow != 0);
+		app->ui.markDirty();
+	}
+}
+
 void HxTTui_set_size(HxTTuiApp* app, long panel, int fixed, int flex) {
 	if (Panel* p = findAs<Panel>(app, panel)) {
 		p->fixedSize = fixed > 0 ? fixed : fixed == HXTTUI_SIZE_FIT ? Panel::FitContent : 0;
@@ -651,6 +665,13 @@ void HxTTui_expander_set_expanded(HxTTuiApp* app, long expander, int expanded) {
 void HxTTui_expander_set_mark_color(HxTTuiApp* app, long expander, int color) {
 	if (Expander* e = findAs<Expander>(app, expander)) {
 		e->markColor = color;
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_expander_set_boxed(HxTTuiApp* app, long expander, int boxed) {
+	if (Expander* e = findAs<Expander>(app, expander)) {
+		e->boxed = boxed != 0;
 		app->ui.markDirty();
 	}
 }

@@ -34,7 +34,9 @@ public sealed record PromptRead(int Processed, int Total);
 // Answer text, the model thinking out loud, a tool call, what a tool answered, the request's stats,
 // or an event that joined the turn, or a message the user typed while the answer ran, now joined in (Steer),
 // or how a long tool (a subagent) is getting on.
-public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats, Event, Steer, ToolStatus }
+// ToolWriting: a piece of a tool call's arguments while the model writes them (Call has its name);
+// the whole call comes after as a ToolCall.
+public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats, Event, Steer, ToolStatus, ToolWriting }
 
 // For a tool call, Text is a short title ("Read App.cs"); for a tool result, it is the tool's text;
 // for a tool status, a line about how it's going.
@@ -51,6 +53,9 @@ public readonly record struct ChatChunk(ChunkKind Kind, string Text, ToolCall? C
     public static ChatChunk Steered(string text) => new(ChunkKind.Steer, text);
 
     public static ChatChunk Status(ToolCall call, string text) => new(ChunkKind.ToolStatus, text, call);
+
+    // `call`: its id while it's written, its name, no arguments yet.
+    public static ChatChunk Writing(ToolCall call, string piece) => new(ChunkKind.ToolWriting, piece, call);
 }
 
 // Where the model lives. Settings keep one; the chat talks to it.

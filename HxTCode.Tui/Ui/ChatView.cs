@@ -300,7 +300,12 @@ internal sealed class ChatView : IDisposable
             agentChat?.View.ToolOutput(printed.CallId, printed.Piece);
             break;
         case Working work:
+            if (work.Label == null)
+                DropSummaryWriting();
             ShowWorking(work.Label);
+            break;
+        case SummaryWriting piece:
+            ShowSummaryWriting(piece.Piece);
             break;
         case WorkStarted:
             TurnStarted?.Invoke();
@@ -347,6 +352,7 @@ internal sealed class ChatView : IDisposable
             ShowWelcomeInfo();
             break;
         case Compacted compacted:
+            DropSummaryWriting();
             ShowCompacted(compacted.Summary);
             break;
         case TodosChanged todos:
@@ -753,6 +759,7 @@ internal sealed class ChatView : IDisposable
     {
         const int MostRows = 15;
         long card = Add(tui.Expander(Log, $"{AgentMark(news.State)} {news.Row}"), "");
+        tui.ExpanderBoxed(card);
         tui.ExpanderMarkColor(card, news.State == AgentState.Done ? palette.Shell : palette.Error);
         tui.SetFocusable(card, false);
         long box = tui.ScrollView(card);
@@ -809,10 +816,44 @@ internal sealed class ChatView : IDisposable
     // was stopped.
     public void Compact(string focus) => agent.Compact(focus);
 
+    // The summary while the model writes it: a folded box that fills as it comes, gone once it's done
+    // (the line where the memory starts over has it), stopped or failed.
+    private long summaryCard;
+    private long summaryText;
+    private int summaryLines;
+
+    private void ShowSummaryWriting(string piece)
+    {
+        if (summaryCard == 0) {
+            summaryCard = Add(tui.Expander(Log, ""), "");
+            tui.ExpanderBoxed(summaryCard);
+            tui.SetColors(summaryCard, palette.Dim, Colors.Default);
+            tui.ExpanderMarkColor(summaryCard, palette.Dim);
+            tui.SetFocusable(summaryCard, false);
+            summaryText = tui.TextView(summaryCard);
+            tui.SetFocusable(summaryText, false);
+            tui.SetMaxSize(summaryText, BoxRows);
+            summaryLines = 1;
+        }
+        summaryLines += piece.Count(c => c == '\n');
+        tui.AppendStyled(summaryText, piece, palette.Dim);
+        tui.SetTitle(summaryCard, $"✎ Writing the summary · {ReadFileTool.Plural(summaryLines, "line")}");
+    }
+
+    private void DropSummaryWriting()
+    {
+        if (summaryCard == 0)
+            return;
+        tui.Destroy(summaryCard);
+        items.Remove(summaryCard);
+        summaryCard = summaryText = 0;
+    }
+
     // A line across the chat where the model's memory starts over; the summary folds out of it.
     private void ShowCompacted(string summary)
     {
         long divider = Add(tui.Expander(Log, "── Conversation compacted · summary ──"), "");
+        tui.ExpanderBoxed(divider);
         tui.SetColors(divider, palette.Dim, Colors.Default);
         tui.ExpanderMarkColor(divider, palette.Dim);
         tui.SetFocusable(divider, false);
@@ -1025,16 +1066,19 @@ internal sealed class ChatView : IDisposable
         tui.AppendStyled(line, "$ " + command, palette.Shell, attrs: 1);
         long output = tui.TextView(message);
         tui.SetFocusable(output, false);
+        // No rows until there's output; then as many as it has (wrapped at the width now), up to OutputRows.
         tui.SetSize(output, 0);
+        tui.SetMaxSize(output, OutputRows);
         return new ShellBox(message, output);
     }
 
     // Lines into the box, which grows up to OutputRows.
     private void AppendLines(ShellBox box, string lines, int color, int attrs = 0)
     {
+        if (box.Lines == 0)
+            tui.SetSize(box.Output, 0, 1);
         tui.AppendStyled(box.Output, (box.Lines > 0 ? "\n" : "") + lines, color, attrs);
         box.Lines += lines.Split('\n').Length;
-        tui.SetSize(box.Output, Math.Min(box.Lines, OutputRows));
     }
 
     // Rows a command's output box takes at most; past that it scrolls.
@@ -1088,12 +1132,14 @@ internal sealed class ChatView : IDisposable
             Next(Piece.Block);
             // All gray: thinking is background, the answer stands out.
             thinking = tui.Expander(message, "Thinking...");
+            tui.ExpanderBoxed(thinking);
             tui.SetColors(thinking, palette.Dim, Colors.Default);
             tui.ExpanderMarkColor(thinking, palette.Dim);
             // Blocks open with a click on the arrow; the focus stays in the prompt.
             tui.SetFocusable(thinking, false);
             thoughts = tui.TextView(thinking);
             tui.SetFocusable(thoughts, false);
+            tui.SetMaxSize(thoughts, BoxRows);
         }
 
         public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, palette.Dim, Italic);
@@ -1168,8 +1214,10 @@ internal sealed class ChatView : IDisposable
                 return;
             }
             group = null;
+            DropWriting();
             Next(Piece.Block);
             long card = tui.Expander(message, "… " + title);
+            tui.ExpanderBoxed(card);
             tui.ExpanderMarkColor(card, palette.User);
             tui.SetFocusable(card, false);
             string? command = ForegroundCommand(call);
@@ -1183,6 +1231,7 @@ internal sealed class ChatView : IDisposable
                 }
                 tools[call.Id].Output = tui.TextView(card);
                 tui.SetFocusable(tools[call.Id].Output, false);
+                tui.SetMaxSize(tools[call.Id].Output, PreviewLines);
                 tui.AppendStyled(tools[call.Id].Output, "… waiting for the result", palette.Dim, Dim);
                 return;
             }
@@ -1195,19 +1244,25 @@ internal sealed class ChatView : IDisposable
             tui.AppendStyled(line, "$ " + command.ReplaceLineEndings(" ⏎ "), palette.Shell);
             tools[call.Id].Output = tui.TextView(card);
             tui.SetFocusable(tools[call.Id].Output, false);
+            // No rows until there's output (FitOutput).
             tui.SetSize(tools[call.Id].Output, 0);
+            tui.SetMaxSize(tools[call.Id].Output, OutputRows);
             tools[call.Id].Hint = BackgroundHint(tui, card, palette);
         }
 
         private void Join(ToolCall call, string title)
         {
             if (group == null) {
+                DropWriting();
                 Next(Piece.Block);
                 long card = tui.Expander(message, "");
+                tui.ExpanderBoxed(card);
                 tui.ExpanderMarkColor(card, palette.User);
                 tui.SetFocusable(card, false);
                 long lines = tui.TextView(card);
                 tui.SetFocusable(lines, false);
+                // Many calls: a box that scrolls, the newest at the bottom.
+                tui.SetMaxSize(lines, BoxRows);
                 group = new Group(card, lines);
             }
             group.Calls.Add(new Looked(call.Id, call.Name, title));
@@ -1283,7 +1338,8 @@ internal sealed class ChatView : IDisposable
             }
         }
 
-        private void FitOutput(Card card, int lines) => tui.SetSize(card.Output, Math.Clamp(lines, 1, OutputRows));
+        // The output's rows: as many as it has at the width now (it follows a resize), up to OutputRows.
+        private void FitOutput(Card card) => tui.SetSize(card.Output, 0, 1);
 
         public void ToolOutput(string id, string piece)
         {
@@ -1305,7 +1361,7 @@ internal sealed class ChatView : IDisposable
             tui.AppendStyled(card.Output, (card.Shown > 0 ? "\n" : "") + text, palette.Dim);
             card.Shown += piece.Length;
             if (card.Command)
-                FitOutput(card, card.Lines);
+                FitOutput(card);
         }
 
         public void EndTool(ToolCall call, ToolResult result)
@@ -1333,7 +1389,7 @@ internal sealed class ChatView : IDisposable
             if (card.Command) {
                 string text = result.Ok ? "(no output)" : result.Text.TrimEnd('\n');
                 tui.AppendStyled(card.Output, text, result.Ok ? palette.Dim : palette.Error);
-                FitOutput(card, text.Split('\n').Length);
+                FitOutput(card);
                 return;
             }
             long output = card.Output;
@@ -1344,8 +1400,11 @@ internal sealed class ChatView : IDisposable
             else
                 tui.SetText(output, "");
             // A change made: open on its diff, in color.
+            // Its start shows first; more scroll.
+            tui.FollowTail(output, false);
             if (result.Ok && ToolCards.ShowsDiff(card.Tool)) {
-                var lines = ToolCards.Diff(result.Text, ToolCards.DiffRows(card.Tool));
+                tui.SetMaxSize(output, ToolCards.DiffRows(card.Tool));
+                var lines = ToolCards.Diff(result.Text, LineDiff.MaxLines);
                 for (int i = 0; i < lines.Count; ++i) {
                     var (line, kind) = lines[i];
                     tui.AppendStyled(output, (i > 0 ? "\n" : "") + line, kind switch {
@@ -1362,9 +1421,52 @@ internal sealed class ChatView : IDisposable
             tui.AppendStyled(output, Preview(result.Text), result.Ok ? palette.Dim : palette.Error);
         }
 
+        // What the model is writing for a tool call, by the id it has while it's written: a folded box
+        // that fills as it comes, gone once the call is whole (its own card takes over).
+        private sealed class Written(long view, long text)
+        {
+            public long View { get; } = view;
+            public long Text { get; } = text;
+            public string Name { get; set; } = "";
+            public int Chars { get; set; }
+            public ToolCards.Unescaper Unescaper { get; } = new();
+        }
+
+        private readonly Dictionary<string, Written> writing = [];
+
+        public void ToolWriting(ToolCall call, string piece)
+        {
+            if (!writing.TryGetValue(call.Id, out Written? written)) {
+                group = null;
+                Next(Piece.Block);
+                long card = tui.Expander(message, "");
+                tui.ExpanderBoxed(card);
+                tui.SetColors(card, palette.Dim, Colors.Default);
+                tui.ExpanderMarkColor(card, palette.Dim);
+                tui.SetFocusable(card, false);
+                long text = tui.TextView(card);
+                tui.SetFocusable(text, false);
+                tui.SetMaxSize(text, BoxRows);
+                writing[call.Id] = written = new Written(card, text);
+            }
+            if (call.Name.Length > 0)
+                written.Name = call.Name;
+            written.Chars += piece.Length;
+            tui.AppendStyled(written.Text, written.Unescaper.Feed(piece), palette.Dim);
+            tui.SetTitle(written.View, $"✎ Writing {(written.Name.Length > 0 ? written.Name : "a tool call")} · {written.Chars} characters");
+        }
+
+        private void DropWriting()
+        {
+            foreach (Written written in writing.Values)
+                tui.Destroy(written.View);
+            writing.Clear();
+        }
+
         // The answer was stopped: tools still running (or waiting for an OK) say so.
         public void StopTools()
         {
+            DropWriting();
             foreach (Card card in tools.Values) {
                 if (card.Hint != 0)
                     tui.Destroy(card.Hint);
@@ -1405,6 +1507,8 @@ internal sealed class ChatView : IDisposable
     }
 
     private const int PreviewLines = 20;
+    // Rows a box of lines (thinking, reads in a row, what the model writes) takes before it scrolls.
+    private const int BoxRows = 12;
 
     // Monitor events then wait for the user's next message, so they don't start the model again at once.
     public void Stop() => agent.Stop();

@@ -256,6 +256,12 @@ extern "C" {
 	// For a HXTTUI_SIZE_FIT panel: when the column is too short it gives up rows (and scrolls, if it's a
 	// scroll view) instead of pushing the panels after it off screen.
 	HXTTUI_API void HxTTui_set_shrink(HxTTuiApp* app, long panel, int enabled);
+	// rows > 0: a fitted or measured height (in a column) is at most `rows`; a text view with more
+	// lines than that scrolls. 0: no limit.
+	HXTTUI_API void HxTTui_set_max_size(HxTTuiApp* app, long panel, int rows);
+	// A text view taller than its rows: 1 shows its end, and new text keeps it there (the default);
+	// 0 starts it at the top.
+	HXTTUI_API void HxTTui_text_follow_tail(HxTTuiApp* app, long view, int follow);
 	// A night sky behind the panel: dim stars that fade in and out, drawn under its content.
 	// Same as HxTTui_set_effect with HXTTUI_EFFECT_STARS (or NONE).
 	HXTTUI_API void HxTTui_set_stars(HxTTuiApp* app, long panel, int enabled);
@@ -332,6 +338,8 @@ extern "C" {
 	HXTTUI_API int HxTTui_expander_get_expanded(HxTTuiApp* app, long expander);
 	// The fold arrow's color (0xRRGGBB). The title takes HxTTui_set_colors. Only the arrow toggles on a click.
 	HXTTUI_API void HxTTui_expander_set_mark_color(HxTTuiApp* app, long expander, int color);
+	// Open, the content sits in a rounded frame, indented under the title.
+	HXTTUI_API void HxTTui_expander_set_boxed(HxTTuiApp* app, long expander, int boxed);
 
 	// Choice list: options picked one (`multi` 0, radio buttons) or many (`multi` 1, checkboxes).
 	// Enter, Space or a number checks an option and raises HXTTUI_EVENT_SELECT. HxTTui_get_text /

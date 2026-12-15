@@ -147,6 +147,15 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_theme_color")]
     public static partial void SetThemeColor(nint app, int role, int color);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_set_max_size")]
+    public static partial void SetMaxSize(nint app, CLong panel, int rows);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_text_follow_tail")]
+    public static partial void TextFollowTail(nint app, CLong view, int follow);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_boxed")]
+    public static partial void ExpanderSetBoxed(nint app, CLong expander, int boxed);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_shrink")]
     public static partial void SetShrink(nint app, CLong panel, int enabled);
 

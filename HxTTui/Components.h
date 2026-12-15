@@ -75,6 +75,8 @@ public:
 
     // The fold arrow's color; the title uses the panel's style.
     Color markColor = Theme::Mark;
+    // Open, the content sits in a rounded frame, indented under the title.
+    bool boxed = false;
 
     bool expanded() const { return open; }
     // Emits Toggle into `out` when the state changes and `out` is given.

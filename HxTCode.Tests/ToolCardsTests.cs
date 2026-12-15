@@ -25,7 +25,19 @@ public class ToolCardsTests
     {
         const string result = "Changed src/a.cs:\n@@ line 3\n  same\n- old\n+ new\n";
 
-        Assert.Equal([("@@ line 3", '@'), ("  same", ' '), ("- old", '-'), ("+ new", '+')], ToolCards.Diff(result, 10));
+        Assert.Equal([("  ⋯", '@'), ("3   same", ' '), ("4 - old", '-'), ("4 + new", '+')], ToolCards.Diff(result, 10));
+    }
+
+    // Each line its number: kept and added ones the new text's, removed ones the old text's.
+    [Fact]
+    public void DiffLinesHaveTheirNumbers()
+    {
+        const string result = "Changed a.cs:\n@@ line 9\n  a\n+ b\n+ c\n  d\n@@ line 20\n- e\n- f\n+ g\n  h\n";
+
+        Assert.Equal([
+            ("   ⋯", '@'), (" 9   a", ' '), ("10 + b", '+'), ("11 + c", '+'), ("12   d", ' '),
+            ("   ⋯", '@'), ("18 - e", '-'), ("19 - f", '-'), ("20 + g", '+'), ("21   h", ' '),
+        ], ToolCards.Diff(result, 50));
     }
 
     [Fact]
@@ -36,7 +48,7 @@ public class ToolCardsTests
         var lines = ToolCards.Diff(result, 10);
 
         Assert.Equal(11, lines.Count);
-        Assert.Equal(("+ line 9", '+'), lines[9]);
+        Assert.Equal(("9 + line 9", '+'), lines[9]);
         Assert.Equal(("… +3 lines", '…'), lines[10]);
     }
 
