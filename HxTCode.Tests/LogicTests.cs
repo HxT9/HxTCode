@@ -118,7 +118,7 @@ public class ChatSessionTests
     }
 
     [Fact]
-    public async Task ThinkingIsStreamedButNotKept()
+    public async Task ThinkingIsStreamedAndGoesWithItsMessage()
     {
         var session = new ChatSession();
         var thoughts = new System.Text.StringBuilder();
@@ -127,7 +127,7 @@ public class ChatSessionTests
         Assert.Equal("Hi", await Streams.Collect(session.SendAsync(connection, "hello"), thoughts));
 
         Assert.Equal("let me think", thoughts.ToString());
-        Assert.Equal([new(ChatRole.User, "hello"), new(ChatRole.Assistant, "Hi")], session.Messages);
+        Assert.Equal([new(ChatRole.User, "hello"), new(ChatRole.Assistant, "Hi", Reasoning: "let me think")], session.Messages);
     }
 
     // Regression: stopped while it only thought, the prompt was dropped (the model never saw it, and
@@ -146,7 +146,7 @@ public class ChatSessionTests
                 cancel.Cancel();
         });
 
-        Assert.Equal([new(ChatRole.User, "hi"), new(ChatRole.Assistant, ChatSession.StoppedBeforeAnswering)], session.Messages);
+        Assert.Equal([new(ChatRole.User, "hi"), new(ChatRole.Assistant, ChatSession.StoppedBeforeAnswering, Reasoning: "hmm")], session.Messages);
         Assert.Equal(2, added.Count);
         // What it thought stays on screen (and in the saved session).
         Assert.Equal("hmm", added[1].Thinking);

@@ -170,6 +170,8 @@ public class LocalOpenAiConnection : IOpenAiConnection
             }).ToArray());
         if (message.ToolCallId != null)
             json["tool_call_id"] = message.ToolCallId;
+        if (message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(message.Reasoning))
+            json["reasoning_content"] = message.Reasoning;
         return json;
     }
 

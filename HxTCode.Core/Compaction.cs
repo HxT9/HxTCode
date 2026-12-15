@@ -65,14 +65,15 @@ public static class Compaction
         return ask;
     }
 
-    // The messages the model sees: from the last compaction on.
+    // The messages the model sees: from the last compaction on, with the thinking they came with.
     public static IEnumerable<ChatMessage> ForModel(IReadOnlyList<SessionEntry> entries)
     {
         int start = 0;
         for (int i = 0; i < entries.Count; ++i)
             if (entries[i].Compacted)
                 start = i;
-        return entries.Skip(start).Select(e => e.Message);
+        return entries.Skip(start).Select(e => e.Message.Role == ChatRole.Assistant && !string.IsNullOrEmpty(e.Thinking)
+            ? e.Message with { Reasoning = e.Thinking } : e.Message);
     }
 
     // Rough tokens for a text, until the server counts again.

@@ -288,7 +288,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     thought += Stopwatch.GetElapsedTime(thinkingSince);
                     thinkingSince = 0;
                 }
-                turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString(), calls.Count > 0 ? calls.ToList() : null));
+                turn.Add(new ChatMessage(ChatRole.Assistant, answer.ToString(), calls.Count > 0 ? calls.ToList() : null,
+                    Reasoning: thinking.Length > 0 ? thinking.ToString() : null));
                 Answered();
                 Draft?.Invoke(Entry(turn.Count - 1));
                 answer.Clear();
@@ -377,7 +378,8 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 if (thinkingSince != 0)
                     thought += Stopwatch.GetElapsedTime(thinkingSince);
                 if (answer.Length > 0 || turn.Count == 0 || turn[^1].Role == ChatRole.User) {
-                    turn.Add(new ChatMessage(ChatRole.Assistant, answer.Length > 0 ? answer.ToString() : StoppedBeforeAnswering));
+                    turn.Add(new ChatMessage(ChatRole.Assistant, answer.Length > 0 ? answer.ToString() : StoppedBeforeAnswering,
+                        Reasoning: thinking.Length > 0 ? thinking.ToString() : null));
                     Answered();
                 }
                 AnswerUnrun(turn, "Not run: stopped by the user.");

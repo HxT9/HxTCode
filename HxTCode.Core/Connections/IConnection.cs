@@ -7,8 +7,10 @@ public enum ChatRole { System, User, Assistant, Tool }
 
 // An assistant message may ask for tools; a tool message answers one of those asks by its id.
 // A user message may carry pictures, read from disk each time it's sent.
+// An assistant message's Reasoning is the thinking it came with, sent back with it (the template keeps or
+// drops it). Not serialized: the session keeps it as the entry's Thinking.
 public sealed record ChatMessage(ChatRole Role, string Content, IReadOnlyList<ToolCall>? ToolCalls = null, string? ToolCallId = null,
-    IReadOnlyList<ChatImage>? Images = null);
+    IReadOnlyList<ChatImage>? Images = null, [property: System.Text.Json.Serialization.JsonIgnore] string? Reasoning = null);
 
 // A picture on disk and its type ("image/png").
 public sealed record ChatImage(string Path, string MediaType);
