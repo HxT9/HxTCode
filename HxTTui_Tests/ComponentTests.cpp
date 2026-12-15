@@ -1,4 +1,5 @@
 #include "TestHelpers.h"
+#include <chrono>
 #include "Components.h"
 #include "Ui.h"
 
@@ -1318,3 +1319,53 @@ public:
         Assert::AreEqual(3, choice.measure(30));
     }
 };
+
+TEST_CLASS(BigChatTests)
+{
+public:
+    // Regression: a long chat took ~400 ms a frame (each key typed in the prompt): the scroll view
+    // measured it at two widths each frame, and texts keep their wrapping for one, so the whole chat
+    // was wrapped twice. Measured as the last frame had it, it's ~10 ms (Debug).
+    TEST_METHOD(ARedrawOfABigChatIsQuick)
+    {
+        Ui ui;
+        ui.resize(180, 50);
+        ScrollView* log = ui.create<ScrollView>(Ui::RootId);
+        log->flex = 1;
+        std::string body;
+        for (int i = 0; i < 30; ++i)
+            body += "Some **markdown** text with `code` and words that wrap around the line at some point, line " + std::to_string(i) + "\n";
+        std::string output;
+        for (int i = 0; i < 300; ++i)
+            output += "output line " + std::to_string(i) + " with some more text\n";
+        for (int m = 0; m < 200; ++m) {
+            MessageView* message = ui.create<MessageView>(log->id());
+            for (int t = 0; t < 4; ++t) {
+                Expander* tool = ui.create<Expander>(message->id());
+                tool->boxed = true;
+                tool->title = U"tool";
+                tool->setExpanded(t == 0);
+                TextView* text = ui.create<TextView>(tool->id());
+                text->border = true;
+                text->scrollbar = true;
+                text->maxSize = 14;
+                text->setText(output);
+            }
+            message->setText(body);
+        }
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        prompt->fixedSize = 3;
+        ui.render();
+
+        auto start = std::chrono::steady_clock::now();
+        const int frames = 20;
+        for (int i = 0; i < frames; ++i) {
+            ui.markDirty();
+            ui.render();
+        }
+        double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / frames;
+        Logger::WriteMessage(("ms per redraw: " + std::to_string(ms) + "\n").c_str());
+        Assert::IsTrue(ms < 50, (L"ms per redraw: " + std::to_wstring(ms)).c_str());
+    }
+};
+

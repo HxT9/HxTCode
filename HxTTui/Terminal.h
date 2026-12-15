@@ -93,6 +93,9 @@ public:
     // Returns false after interrupt(), or on error (then failed() turns true).
     virtual bool readEvent(TerminalEvent& event, int timeoutMs = -1) = 0;
 
+    // An event is already read and waiting: readEvent returns it at once (the rest of a burst of keys).
+    virtual bool hasPending() { return false; }
+
     // Thread-safe: wakes a blocked readEvent, which then returns false.
     virtual void interrupt() = 0;
 

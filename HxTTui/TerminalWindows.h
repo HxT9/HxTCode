@@ -24,6 +24,7 @@ public:
     TerminalSize getSize() override;
 
     bool readEvent(TerminalEvent& event, int timeoutMs = -1) override;
+    bool hasPending() override { return !pending.empty(); }
     void interrupt() override;
 
     // Expects UTF-8, may contain VT escape sequences.

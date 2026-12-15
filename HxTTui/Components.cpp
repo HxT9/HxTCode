@@ -51,12 +51,19 @@ void ScrollView::layout(const Rect& r)
         return total;
     };
 
+    // The scrollbar takes a column, which may wrap some text onto more rows. Measured first as the last
+    // frame had it, so a steady chat is measured (and its texts wrapped) at one width only: texts keep
+    // their wrapping for one width, and two would wrap the whole chat twice on every frame.
     std::vector<int> heights;
-    totalHeight = measureChildren(inner.width, heights);
-    // The scrollbar takes a column, which may wrap some text onto more rows.
-    scrollbar = totalHeight > inner.height && inner.width > 1;
-    if (scrollbar)
+    bool bar = scrollbar && inner.width > 1;
+    totalHeight = measureChildren(bar ? inner.width - 1 : inner.width, heights);
+    // Narrower wraps to at least as many rows: what fits with the bar's column fits without it.
+    bool needed = totalHeight > inner.height && inner.width > 1;
+    if (bar && !needed)
+        totalHeight = measureChildren(inner.width, heights);
+    else if (!bar && needed)
         totalHeight = measureChildren(inner.width - 1, heights);
+    scrollbar = needed;
 
     scroll = followTail ? maxScroll() : std::clamp(scroll, 0, maxScroll());
 

@@ -233,19 +233,30 @@ int HxTTui_run(HxTTuiApp* app) {
 			}
 		}
 		else {
-			events.clear();
-			app->ui.dispatch(source, events);
-			for (const UiEvent& uiEvent : events) {
-				if (uiEvent.kind == UiEvent::Kind::Copy)
-					app->terminal->setClipboard(uiEvent.text);
-				HxTTuiEvent event = toPublicEvent(uiEvent);
-				if (app->callback)
-					app->callback(&event, app->userData);
-			}
+			// Keys already waiting (a paste on one line comes as a key each) are all handled before the
+			// screen is drawn: a frame per key made a paste crawl in. Drawn at least every BurstMs.
+			constexpr int64_t BurstMs = 50;
+			int64_t start = nowMs();
+			while (true) {
+				events.clear();
+				app->ui.dispatch(source, events);
+				for (const UiEvent& uiEvent : events) {
+					if (uiEvent.kind == UiEvent::Kind::Copy)
+						app->terminal->setClipboard(uiEvent.text);
+					HxTTuiEvent event = toPublicEvent(uiEvent);
+					if (app->callback)
+						app->callback(&event, app->userData);
+				}
 
-			// The window is going away: Windows kills us a few seconds after the close event.
-			if (source.type == TerminalEventType::Quit)
-				app->running = false;
+				// The window is going away: Windows kills us a few seconds after the close event.
+				if (source.type == TerminalEventType::Quit)
+					app->running = false;
+				if (!app->running || !app->terminal->hasPending() || nowMs() - start >= BurstMs)
+					break;
+				runPosts(app);
+				if (!app->terminal->readEvent(source, 0))
+					break;
+			}
 		}
 
 		runPosts(app);

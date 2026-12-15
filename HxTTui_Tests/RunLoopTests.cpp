@@ -14,12 +14,16 @@ namespace {
     struct FakeTerminal : Terminal {
         std::vector<std::function<bool(FakeTerminal&, TerminalEvent&)>> steps;
         int reads = 0;
+        // Steps that are already waiting (a burst of keys), so hasPending says so.
+        int waiting = 0;
+        int writes = 0;
+        bool hasPending() override { return waiting > 0 && reads < static_cast<int>(steps.size()); }
 
         bool initialize() override { return true; }
         void shutdown() override {}
         TerminalSize getSize() override { return { 20, 5 }; }
         void interrupt() override {}
-        void writeOutput(const std::string&) override {}
+        void writeOutput(const std::string&) override { ++writes; }
         void setClipboard(const std::string&) override {}
 
         bool readEvent(TerminalEvent& event, int) override
@@ -28,6 +32,8 @@ namespace {
                 event = { TerminalEventType::Quit };
                 return true;
             }
+            if (waiting > 0 && reads > 0)
+                --waiting;
             return steps[reads++](*this, event);
         }
 
@@ -71,6 +77,28 @@ public:
 
         Assert::AreEqual(-1, HxTTui_run(run.app));
         Assert::AreEqual(1, run.terminal->reads);
+    }
+
+    // Regression: a paste on one line comes as one key each, and every key drew the whole screen; with
+    // a big chat that made a paste crawl in. Keys already waiting are all handled, then drawn once.
+    TEST_METHOD(KeysAlreadyWaitingAreDrawnOnce)
+    {
+        Run run;
+        long area = HxTTui_text_area_create(run.app, HxTTui_root(run.app));
+        HxTTui_set_focus(run.app, area);
+        auto key = [](char32_t c) {
+            return [c](FakeTerminal&, TerminalEvent& e) { e = { TerminalEventType::Key, static_cast<int>(c) }; return true; };
+        };
+        run.terminal->steps = { key(U'a'), key(U'b'), key(U'c'), key(U'd'), key(U'e') };
+        run.terminal->waiting = 4;
+
+        HxTTui_run(run.app);
+
+        char text[16] = {};
+        HxTTui_get_text(run.app, area, text, sizeof text);
+        Assert::AreEqual("abcde", text);
+        // The first frame, then one for the five keys (the quit after them may draw one more).
+        Assert::IsTrue(run.terminal->writes <= 3, std::to_wstring(run.terminal->writes).c_str());
     }
 
     TEST_METHOD(PostsRunOnTheLoop)
