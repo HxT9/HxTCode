@@ -76,6 +76,45 @@ public sealed class AgentSessionTests : IDisposable
         Assert.StartsWith(Compaction.Header, fake.Calls[2][^1].Content);
     }
 
+    // A long run of tool steps fills the context in the middle of one answer: it's compacted between
+    // two steps (the last request with the ask after it, so the cache is used), and the answer goes on
+    // from the summary.
+    [Fact]
+    public async Task AFullContextIsCompactedBetweenToolSteps()
+    {
+        File.WriteAllText(Path.Combine(temp.Root, "a.txt"), "hello");
+        var read = new ToolCall("r1", "read_file", "{\"path\":\"a.txt\"}");
+        var fake = new FakeConnection {
+            Script = [
+                [ChatChunk.ToolUse(read), ChatChunk.Usage(new ChatStats(900, 0, 100))],
+                [ChatChunk.Answer("the summary")],
+                [ChatChunk.Answer("done")],
+            ],
+        };
+        model = fake;
+        agent.ContextSize = 1000;
+
+        agent.Send("read it");
+        await Next<AnswerEnded>(e => Events().OfType<AnswerEnded>().Count() == 2);
+        await Idle();
+
+        Assert.Equal(3, fake.Calls.Count);
+        // The summary's request: the first one, the tool's result, then the ask.
+        Assert.Equal(fake.Calls[0].Select(m => m.Content), fake.Calls[1].Take(fake.Calls[0].Count).Select(m => m.Content));
+        Assert.Contains(fake.Calls[1], m => m.Role == ChatRole.Tool && m.Content.Contains("hello"));
+        Assert.Contains("Do not call any tools", fake.Calls[1][^1].Content);
+        // It goes on from the summary alone.
+        Assert.StartsWith(Compaction.Header, fake.Calls[2][^1].Content);
+        Assert.DoesNotContain(fake.Calls[2], m => m.Role == ChatRole.Tool);
+
+        List<SessionEvent> all = Events();
+        Assert.Contains(all.OfType<SummaryWriting>(), w => w.Piece == "the summary");
+        int compacted = all.IndexOf(Assert.Single(all.OfType<Compacted>()));
+        Assert.True(compacted < all.FindIndex(e => e is AnswerChunk { Chunk.Text: "done" }));
+        Assert.All(all.OfType<AnswerEnded>(), e => Assert.False(e.Stopped));
+        Assert.Single(all.OfType<WorkEnded>());
+    }
+
     [Fact]
     public async Task APromptIsAnsweredInEvents()
     {

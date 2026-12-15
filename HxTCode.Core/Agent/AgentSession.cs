@@ -233,6 +233,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
         _ = Task.Run(async () => {
             string? error = null;
             bool stopped = false;
+            bool compacting = false;
             try {
                 IAsyncEnumerable<ChatChunk> chunks;
                 if (prompt != null) {
@@ -243,8 +244,33 @@ public sealed class AgentSession : IAgentSession, IDisposable
                 }
                 else
                     chunks = talking.SendEventsAsync(talkTo, cancel.Token);
-                await foreach (ChatChunk chunk in chunks)
-                    Emit(new AnswerChunk(chunk));
+                await foreach (ChatChunk chunk in chunks) {
+                    switch (chunk.Kind) {
+                    // Compacted between two tool steps: the answer so far ends, the summary shows as it
+                    // does for /compact, and the answer goes on in a new one.
+                    case ChunkKind.Summary:
+                        if (!compacting)
+                            Emit(new Working("Compacting..."));
+                        compacting = true;
+                        Emit(new SummaryWriting(chunk.Text));
+                        break;
+                    case ChunkKind.Compacted:
+                        compacting = false;
+                        Emit(new AnswerEnded(false, null));
+                        Emit(new Compacted(chunk.Text));
+                        Emit(new AnswerStarted(ModelName(talkTo), false));
+                        Emit(new Working("Processing..."));
+                        break;
+                    case ChunkKind.CompactFailed:
+                        compacting = false;
+                        Notice("Couldn't compact: " + chunk.Text, Tone.Error, 5000);
+                        Emit(new Working("Processing..."));
+                        break;
+                    default:
+                        Emit(new AnswerChunk(chunk));
+                        break;
+                    }
+                }
             }
             catch (OperationCanceledException) when (cancel.IsCancellationRequested) {
                 stopped = true;
@@ -484,6 +510,7 @@ public sealed class AgentSession : IAgentSession, IDisposable
             mcp.Servers.Count > 0);
         var created = new ChatSession(tools, systemPrompt, new Checkpoints(store.CheckpointsFolder(id))) { Conversation = id };
         created.HistoryIndex = () => entries.Count;
+        created.CompactDue = usage => Compaction.Due(usage, ContextSize, AutoCompact);
         created.CheckpointFailed += error => Notice($"Couldn't save a checkpoint: {error}", Tone.Error, 4000);
         created.Added += entry => {
             Save(() => store.Append(id, entry));

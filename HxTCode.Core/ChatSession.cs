@@ -55,6 +55,10 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
 
     // Tokens so far; reported as each request goes (on the thread that runs SendAsync).
     public ChatUsage Usage { get; private set; } = ChatUsage.None;
+    // Asked between two tool steps of a turn, with the context use then: true compacts it there, and
+    // the turn goes on from the summary (Summary pieces, then Compacted with it; CompactFailed and
+    // it goes on as it was).
+    public Func<ChatUsage, bool>? CompactDue { get; set; }
     public event Action<ChatUsage>? UsageChanged;
 
     // Messages typed while a turn runs (steering), oldest first. Before each request of the turn they
@@ -193,6 +197,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         running = turn;
         // The first message's index in the saved history, once it joins it.
         int start = HistoryIndex?.Invoke() ?? messages.Count;
+        // turn[0] is the prompt (until a compaction between steps starts the turn over).
+        bool promptFirst = prompt != null;
+        bool compactFailed = false;
         void Changed(string full, byte[]? before) => Checkpoint(() => checkpoints?.Record(start, full, before));
         var answer = new StringBuilder();
         var calls = new List<ToolCall>();
@@ -207,7 +214,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
             var extra = shown.GetValueOrDefault(i);
             return new SessionEntry(turn[i], string.IsNullOrEmpty(extra.Thinking) ? null : extra.Thinking,
                 string.IsNullOrEmpty(extra.Thinking) ? 0 : extra.Seconds, extra.Result,
-                Typed: i == 0 && prompt != null && typed != prompt ? typed : null, Event: events.Contains(i));
+                Typed: i == 0 && promptFirst && typed != prompt ? typed : null, Event: events.Contains(i));
         }
         // The request running's stats, counted in Usage once it ends.
         ChatStats? live = null;
@@ -308,6 +315,56 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                     }
                     yield return done;
                 }
+                if (cancel.IsCancellationRequested || compactFailed || CompactDue == null)
+                    continue;
+                // The results just added count too: rough, until the next request counts them.
+                int results = turn.Skip(turn.Count - calls.Count).Sum(m => Compaction.Tokens(m.Content));
+                if (!CompactDue(Usage with { Context = Usage.Context + results }))
+                    continue;
+
+                // Compacted here: the request so far with the ask after it, so the engine's cache is used.
+                var summary = new StringBuilder();
+                string? failed = null;
+                await using (var pieces = Summarize(connection, Request([.. turn, new ChatMessage(ChatRole.User, Compaction.Ask(MidTurnFocus))]), cancel)
+                    .GetAsyncEnumerator(cancel)) {
+                    while (true) {
+                        try {
+                            if (!await pieces.MoveNextAsync())
+                                break;
+                        }
+                        catch (Exception e) when (e is not OperationCanceledException) {
+                            failed = e.Message;
+                            break;
+                        }
+                        summary.Append(pieces.Current);
+                        yield return new ChatChunk(ChunkKind.Summary, pieces.Current);
+                    }
+                }
+                cancel.ThrowIfCancellationRequested();
+                string text = summary.ToString().Trim();
+                if (failed != null || text.Length == 0) {
+                    compactFailed = true;
+                    yield return new ChatChunk(ChunkKind.CompactFailed, failed ?? "The model gave no summary.");
+                    continue;
+                }
+                // The turn so far joins the history; then the summary takes the history's place, and
+                // the turn starts over from it.
+                messages.AddRange(turn);
+                for (int i = 0; i < turn.Count; ++i)
+                    Added?.Invoke(Entry(i));
+                SessionEntry entry = SessionEntry.Compact(text);
+                messages.Clear();
+                messages.Add(entry.Message);
+                Usage = Usage with { Context = Compaction.Tokens((systemPrompt ?? "") + entry.Message.Content), Live = null };
+                UsageChanged?.Invoke(Usage);
+                Added?.Invoke(entry);
+                start += turn.Count + 1;
+                turn.Clear();
+                events.Clear();
+                shown.Clear();
+                delivered.Clear();
+                promptFirst = false;
+                yield return new ChatChunk(ChunkKind.Compacted, text);
             }
             keep = true;
         }
@@ -319,7 +376,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 // can go back to it). Stopped before it said anything, a note says so.
                 if (thinkingSince != 0)
                     thought += Stopwatch.GetElapsedTime(thinkingSince);
-                if (answer.Length > 0 || turn[^1].Role == ChatRole.User) {
+                if (answer.Length > 0 || turn.Count == 0 || turn[^1].Role == ChatRole.User) {
                     turn.Add(new ChatMessage(ChatRole.Assistant, answer.Length > 0 ? answer.ToString() : StoppedBeforeAnswering));
                     Answered();
                 }
@@ -364,24 +421,9 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         Action<string>? writing = null)
     {
         var summary = new StringBuilder();
-        ChatStats? live = null;
-        try {
-            await foreach (ChatChunk chunk in connection.ChatAsync(Request([new ChatMessage(ChatRole.User, Compaction.Ask(focus))]), tools?.Specs, Conversation, cancel)) {
-                if (chunk.Kind == ChunkKind.Stats && chunk.Stats is { } stats) {
-                    live = stats;
-                    UsageChanged?.Invoke(Usage.Plus(stats, live: true));
-                }
-                else if (chunk.Kind == ChunkKind.Text) {
-                    summary.Append(chunk.Text);
-                    writing?.Invoke(chunk.Text);
-                }
-            }
-        }
-        finally {
-            if (live != null) {
-                Usage = Usage.Plus(live, live: false);
-                UsageChanged?.Invoke(Usage);
-            }
+        await foreach (string piece in Summarize(connection, Request([new ChatMessage(ChatRole.User, Compaction.Ask(focus))]), cancel)) {
+            summary.Append(piece);
+            writing?.Invoke(piece);
         }
         cancel.ThrowIfCancellationRequested();
         string text = summary.ToString().Trim();
@@ -396,6 +438,33 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         UsageChanged?.Invoke(Usage);
         Added?.Invoke(entry);
         return text;
+    }
+
+    // Said with the ask between two tool steps: the work isn't done, and only the summary goes on.
+    private const string MidTurnFocus =
+        "the work is not finished: it goes on right after this from your summary alone, so Next steps says exactly what to do next.";
+
+    // The summary's text as it comes, for `request` (it ends with the ask). Its tokens count in Usage.
+    private async IAsyncEnumerable<string> Summarize(IConnection connection, IReadOnlyList<ChatMessage> request,
+        [EnumeratorCancellation] CancellationToken cancel)
+    {
+        ChatStats? live = null;
+        try {
+            await foreach (ChatChunk chunk in connection.ChatAsync(request, tools?.Specs, Conversation, cancel)) {
+                if (chunk.Kind == ChunkKind.Stats && chunk.Stats is { } stats) {
+                    live = stats;
+                    UsageChanged?.Invoke(Usage.Plus(stats, live: true));
+                }
+                else if (chunk.Kind == ChunkKind.Text)
+                    yield return chunk.Text;
+            }
+        }
+        finally {
+            if (live != null) {
+                Usage = Usage.Plus(live, live: false);
+                UsageChanged?.Invoke(Usage);
+            }
+        }
     }
 
     // Runs one answer's tool calls: subagents all at once from the start, the other tools one by one

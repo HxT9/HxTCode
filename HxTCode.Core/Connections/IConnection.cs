@@ -36,7 +36,8 @@ public sealed record PromptRead(int Processed, int Total);
 // or how a long tool (a subagent) is getting on.
 // ToolWriting: a piece of a tool call's arguments while the model writes them (Call has its name);
 // the whole call comes after as a ToolCall.
-public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats, Event, Steer, ToolStatus, ToolWriting }
+// Summary, Compacted, CompactFailed: a compaction between two tool steps (ChatSession.CompactDue).
+public enum ChunkKind { Text, Reasoning, ToolCall, ToolResult, Stats, Event, Steer, ToolStatus, ToolWriting, Summary, Compacted, CompactFailed }
 
 // For a tool call, Text is a short title ("Read App.cs"); for a tool result, it is the tool's text;
 // for a tool status, a line about how it's going.
