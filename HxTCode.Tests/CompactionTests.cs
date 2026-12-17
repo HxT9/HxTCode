@@ -24,10 +24,22 @@ public class CompactionRequestTests
     [Fact]
     public void TheAskSaysWhatToWriteAndTheFocus()
     {
-        Assert.Contains("Next steps", Compaction.Ask(null));
+        Assert.Contains("Next step", Compaction.Ask(null));
         Assert.Contains("Do not call any tools", Compaction.Ask(null));
         Assert.DoesNotContain("Focus", Compaction.Ask(null));
         Assert.EndsWith("Focus most on: the parser", Compaction.Ask("  the parser "));
+    }
+
+    // It says plainly that this is a context compaction, and asks for what a summary tends to lose:
+    // the user's own words, what failed, the exact spot, the next step asked for, what still runs.
+    [Fact]
+    public void TheAskKeepsWhatSummariesLose()
+    {
+        string ask = Compaction.Ask(null);
+        Assert.StartsWith("[Context compaction]", ask);
+        foreach (string section in new[] { "User messages", "Errors and fixes", "Current work", "Still running", "Next step" })
+            Assert.Contains(section, ask);
+        Assert.Contains("quote", ask);
     }
 
     [Theory]
@@ -91,10 +103,51 @@ public class ChatSessionCompactTests
         Assert.EndsWith("Focus most on: numbers", connection.Calls[0][^1].Content);
         var only = Assert.Single(session.Messages);
         Assert.Equal(ChatRole.User, only.Role);
-        Assert.Equal(Compaction.Message(summary), only.Content);
+        Assert.Equal(Compaction.Message(summary, Compaction.Recent(Talked("one", "1", "two", "2").Messages)), only.Content);
         Assert.True(Compaction.IsSummary(only));
         Assert.Equal(summary, Assert.Single(added).Summary);
     }
+
+    // The last messages go after the summary as they were: the model's summary of them may miss a word
+    // that matters, the latest request most of all.
+    [Fact]
+    public async Task TheLastMessagesStayWordForWord()
+    {
+        var session = Talked("one", "1", "two", "2");
+        var connection = new FakeConnection("count to two");
+
+        await session.CompactAsync(connection);
+
+        string content = Assert.Single(session.Messages).Content;
+        Assert.Contains("count to two", content);
+        Assert.Contains("**User:**\ntwo", content);
+        Assert.Contains("**Assistant:**\n2", content);
+        Assert.True(content.IndexOf("count to two") < content.IndexOf("**User:**\ntwo"));
+    }
+
+    [Fact]
+    public void RecentKeepsTheLastTalkOnlyAndCutsLongOnes()
+    {
+        var call = new ToolCall("c1", "read_file", "{}");
+        ChatMessage[] messages = [
+            new(ChatRole.User, Compaction.Message("old summary")),
+            .. Enumerable.Range(1, 8).Select(i => new ChatMessage(i % 2 == 1 ? ChatRole.User : ChatRole.Assistant, $"m{i}")),
+            new(ChatRole.Assistant, "", [call]),
+            new(ChatRole.Tool, "file text", ToolCallId: "c1"),
+            new(ChatRole.User, new string('x', 5000)),
+        ];
+
+        string recent = Compaction.Recent(messages)!;
+
+        Assert.DoesNotContain("m4", recent);
+        Assert.Contains("m5", recent);
+        Assert.DoesNotContain("file text", recent);
+        Assert.DoesNotContain("old summary", recent);
+        Assert.Contains(new string('x', Compaction.RecentChars) + "… (cut)", recent);
+        Assert.DoesNotContain(new string('x', Compaction.RecentChars + 1), recent);
+        Assert.Null(Compaction.Recent([new(ChatRole.Tool, "t", ToolCallId: "c1")]));
+    }
+
 
     // The engine's cache: the request is the last one (system prompt, tools, conversation id, messages)
     // with the ask after it, not a new prompt the cache has nothing of.
@@ -128,7 +181,8 @@ public class ChatSessionCompactTests
         var request = connection.Calls[0];
         Assert.Equal([ChatRole.System, ChatRole.User], request.Select(m => m.Role));
         Assert.StartsWith(Compaction.Header, request[1].Content);
-        Assert.EndsWith("they counted\n\nthree?", request[1].Content);
+        Assert.Contains("they counted", request[1].Content);
+        Assert.EndsWith("without a recap.]\n\nthree?", request[1].Content);
     }
 
     [Fact]
@@ -183,7 +237,8 @@ public class ChatSessionCompactTests
 
         Assert.Equal(900, session.Usage.In);
         Assert.Equal(50, session.Usage.Out);
-        Assert.Equal(Compaction.Tokens("be nice" + Compaction.Message("sum")), session.Usage.Context);
+        string recent = Compaction.Recent([new(ChatRole.User, "one"), new(ChatRole.Assistant, "1")])!;
+        Assert.Equal(Compaction.Tokens("be nice" + Compaction.Message("sum", recent)), session.Usage.Context);
         Assert.True(session.Usage.Context < 100);
         Assert.Equal(session.Usage, reported[^1]);
     }
@@ -210,7 +265,9 @@ public class ChatSessionCompactTests
         await foreach (ChatChunk _ in session.SendAsync(connection, "second")) { }
 
         Assert.Contains("a long answer", connection.Calls[1][1].Content);
-        Assert.Equal([Compaction.Message("the summary") + "\n\nsecond"], connection.Calls[2].Select(m => m.Content));
+        string sent = Assert.Single(connection.Calls[2]).Content;
+        Assert.StartsWith(Compaction.Header + "\n\nthe summary", sent);
+        Assert.EndsWith("\n\nsecond", sent);
         Assert.Equal(3, session.Messages.Count);
     }
 
@@ -256,6 +313,16 @@ public sealed class CompactSavingTests : IDisposable
         Assert.Equal(5, entries.Count);
         Assert.Equal("counted to one", entries[2].Summary);
         Assert.Equal([Compaction.Message("counted to one"), "two", "2"], Compaction.ForModel(entries).Select(m => m.Content));
+    }
+
+    // Saved and loaded, the last messages stay with the summary.
+    [Fact]
+    public void TheLastMessagesAreSavedWithTheSummary()
+    {
+        var store = Saved();
+        store.Append("s1", SessionEntry.Compact("counted", "**User:**\ntwo"));
+
+        Assert.Equal([Compaction.Message("counted", "**User:**\ntwo")], Compaction.ForModel(store.Load("s1")).Select(m => m.Content));
     }
 
     [Fact]
@@ -332,7 +399,8 @@ public sealed class CompactSavingTests : IDisposable
         var resumed = new ChatSession();
         resumed.Load(Compaction.ForModel(entries));
 
-        Assert.Equal(["hi", "hello", Compaction.Message("they said hi"), "how are you?", "fine"], entries.Select(e => e.Message.Content));
+        string recent = Compaction.Recent([new(ChatRole.User, "hi"), new(ChatRole.Assistant, "hello")])!;
+        Assert.Equal(["hi", "hello", Compaction.Message("they said hi", recent), "how are you?", "fine"], entries.Select(e => e.Message.Content));
         Assert.Equal(session.Messages, resumed.Messages);
         Assert.Equal("hi", Assert.Single(store.List()).Title);
     }

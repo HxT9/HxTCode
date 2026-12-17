@@ -10,14 +10,15 @@ namespace HxTCode;
 // (the thinking before an answer, how a tool run went, what the user typed when files went with it).
 // A compaction is an entry too: its Summary, in a message that stands for everything before it.
 public sealed record SessionEntry(ChatMessage Message, string? Thinking = null, int ThoughtSeconds = 0, ToolResult? Result = null,
-    ShellRun? Shell = null, string? Typed = null, bool Event = false, string? Summary = null)
+    ShellRun? Shell = null, string? Typed = null, bool Event = false, string? Summary = null, string? Recent = null)
 {
     // The user's message as they typed it: without the files their @mentions attached.
     public string Shown => Typed ?? Message.Content;
     public bool Compacted => Summary != null;
 
-    public static SessionEntry Compact(string summary) =>
-        new(new ChatMessage(ChatRole.User, Compaction.Message(summary)), Summary: summary);
+    // `recent`: the last messages as they were (Compaction.Recent), after the summary.
+    public static SessionEntry Compact(string summary, string? recent = null) =>
+        new(new ChatMessage(ChatRole.User, Compaction.Message(summary, recent)), Summary: summary, Recent: recent);
 }
 
 public sealed record SessionInfo(string Id, string Title, DateTime Updated, int Messages);
@@ -41,7 +42,7 @@ public sealed record RewindPoint(int Index, string Text)
 // A running turn adds {"draft": message} and {"draftText": piece of the answer} lines, which count
 // only when the app closed before the turn ended (with its messages, or {"dropped": true}).
 // {"rewind": n} keeps only the first n messages (the user went back to before one of theirs).
-// {"compact": summary} is a compaction: the model goes on from the summary, the screen still shows
+// {"compact": summary, "recent": last messages} is a compaction: the model goes on from the summary, the screen still shows
 // what came before it (it counts as one of the n messages of a rewind).
 // Lines are only ever appended, so a crash loses at most the line being written.
 public sealed class SessionStore
@@ -93,7 +94,15 @@ public sealed class SessionStore
     public void AppendInput(string id, string text) => Append(id, new JsonObject { ["input"] = text });
 
     public void Append(string id, SessionEntry entry) =>
-        Append(id, entry.Summary is { } summary ? new JsonObject { ["compact"] = summary } : ToJson(entry), endsDraft: true);
+        Append(id, entry.Summary is { } summary ? Compacted(summary, entry.Recent) : ToJson(entry), endsDraft: true);
+
+    private static JsonObject Compacted(string summary, string? recent)
+    {
+        var line = new JsonObject { ["compact"] = summary };
+        if (recent != null)
+            line["recent"] = recent;
+        return line;
+    }
 
     public void AppendDraft(string id, SessionEntry entry) => Append(id, new JsonObject { ["draft"] = ToJson(entry) }, endsDraft: true);
 
@@ -174,7 +183,8 @@ public sealed class SessionStore
             else if (line["compact"]?.GetValueKind() == JsonValueKind.String) {
                 draft.Clear();
                 draftText.Clear();
-                entries.Add(SessionEntry.Compact(line["compact"]!.GetValue<string>()));
+                entries.Add(SessionEntry.Compact(line["compact"]!.GetValue<string>(),
+                    line["recent"]?.GetValueKind() == JsonValueKind.String ? line["recent"]!.GetValue<string>() : null));
             }
             else if (FromJson(line) is { } message) {
                 draft.Clear();

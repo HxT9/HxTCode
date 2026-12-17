@@ -353,7 +353,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
                 messages.AddRange(turn);
                 for (int i = 0; i < turn.Count; ++i)
                     Added?.Invoke(Entry(i));
-                SessionEntry entry = SessionEntry.Compact(text);
+                SessionEntry entry = SessionEntry.Compact(text, Compaction.Recent(messages));
                 messages.Clear();
                 messages.Add(entry.Message);
                 Usage = Usage with { Context = Compaction.Tokens((systemPrompt ?? "") + entry.Message.Content), Live = null };
@@ -432,7 +432,7 @@ public sealed class ChatSession(ToolBox? tools = null, string? systemPrompt = nu
         if (text.Length == 0)
             throw new ConnectionException("The model gave no summary; nothing was compacted.");
 
-        SessionEntry entry = SessionEntry.Compact(text);
+        SessionEntry entry = SessionEntry.Compact(text, Compaction.Recent(messages));
         messages.Clear();
         messages.Add(entry.Message);
         // A guess until the next request counts it: the system prompt and the summary.
