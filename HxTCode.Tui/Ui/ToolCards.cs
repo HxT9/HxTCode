@@ -24,6 +24,14 @@ internal static class ToolCards
         return title.Length == 0 ? title : char.ToUpperInvariant(title[0]) + title[1..];
     }
 
+    // What a group's calls looked at, after its title: " (App.cs, src/Ui.cs)", each call's title
+    // without its verb. Empty for none.
+    public static string Targets(IEnumerable<string> titles)
+    {
+        var targets = titles.Select(t => t.IndexOf(' ') is var space and >= 0 ? t[(space + 1)..] : t).ToList();
+        return targets.Count == 0 ? "" : $" ({string.Join(", ", targets)})";
+    }
+
     // Tools whose card opens on their diff once they're done.
     public static bool ShowsDiff(string tool) => tool is "edit_file" or "write_file";
 
@@ -77,7 +85,7 @@ internal static class ToolCards
 
     // A command's title while it runs: "… Run x · 4s · timeout 2m · 3 lines"; `took` null: not started yet.
     public static string Running(string title, TimeSpan? took, TimeSpan timeout, int lines) =>
-        $"… {title} · {(took is { } time ? $"{(int)time.TotalSeconds}s" : "waiting")} · timeout {Span(timeout)}" +
+        $"{title} · {(took is { } time ? $"{(int)time.TotalSeconds}s" : "waiting")} · timeout {Span(timeout)}" +
         (lines > 0 ? " · " + ReadFileTool.Plural(lines, "line") : "");
 
     private static string Span(TimeSpan span) => span.TotalSeconds < 60 ? $"{(int)span.TotalSeconds}s"

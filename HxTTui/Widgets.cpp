@@ -284,6 +284,7 @@ using namespace WidgetHelpers;
 
 Panel* Panel::add(std::unique_ptr<Panel> child)
 {
+    touch();
     child->parentPanel = this;
     childPanels.push_back(std::move(child));
     return childPanels.back().get();
@@ -296,6 +297,7 @@ std::unique_ptr<Panel> Panel::remove(Panel* child)
     if (it == childPanels.end())
         return nullptr;
 
+    touch();
     std::unique_ptr<Panel> owned = std::move(*it);
     childPanels.erase(it);
     owned->parentPanel = nullptr;
@@ -384,7 +386,7 @@ std::vector<int> Panel::childSizes(int total, int cross, bool* overflow) const
 
 void Panel::layout(const Rect& r)
 {
-    area = r;
+    setRect(r);
     Rect inner = contentRect();
     bool column = direction == Direction::Column;
     bool overflow = false;
@@ -465,6 +467,32 @@ int Panel::stackedHeight(const Panel& child, int width)
     if (child.fixedSize == 0 && child.flex == 0)
         return 0;
     return child.fixedSize > 0 ? child.fixedSize : child.cappedMeasure(width);
+}
+
+void Panel::place(Panel& child, const Rect& r)
+{
+    bool full = layoutAll || (child.visible && !r.intersect(layoutClip).empty());
+    for (const Panel* p = layoutFocus; p && !full; p = p->parent())
+        full = p == &child;
+    if (full)
+        child.layout(r);
+    else
+        child.park(r);
+}
+
+int Panel::heldHeight(int width) const
+{
+    if (heldWidth != width) {
+        held = stackedHeight(*this, width);
+        heldWidth = width;
+    }
+    return held;
+}
+
+void Panel::touch()
+{
+    for (Panel* p = this; p; p = p->parentPanel)
+        p->heldWidth = -1;
 }
 
 int Panel::cappedMeasure(int width) const

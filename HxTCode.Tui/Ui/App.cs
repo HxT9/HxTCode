@@ -15,7 +15,11 @@ internal sealed class App : IDisposable
     private readonly SettingsView settingsView;
     private readonly long status;
     // The permission mode, left of the model, when it isn't Normal.
-    private readonly long modeLabel;
+    // Bottom right: "allow reads · qwen4 · think high · 2 subagents".
+    private readonly long badge;
+    // Bottom left: "ctx 12k/128k · 9%", the percent colored by how full it is.
+    private readonly long contextView;
+    private Palette palette = UiStyles.Dark;
     // The default mode in the settings, to see when a save changed it.
     private PermissionMode savedMode;
     private readonly long tokens;
@@ -118,15 +122,19 @@ internal sealed class App : IDisposable
         // What runs in the background, right above the model.
         chat.AddJobBar(root);
 
-        // The mode (when not Normal) and the model in blue on the left, the context on the right;
-        // under it the tokens. (The folder is in the box at the top of the chat.)
+        // The context and the server on the left, in gray; on the right the mode, the model in
+        // blue, its thinking and the subagents. Under it the tokens. (The folder is in the box at the
+        // top of the chat.)
         long statusRow = tui.Panel(root, row: true);
         tui.SetSize(statusRow, 1);
         tui.SetFocusable(statusRow, false);
-        modeLabel = tui.TextView(statusRow);
-        tui.SetFocusable(modeLabel, false);
+        contextView = tui.TextView(statusRow);
+        tui.SetFocusable(contextView, false);
         status = tui.Status(statusRow);
         tui.SetSize(status, 0, 1);
+        badge = tui.TextView(statusRow);
+        tui.SetFocusable(badge, false);
+        chat.AgentsListed += ShowMode;
 
         tokens = tui.Status(root);
         tui.SetSize(tokens, 1);
@@ -192,10 +200,10 @@ internal sealed class App : IDisposable
     // shows it right away; leaving without saving comes back to the saved one.
     private void ApplyStyle(UiStyle style)
     {
-        Palette palette = UiStyles.PaletteOf(style);
+        palette = UiStyles.PaletteOf(style);
         tui.SetTheme(palette);
         tui.SetColors(status, palette.Dim, Colors.Default);
-        tui.StatusLeftColor(status, palette.Agent);
+        tui.StatusLeftColor(status, palette.Dim);
         tui.SetColors(tokens, palette.Dim, Colors.Default);
         settingsView.SetStyle(palette);
         chat.SetStyle(palette);
@@ -224,36 +232,58 @@ internal sealed class App : IDisposable
 
     private void ShowStatus()
     {
-        string model = settings.Connection is IOpenAiConnection c
-            ? $" {(c.Model.Length > 0 ? c.Model : "no model")} @ {c.Url}"
-            : $" {settings.Connection.DisplayType}";
-        if (settings.Connection is LocalOpenAiConnection { Thinking: not ThinkingLevel.Default } thinks)
-            model += " · " + Thinking.Label(thinks.Thinking) + (thinks.ThinkingRefused ? " (the server said no)" : "");
-        tui.SetText(status, model + linked);
-        // What runs in the background shows in the bar above the model.
-        tui.StatusRight(status, settings.Ui.ShowContext ? "ctx " + UsageText.Context(chat.Usage.Context, contextSize) : "");
+        string server = settings.Connection is IOpenAiConnection c ? c.Url : "";
+        ShowContext();
+        tui.SetText(status, (server.Length > 0 && settings.Ui.ShowContext ? " · " : " ") + server + linked);
+        tui.StatusRight(status, "");
         tui.StatusRight(tokens, settings.Ui.ShowTokens ? UsageText.Tokens(chat.Usage) : "");
         ShowMode();
     }
 
-    // Plan mode (when on), then the permission mode, left of the model.
+    private void ShowContext()
+    {
+        tui.SetText(contextView, "");
+        tui.SetVisible(contextView, settings.Ui.ShowContext);
+        if (!settings.Ui.ShowContext)
+            return;
+        string context = " ctx " + UsageText.Context(chat.Usage.Context, contextSize);
+        tui.AppendStyled(contextView, context, palette.Dim);
+        int width = context.Length;
+        if (UsageText.Percent(chat.Usage.Context, contextSize) is { } percent) {
+            string shown = $" · {percent}%";
+            tui.AppendStyled(contextView, " · ", palette.Dim);
+            tui.AppendStyled(contextView, $"{percent}%", UiStyles.ContextColor(percent, palette), attrs: 1);
+            width += shown.Length;
+        }
+        tui.SetSize(contextView, width);
+    }
+
+    // Bottom right: plan mode (when on), the permission mode, the model, its thinking, the subagents.
     private void ShowMode()
     {
         PermissionMode mode = chat.Permissions.Mode;
-        string plan = chat.PlanMode ? " ⏸ plan mode" : "";
-        string label = ModeLabel(mode);
-        tui.SetText(modeLabel, "");
-        tui.AppendStyled(modeLabel, plan, PlanColor, attrs: 1);
-        tui.AppendStyled(modeLabel, label, ModeColor(mode), attrs: 1);
-        tui.SetSize(modeLabel, plan.Length + label.Length);
-        tui.SetVisible(modeLabel, plan.Length + label.Length > 0);
+        var parts = new List<(string Text, int Color)>();
+        if (chat.PlanMode)
+            parts.Add(("⏸ plan mode", PlanColor));
+        parts.Add((PermissionModes.Name(mode).ToLowerInvariant(), mode == PermissionMode.Normal ? palette.Dim : ModeColor(mode)));
+        parts.Add((settings.Connection is IOpenAiConnection c ? (c.Model.Length > 0 ? c.Model : "no model") : settings.Connection.DisplayType,
+            palette.Agent));
+        if (settings.Connection is LocalOpenAiConnection { Thinking: not ThinkingLevel.Default } thinks)
+            parts.Add((Thinking.Label(thinks.Thinking) + (thinks.ThinkingRefused ? " (the server said no)" : ""), palette.Dim));
+        if (chat.RunningAgents is var agents and > 0)
+            parts.Add((ReadFileTool.Plural(agents, "subagent"), palette.Dim));
+        tui.SetText(badge, "");
+        int width = 0;
+        for (int i = 0; i < parts.Count; ++i) {
+            string text = (i > 0 ? " · " : "") + parts[i].Text;
+            tui.AppendStyled(badge, i > 0 ? " · " : "", palette.Dim);
+            tui.AppendStyled(badge, parts[i].Text, parts[i].Color);
+            width += text.Length;
+        }
+        tui.SetSize(badge, width + 1);
     }
 
     private const int PlanColor = 0x5FD7AF;
-
-    // " » allow read/write" before the model; nothing in Normal.
-    private static string ModeLabel(PermissionMode mode) =>
-        mode == PermissionMode.Normal ? "" : " » " + PermissionModes.Name(mode).ToLowerInvariant();
 
     // The more it lets through, the hotter the color.
     private static int ModeColor(PermissionMode mode) => mode switch {
@@ -414,6 +444,8 @@ internal sealed class App : IDisposable
             chat.LeaveAgentList();
         else if (e.Type == EventType.Key && e.Handle == chat.AgentList && e.Key >= ' ' && e.Key < Keys.Up && e.Modifiers == 0)
             chat.TypeFromAgentList(e.Key);
+        else if (e.Type == EventType.Activate && e.Handle == chat.Earlier && chat.Earlier != 0)
+            chat.LoadEarlier(e.Index);
         else if (e.Type == EventType.Activate && e.Handle == chat.JobBar)
             chat.OpenBackground(e.Index);
         else if (e.Type == EventType.Key && e.Handle == chat.JobBar && (e.Key == Keys.Up || e.Key == Keys.Esc))

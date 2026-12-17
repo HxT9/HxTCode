@@ -159,6 +159,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_boxed")]
     public static partial void ExpanderSetBoxed(nint app, CLong expander, int boxed);
 
+    [LibraryImport(Lib, EntryPoint = "HxTTui_expander_set_title_accent")]
+    public static partial void ExpanderSetTitleAccent(nint app, CLong expander, int chars, int color);
+
+    [LibraryImport(Lib, EntryPoint = "HxTTui_message_set_mark", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial void MessageSetMark(nint app, CLong message, string mark);
+
     [LibraryImport(Lib, EntryPoint = "HxTTui_set_shrink")]
     public static partial void SetShrink(nint app, CLong panel, int enabled);
 

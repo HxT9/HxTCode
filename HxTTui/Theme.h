@@ -11,37 +11,37 @@ namespace Theme {
     inline Color Text = DefaultColor;
     inline Color Background = DefaultColor;
 
-    inline Color BorderFocused = 0x5FAFFF;
+    inline Color BorderFocused = 0x40A9FF;
     inline Color Border = 0x585858;
     inline Color Selection = 0x264F78;
-    inline Color Spinner = 0x5FAFFF;
-    inline Color Mark = 0x5FAFFF;
+    inline Color Spinner = 0x40A9FF;
+    inline Color Mark = 0x40A9FF;
     inline Color Placeholder = 0x808080;
     inline Color Track = 0x585858;
-    inline Color Thumb = 0x5FAFFF;
+    inline Color Thumb = 0x40A9FF;
     inline Color Inactive = 0x3A3A3A;
     inline Color DiffGutter = 0x6C6C6C;
-    inline Color Warning = 0xD7AF5F;
+    inline Color Warning = 0xFFD866;
 
     // Code blocks (see Highlight.h).
     inline Color CodeText = 0xD4D4D4;
-    inline Color Keyword = 0xC586C0;
+    inline Color Keyword = 0xD47CFF;
     inline Color String = 0xCE9178;
     inline Color Comment = 0x6A9955;
     inline Color Number = 0xB5CEA8;
     inline Color Function = 0xDCDCAA;
     inline Color Variable = 0x9CDCFE;
-    inline Color DiffAdded = 0x87D787;
+    inline Color DiffAdded = 0x6FE08A;
     inline Color DiffRemoved = 0xFF8787;
     inline Color DiffHunk = 0x5FD7D7;
 
     // Markdown (see Markdown.h).
-    inline Color Heading = 0x5FAFFF;
-    inline Color Code = 0xD7AF87;
+    inline Color Heading = 0x40A9FF;
+    inline Color Code = 0x5ED0FF;
     inline Color Quote = 0x8A8A8A;
     inline Color Rule = 0x6C6C6C;
-    inline Color Link = 0x6CB6FF;
-    inline Color Done = 0x87D787;
+    inline Color Link = 0x58B8FF;
+    inline Color Done = 0x6FE08A;
 
     // In the order of HxTTuiThemeColor (HxTTui.h).
     inline Color* const Slots[] = {

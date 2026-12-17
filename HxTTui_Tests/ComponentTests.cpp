@@ -38,6 +38,175 @@ namespace {
 TEST_CLASS(ScrollViewTests)
 {
 public:
+    struct CountedText : TextView {
+        using TextView::TextView;
+        static inline int layouts = 0;
+        void layout(const Rect& r) override { ++layouts; TextView::layout(r); }
+    };
+
+    // Each key typed redraws the chat: cards far off screen only take their place, the inside of
+    // each isn't laid out again (a long chat took ~150 ms a key).
+    TEST_METHOD(ChildrenOffScreenAreNotLaidOutInside)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 50; ++i) {
+            MessageView* message = addMessage(ui, scroll->id(), "agent", "");
+            ui.create<CountedText>(message->id())->setText("card");
+        }
+        ui.render();
+        CountedText::layouts = 0;
+
+        ui.markDirty();
+        ui.render();
+
+        Assert::IsTrue(CountedText::layouts <= 10, std::to_wstring(CountedText::layouts).c_str());
+    }
+
+    struct CountedMeasure : TextView {
+        using TextView::TextView;
+        static inline int measures = 0;
+        int measure(int width) const override { ++measures; return TextView::measure(width); }
+    };
+
+    // A frame doesn't measure the whole chat again: a message keeps its height until something in it changes.
+    TEST_METHOD(AMessageThatDidNotChangeIsNotMeasuredAgain)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        for (int i = 0; i < 50; ++i) {
+            MessageView* message = addMessage(ui, scroll->id(), "agent", "");
+            ui.create<CountedMeasure>(message->id())->setText("card");
+        }
+        ui.render();
+        CountedMeasure::measures = 0;
+
+        ui.markDirty();
+        ui.render();
+
+        Assert::IsTrue(CountedMeasure::measures <= 10, std::to_wstring(CountedMeasure::measures).c_str());
+    }
+
+    // The chat fits its content, so its parent measures it each frame: at the width its messages
+    // are laid out at (the scrollbar's column off), or each frame measured them all at two widths.
+    TEST_METHOD(AFittedChatWithAScrollbarKeepsItsMessagesHeights)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        scroll->fixedSize = Panel::FitContent;
+        scroll->shrinks = true;
+        for (int i = 0; i < 50; ++i) {
+            MessageView* message = addMessage(ui, scroll->id(), "agent", "");
+            ui.create<CountedMeasure>(message->id())->setText("card");
+        }
+        ui.create<TextArea>(Ui::RootId)->fixedSize = 1;
+        ui.render();
+        ui.markDirty();
+        ui.render();
+        CountedMeasure::measures = 0;
+
+        ui.markDirty();
+        ui.render();
+
+        Assert::IsTrue(CountedMeasure::measures <= 10, std::to_wstring(CountedMeasure::measures).c_str());
+    }
+
+    TEST_METHOD(ChangesInAMessageOffScreenStillChangeItsHeight)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        MessageView* first = addMessage(ui, scroll->id(), "agent", "");
+        TextView* text = ui.create<TextView>(first->id());
+        text->setText("one");
+        Expander* box = ui.create<Expander>(first->id());
+        box->title = U"box";
+        ui.create<TextView>(box->id())->setText("inside");
+        for (int i = 0; i < 50; ++i)
+            addMessage(ui, scroll->id(), "agent", "line");
+        ui.render();
+        int height = scroll->contentHeight();
+
+        text->append("\ntwo");
+        ui.markDirty();
+        ui.render();
+        Assert::AreEqual(height + 1, scroll->contentHeight());
+
+        box->setExpanded(true);
+        ui.markDirty();
+        ui.render();
+        Assert::AreEqual(height + 2, scroll->contentHeight());
+
+        ui.create<TextView>(first->id())->setText("new");
+        ui.markDirty();
+        ui.render();
+        Assert::AreEqual(height + 3, scroll->contentHeight());
+    }
+
+    // One answer can hold hundreds of cards: those off screen inside it aren't laid out either.
+    TEST_METHOD(CardsOffScreenInsideAMessageAreNotLaidOut)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        MessageView* message = addMessage(ui, scroll->id(), "agent", "");
+        for (int i = 0; i < 100; ++i)
+            ui.create<CountedText>(message->id())->setText("card");
+        ui.render();
+        CountedText::layouts = 0;
+
+        ui.markDirty();
+        ui.render();
+
+        Assert::IsTrue(CountedText::layouts <= 12, std::to_wstring(CountedText::layouts).c_str());
+    }
+
+    TEST_METHOD(FocusInAMessageFarAboveIsScrolledTo)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        TextArea* field = nullptr;
+        for (int i = 0; i < 50; ++i) {
+            MessageView* message = addMessage(ui, scroll->id(), "agent", "");
+            TextArea* area = ui.create<TextArea>(message->id());
+            area->fixedSize = 1;
+            if (i == 3)
+                field = area;
+        }
+        ui.render();
+
+        ui.setFocus(field);
+        ui.render();
+
+        Assert::IsTrue(field->rect().y >= 0 && field->rect().y < 10, std::to_wstring(field->rect().y).c_str());
+    }
+
+    TEST_METHOD(AnArrowReachesAFieldInAMessageOffScreen)
+    {
+        Ui ui;
+        ui.resize(30, 10);
+        ScrollView* scroll = ui.create<ScrollView>(Ui::RootId);
+        scroll->canFocus = false;
+        MessageView* first = addMessage(ui, scroll->id(), "agent", "");
+        first->canFocus = false;
+        TextArea* above = ui.create<TextArea>(first->id());
+        above->fixedSize = 1;
+        for (int i = 0; i < 50; ++i)
+            addMessage(ui, scroll->id(), "agent", "line")->canFocus = false;
+        TextArea* prompt = ui.create<TextArea>(Ui::RootId);
+        prompt->fixedSize = 1;
+        ui.render();
+        ui.setFocus(prompt);
+        ui.render();
+
+        Assert::IsTrue(ui.focusToward(Key::Up));
+        Assert::IsTrue(ui.focus() == above);
+    }
+
     TEST_METHOD(StacksChildrenAsTallAsTheirContent)
     {
         Ui ui;
@@ -274,6 +443,29 @@ public:
 TEST_CLASS(MessageViewTests)
 {
 public:
+    struct CountedCard : TextView {
+        using TextView::TextView;
+        static inline int measures = 0;
+        int measure(int width) const override { ++measures; return TextView::measure(width); }
+    };
+
+    // A message measures each card at most once (it did 2 or 3 times).
+    TEST_METHOD(MeasuringAMessageMeasuresEachCardOnce)
+    {
+        for (const char* text : { "", "the answer" }) {
+            Ui ui;
+            MessageView* message = addMessage(ui, Ui::RootId, "agent", text);
+            ui.create<CountedCard>(message->id())->setText("card");
+            int before = message->measure(30);
+            CountedCard::measures = 0;
+
+            int height = message->measure(30);
+
+            Assert::IsTrue(CountedCard::measures <= 1);
+            Assert::AreEqual(before, height);
+        }
+    }
+
     TEST_METHOD(DrawsBarLabelAndIndentedMarkdown)
     {
         MessageView message(2);
@@ -291,6 +483,24 @@ public:
         Assert::AreEqual(std::u32string(U"agent"), trimRight(screen.row(0)).substr(2));
         Assert::AreEqual(std::u32string(U"done"), trimRight(screen.row(1)).substr(2));
         Assert::IsTrue(screen.at(2, 1).style.attrs & Attr::Bold);
+    }
+
+    // A mark ("> " for the user, a dot for the model) on the first row instead of a bar on all of them.
+    TEST_METHOD(AMarkShowsOnTheFirstRowOnly)
+    {
+        MessageView message(2);
+        message.mark = U"\x25CF";
+        message.accent = 0x112233;
+        message.setText("one\ntwo");
+        message.layout({ 0, 0, 20, message.measure(20) });
+
+        ScreenBuffer screen = drawn(message, 20, 2);
+
+        Assert::AreEqual(2, message.measure(20));
+        Assert::AreEqual<uint32_t>(0x25CF, screen.at(0, 0).ch);
+        Assert::AreEqual(0x112233, screen.at(0, 0).style.fg);
+        Assert::AreEqual<uint32_t>(U' ', screen.at(0, 1).ch);
+        Assert::AreEqual(std::u32string(U"one"), trimRight(screen.row(0)).substr(2));
     }
 
     TEST_METHOD(IsSkippedByTab)
@@ -361,6 +571,23 @@ public:
         Assert::AreEqual(1, tool->rect().height);
         Assert::AreEqual<uint32_t>(0x25B8, ui.screen().at(0, 0).ch);
         Assert::AreEqual(std::u32string::npos, ui.screen().row(1).find(U"contents"));
+    }
+
+    // "Ran npm test": the verb in its color, the rest plain.
+    TEST_METHOD(TheTitlesFirstWordsTakeTheAccent)
+    {
+        Ui ui;
+        ui.resize(30, 3);
+        Expander* tool = ui.create<Expander>(Ui::RootId);
+        tool->title = U"Ran npm test";
+        tool->titleAccentChars = 3;
+        tool->titleAccent = 0xAABB00;
+        ui.render();
+
+        Assert::AreEqual(0xAABB00, ui.screen().at(2, 0).style.fg);
+        Assert::IsTrue(ui.screen().at(2, 0).style.attrs & Attr::Bold);
+        Assert::AreNotEqual(0xAABB00, ui.screen().at(6, 0).style.fg);
+        Assert::IsFalse(ui.screen().at(6, 0).style.attrs & Attr::Bold);
     }
 
     TEST_METHOD(EnterOpensAndRaisesToggle)

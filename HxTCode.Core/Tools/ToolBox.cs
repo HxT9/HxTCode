@@ -592,17 +592,25 @@ public sealed class ToolBox(IEnumerable<ITool> tools, Workspace? workspace = nul
             return (Approval.Once, note);
         if (ask == null)
             return (null, null);
-        await turn.WaitAsync(cancel);
+        // A subagent waiting here shows as blocked in the list.
+        AgentRun? waiting = AgentRun.Current.Value;
+        waiting?.Block(true);
         try {
-            if (settled?.Invoke() == true)
-                return (Approval.Once, null);
-            Approval answer = await ask(cancel);
-            if (answer != Approval.Deny)
-                keep?.Invoke(answer);
-            return (answer, null);
+            await turn.WaitAsync(cancel);
+            try {
+                if (settled?.Invoke() == true)
+                    return (Approval.Once, null);
+                Approval answer = await ask(cancel);
+                if (answer != Approval.Deny)
+                    keep?.Invoke(answer);
+                return (answer, null);
+            }
+            finally {
+                turn.Release();
+            }
         }
         finally {
-            turn.Release();
+            waiting?.Block(false);
         }
     }
 

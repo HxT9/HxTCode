@@ -331,6 +331,9 @@ extern "C" {
 	// HxTTui_set_text, HxTTui_append_text and the rest work on it. Not focusable.
 	// Panels created under it (a thinking expander, tool cards) stack under the label, above the text.
 	HXTTUI_API long HxTTui_message_create(HxTTuiApp* app, long parent, const char* label, int color);
+	// A glyph (UTF-8, its first char) on the message's first row, in its color, instead of the bar.
+	// Empty: the bar again.
+	HXTTUI_API void HxTTui_message_set_mark(HxTTuiApp* app, long message, const char* mark);
 
 	// Expander: a header line that shows or hides its children; raises HXTTUI_EVENT_TOGGLE.
 	// Starts closed. Change the header with HxTTui_set_title.
@@ -342,6 +345,8 @@ extern "C" {
 	HXTTUI_API void HxTTui_expander_set_mark_color(HxTTuiApp* app, long expander, int color);
 	// Open, the content sits in a rounded frame, indented under the title.
 	HXTTUI_API void HxTTui_expander_set_boxed(HxTTuiApp* app, long expander, int boxed);
+	// The title's first `chars` chars in `color` (0xRRGGBB), bold; the rest plain. 0 chars: all bold.
+	HXTTUI_API void HxTTui_expander_set_title_accent(HxTTuiApp* app, long expander, int chars, int color);
 
 	// Choice list: options picked one (`multi` 0, radio buttons) or many (`multi` 1, checkboxes).
 	// Enter, Space or a number checks an option and raises HXTTUI_EVENT_SELECT. HxTTui_get_text /

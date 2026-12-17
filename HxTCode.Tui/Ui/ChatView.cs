@@ -14,7 +14,7 @@ namespace HxTCode.Ui;
 internal sealed class ChatView : IDisposable
 {
     // The colors things are drawn in (see SetStyle).
-    private Palette palette = UiStyles.Classic;
+    private Palette palette = UiStyles.Dark;
     // A style came during an answer: the messages are drawn again in it once the answer is done.
     private bool restyle;
 
@@ -175,6 +175,7 @@ internal sealed class ChatView : IDisposable
 
         todoView = tui.TextView(parent);
         tui.SetFocusable(todoView, false);
+        tui.SetBorder(todoView, true);
         tui.SetVisible(todoView, false);
 
         // "@" in any word: the project's files and folders, refilled as the word changes.
@@ -270,7 +271,7 @@ internal sealed class ChatView : IDisposable
             entries.Add(added.Entry);
             break;
         case PromptSent sent:
-            you = Add(tui.Message(Log, "you", palette.User), sent.Text);
+            you = Add(UserMessage(tui, Log, palette), sent.Text);
             break;
         case PathsAttached attached:
             ShowAttached(you, attached.Paths);
@@ -413,10 +414,26 @@ internal sealed class ChatView : IDisposable
     private AgentRun? viewing;
     private AgentChat? agentChat;
 
+    // The subagents running now (the status bar counts them).
+    public int RunningAgents => listed.Count(r => r.Running);
+
+    // The list was drawn again: a subagent started, ended or moved on.
+    public event Action? AgentsListed;
+
     private void ShowAgentList()
     {
         if (local == null)
             return;
+        try {
+            FillAgentList();
+        }
+        finally {
+            AgentsListed?.Invoke();
+        }
+    }
+
+    private void FillAgentList()
+    {
         // Those that ended leave, but for the one shown: it leaves once another chat is.
         local.Agents.RemoveEnded(viewing);
         listed = local.Agents.All;
@@ -432,6 +449,7 @@ internal sealed class ChatView : IDisposable
         tui.ListAdd(AgentList, (viewing == null ? "» " : "  ") + "main");
         foreach (AgentRun run in listed)
             tui.ListAdd(AgentList, $"{(run == viewing ? "» " : "  ")}{AgentMark(run.State)} {run.Title} · " +
+                (run.Blocked ? "Blocked, waiting for your OK · " : "") +
                 (run.Running ? run.Status : $"{run.State.ToString().ToLowerInvariant()} · {run.Status}"));
         agentPicked = Math.Clamp(agentPicked, 0, listed.Count);
         tui.ListSelect(AgentList, agentPicked);
@@ -549,20 +567,15 @@ internal sealed class ChatView : IDisposable
             this.palette = palette;
             this.parent = parent;
             title = run.Title;
-            Items.Add(Message("task", palette.User, run.Task));
+            long task = UserMessage(tui, parent, palette);
+            tui.SetText(task, run.Task);
+            Items.Add(task);
             (View, reply) = Answer();
-        }
-
-        private long Message(string label, int color, string text)
-        {
-            long message = tui.Message(parent, label, color);
-            tui.SetText(message, text);
-            return message;
         }
 
         private (TuiReplyView, ReplyStream) Answer()
         {
-            long answer = tui.Message(parent, title, palette.Agent);
+            long answer = ModelMessage(tui, parent);
             Items.Add(answer);
             var view = new TuiReplyView(tui, answer, palette);
             return (view, new ReplyStream(view));
@@ -575,7 +588,9 @@ internal sealed class ChatView : IDisposable
                 return;
             }
             reply.Finish();
-            Items.Add(Message("you", palette.User, chunk.Text));
+            long steer = UserMessage(tui, parent, palette);
+            tui.SetText(steer, chunk.Text);
+            Items.Add(steer);
             (View, reply) = Answer();
             finished = false;
         }
@@ -654,7 +669,7 @@ internal sealed class ChatView : IDisposable
     private void Redraw()
     {
         ClearScreen();
-        Replay(entries);
+        Replay(entries, shownFrom);
     }
 
     private void RedrawIfRestyled()
@@ -699,7 +714,7 @@ internal sealed class ChatView : IDisposable
     private ReplyStream Reply()
     {
         if (reply == null) {
-            live = new TuiReplyView(tui, Add(tui.Message(Log, answerModel, palette.Agent), ""), palette);
+            live = new TuiReplyView(tui, Add(ModelMessage(tui, Log), ""), palette);
             reply = new ReplyStream(live);
         }
         return reply;
@@ -720,7 +735,7 @@ internal sealed class ChatView : IDisposable
         }
         // A queued message went in: it shows as the user's, and the answer goes on below it.
         DropQueuedView(0);
-        Add(tui.Message(Log, "you", palette.User), chunk.Text);
+        Add(UserMessage(tui, Log, palette), chunk.Text);
     }
 
     private void EndAnswer(AnswerEnded ended)
@@ -799,14 +814,18 @@ internal sealed class ChatView : IDisposable
             ShowAgentNews(news);
             return;
         }
-        string from = text.StartsWith("[job ") ? "job" : text.StartsWith("[agent ") ? "agent" : "monitor";
-        long message = Add(tui.Message(Log, from, palette.Shell), "");
-        long body = tui.TextView(message);
-        tui.SetFocusable(body, false);
+        // One line, like a tool card: the first line of the notice; its output folds under it.
         string[] lines = text.Split('\n');
-        tui.AppendStyled(body, lines[0], palette.Shell, attrs: 1);
-        foreach (string line in lines.Skip(1).Take(PreviewLines))
-            tui.AppendStyled(body, "\n" + line, palette.Dim);
+        long card = Add(tui.Expander(Log, lines[0]), "");
+        // "[job 1 ended]" in yellow, the rest plain.
+        tui.ExpanderTitleAccent(card, lines[0].IndexOf(']') + 1, palette.Shell);
+        tui.ExpanderMarkColor(card, palette.Shell);
+        if (lines.Length == 1)
+            return;
+        long body = tui.TextView(card);
+        tui.SetFocusable(body, false);
+        Inner(tui, body, BoxRows);
+        tui.AppendStyled(body, string.Join("\n", lines.Skip(1).Take(PreviewLines)), palette.Dim);
         if (lines.Length - 1 > PreviewLines)
             tui.AppendStyled(body, $"\n… {lines.Length - 1 - PreviewLines} more lines", palette.Dim, Dim);
     }
@@ -826,7 +845,6 @@ internal sealed class ChatView : IDisposable
     {
         if (summaryCard == 0) {
             summaryCard = Add(tui.Expander(Log, ""), "");
-            tui.ExpanderBoxed(summaryCard);
             tui.SetColors(summaryCard, palette.Dim, Colors.Default);
             tui.ExpanderMarkColor(summaryCard, palette.Dim);
             tui.SetFocusable(summaryCard, false);
@@ -874,8 +892,9 @@ internal sealed class ChatView : IDisposable
         if (!show)
             return;
         var (shown, more) = TodoList.Window(list, TodoRows);
-        int width = Math.Max(10, ScreenWidth() - 1);
+        int width = Math.Max(10, ScreenWidth() - 3);
         tui.SetText(todoView, "");
+        tui.SetTitle(todoView, $" Tasks · {list.Count(t => t.Status == TodoStatus.Completed)}/{list.Count} done ");
         for (int i = 0; i < shown.Count; ++i) {
             TodoItem item = shown[i];
             string line = Shorten($" {TodoList.Mark(item.Status)} {item.Content}", width);
@@ -884,13 +903,11 @@ internal sealed class ChatView : IDisposable
                 TodoStatus.Completed => (palette.Dim, Dim | Strike),
                 _ => (Colors.Default, 0),
             };
-            // An empty row above, so the list stands apart from what is over it.
-            tui.AppendStyled(todoView, "\n" + line, color, attrs);
+            tui.AppendStyled(todoView, (i > 0 ? "\n" : "") + line, color, attrs);
         }
         if (more > 0)
             tui.AppendStyled(todoView, $"\n   … {more} more", palette.Dim, Dim);
-        // And one below, before the prompt.
-        tui.AppendStyled(todoView, "\n ", Colors.Default, 0);
+        // In a box of its own, with its frame.
         tui.SetSize(todoView, shown.Count + (more > 0 ? 1 : 0) + 2);
     }
 
@@ -1084,6 +1101,21 @@ internal sealed class ChatView : IDisposable
     // Rows a command's output box takes at most; past that it scrolls.
     private const int OutputRows = 9;
 
+    // Who speaks shows by a mark on the first row, not by a name: a blue ">" for the user (the
+    // style's accent), a dot for the model (the status bar names it).
+    private static long UserMessage(Tui tui, long parent, Palette palette)
+    {
+        long message = tui.Message(parent, "", palette.Agent);
+        tui.MessageMark(message, ">");
+        return message;
+    }
+
+    private static long ModelMessage(Tui tui, long parent)
+    {
+        // No dot yet: it comes with the first thing the model says (see TuiReplyView.Next).
+        return tui.Message(parent, "", Colors.Default);
+    }
+
     // A text inside a box: its own frame, up to `rows` rows of text (more scroll, with a bar).
     private static void Inner(Tui tui, long view, int rows)
     {
@@ -1091,6 +1123,7 @@ internal sealed class ChatView : IDisposable
         tui.TextScrollbar(view);
         tui.SetMaxSize(view, rows + 2);
     }
+
 
     // Under a command while it runs.
     private static long BackgroundHint(Tui tui, long parent, Palette palette)
@@ -1126,6 +1159,8 @@ internal sealed class ChatView : IDisposable
 
         private void Next(Piece piece)
         {
+            if (last == Piece.None)
+                tui.MessageMark(message, "●");
             if (last != Piece.None && last != piece) {
                 long gap = tui.Panel(message);
                 tui.SetSize(gap, 1);
@@ -1140,7 +1175,7 @@ internal sealed class ChatView : IDisposable
             Next(Piece.Block);
             // All gray: thinking is background, the answer stands out.
             thinking = tui.Expander(message, "Thinking...");
-            tui.ExpanderBoxed(thinking);
+            thought.Clear();
             tui.SetColors(thinking, palette.Dim, Colors.Default);
             tui.ExpanderMarkColor(thinking, palette.Dim);
             // Blocks open with a click on the arrow; the focus stays in the prompt.
@@ -1150,10 +1185,22 @@ internal sealed class ChatView : IDisposable
             Inner(tui, thoughts, BoxRows);
         }
 
-        public void AppendThought(string piece) => tui.AppendStyled(thoughts, piece, palette.Dim, Italic);
+        // Its start, for the folded line: "Thought for 5s · But first, the tests…".
+        private readonly System.Text.StringBuilder thought = new();
+        private const int ThoughtStart = 300;
 
-        public void EndThought(TimeSpan took) =>
-            tui.SetTitle(thinking, $"Thought for {Math.Max(1, (int)Math.Round(took.TotalSeconds))}s");
+        public void AppendThought(string piece)
+        {
+            if (thought.Length < ThoughtStart)
+                thought.Append(piece, 0, Math.Min(piece.Length, ThoughtStart - thought.Length));
+            tui.AppendStyled(thoughts, piece, palette.Dim, Italic);
+        }
+
+        public void EndThought(TimeSpan took)
+        {
+            string start = string.Join(" ", thought.ToString().Split((char[])['\n', '\r', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries));
+            tui.SetTitle(thinking, $"Thought for {Math.Max(1, (int)Math.Round(took.TotalSeconds))}s" + (start.Length > 0 ? " · " + start : ""));
+        }
 
         public void BeginText()
         {
@@ -1224,9 +1271,8 @@ internal sealed class ChatView : IDisposable
             group = null;
             DropWriting();
             Next(Piece.Block);
-            long card = tui.Expander(message, "… " + title);
-            tui.ExpanderBoxed(card);
-            tui.ExpanderMarkColor(card, palette.User);
+            long card = tui.Expander(message, "");
+            Title(card, title, State.Running);
             tui.SetFocusable(card, false);
             string? command = ForegroundCommand(call);
             tools[call.Id] = new Card(card, title, call.Name) { Command = command != null, Timeout = command != null ? ToolCards.Timeout(call) : default };
@@ -1243,7 +1289,7 @@ internal sealed class ChatView : IDisposable
                 tui.AppendStyled(tools[call.Id].Output, "… waiting for the result", palette.Dim, Dim);
                 return;
             }
-            tui.SetTitle(card, Running(tools[call.Id]));
+            Title(card, Running(tools[call.Id]), State.Running);
             if (live)
                 ticker ??= new Timer(_ => tui.Post(Tick), null, 1000, 1000);
             tui.Expand(card, true);
@@ -1264,8 +1310,6 @@ internal sealed class ChatView : IDisposable
                 DropWriting();
                 Next(Piece.Block);
                 long card = tui.Expander(message, "");
-                tui.ExpanderBoxed(card);
-                tui.ExpanderMarkColor(card, palette.User);
                 tui.SetFocusable(card, false);
                 long lines = tui.TextView(card);
                 tui.SetFocusable(lines, false);
@@ -1282,20 +1326,33 @@ internal sealed class ChatView : IDisposable
         private void Draw(Group group)
         {
             List<Looked> calls = group.Calls;
-            string mark = calls.Any(c => c.Summary == null) ? "…" : calls.Any(c => !c.Ok) ? "✗" : "✓";
-            string title = calls.Count == 1 ? Line(calls[0]) : ToolCards.GroupTitle(calls.Select(c => c.Tool).ToList());
-            tui.SetTitle(group.View, $"{mark} {title}");
+            State state = calls.Any(c => c.Summary == null) ? State.Running : calls.Any(c => !c.Ok) ? State.Failed : State.Ok;
+            string title = calls.Count == 1 ? Line(calls[0])
+                : ToolCards.GroupTitle(calls.Select(c => c.Tool).ToList()) + ToolCards.Targets(calls.Select(c => c.Title));
+            Title(group.View, title, state);
             tui.SetText(group.Lines, "");
             for (int i = 0; i < calls.Count; ++i) {
                 Looked call = calls[i];
-                string state = call.Summary == null ? "…" : call.Ok ? "✓" : "✗";
-                tui.AppendStyled(group.Lines, (i > 0 ? "\n" : "") + $"{state} {Line(call)}", call.Ok ? palette.Dim : palette.Error);
+                string done = call.Summary == null ? "…" : call.Ok ? "✓" : "✗";
+                tui.AppendStyled(group.Lines, (i > 0 ? "\n" : "") + $"{done} {Line(call)}", call.Ok ? palette.Dim : palette.Error);
                 if (call.Error != null)
                     tui.AppendStyled(group.Lines, "\n  " + call.Error, palette.Error);
             }
         }
 
         private static string Line(Looked call) => call.Title + (call.Summary is { Length: > 0 } summary ? " · " + summary : "");
+
+        // A card's one line: its verb (the first word) in yellow, red when it failed, the rest plain;
+        // the arrow says how it's going: gray while it runs, green when done, red when it failed.
+        private enum State { Running, Ok, Failed }
+
+        private void Title(long card, string text, State state)
+        {
+            tui.SetTitle(card, text);
+            int verb = text.IndexOf(' ') is var space and >= 0 ? space : text.Length;
+            tui.ExpanderTitleAccent(card, verb, state == State.Failed ? palette.Error : palette.Warning);
+            tui.ExpanderMarkColor(card, state switch { State.Running => palette.Dim, State.Ok => palette.Done, _ => palette.Error });
+        }
 
         private static string Running(Card card) =>
             ToolCards.Running(card.Title, card.Started is { } started ? TimeSpan.FromMilliseconds(Environment.TickCount64 - started) : null,
@@ -1307,13 +1364,13 @@ internal sealed class ChatView : IDisposable
             if (!tools.TryGetValue(id, out Card? card) || !card.Command)
                 return;
             card.Started ??= Environment.TickCount64;
-            tui.SetTitle(card.View, Running(card));
+            Title(card.View, Running(card), State.Running);
         }
 
         private void Tick()
         {
             foreach (Card card in tools.Values.Where(c => c.Command))
-                tui.SetTitle(card.View, Running(card));
+                Title(card.View, Running(card), State.Running);
         }
 
         // No command runs any more: the clock stops.
@@ -1354,7 +1411,7 @@ internal sealed class ChatView : IDisposable
             if (!tools.TryGetValue(id, out Card? card))
                 return;
             card.Lines += piece.Count(c => c == '\n');
-            tui.SetTitle(card.View, card.Command ? Running(card) : $"… {card.Title} · {ReadFileTool.Plural(card.Lines, "line")}");
+            Title(card.View, card.Command ? Running(card) : $"{card.Title} · {ReadFileTool.Plural(card.Lines, "line")}", State.Running);
             if (card.Shown > LiveChars)
                 return;
             if (card.Output == 0) {
@@ -1387,7 +1444,7 @@ internal sealed class ChatView : IDisposable
             StopTicker();
             if (card.Hint != 0)
                 tui.Destroy(card.Hint);
-            tui.SetTitle(card.View, $"{(result.Ok ? "✓" : "✗")} {card.Title} · {result.Summary}");
+            Title(card.View, $"{card.Title} · {result.Summary}", result.Ok ? State.Ok : State.Failed);
             // A command's card folds once it's done (or moved): its output stays inside, a click away.
             // Only a command that said nothing (or never ran) gets the result put in.
             if (card.Command)
@@ -1422,8 +1479,6 @@ internal sealed class ChatView : IDisposable
                         _ => palette.Dim,
                     }, kind == '…' ? Dim : 0);
                 }
-                if (lines.Count > 0)
-                    tui.Expand(card.View, true);
                 return;
             }
             tui.AppendStyled(output, Preview(result.Text), result.Ok ? palette.Dim : palette.Error);
@@ -1448,7 +1503,6 @@ internal sealed class ChatView : IDisposable
                 group = null;
                 Next(Piece.Block);
                 long card = tui.Expander(message, "");
-                tui.ExpanderBoxed(card);
                 tui.SetColors(card, palette.Dim, Colors.Default);
                 tui.ExpanderMarkColor(card, palette.Dim);
                 tui.SetFocusable(card, false);
@@ -1482,7 +1536,7 @@ internal sealed class ChatView : IDisposable
                     tui.Expand(card.View, false);
                 else if (card.Shown == 0 && card.Output != 0)
                     tui.SetText(card.Output, "");
-                tui.SetTitle(card.View, $"✗ {card.Title} · stopped");
+                Title(card.View, $"{card.Title} · stopped", State.Failed);
             }
             tools.Clear();
             Close();
@@ -1502,7 +1556,7 @@ internal sealed class ChatView : IDisposable
         public void ToolStatus(ToolCall call, string status)
         {
             if (tools.TryGetValue(call.Id, out Card? card))
-                tui.SetTitle(card.View, $"… {card.Title} · {status}");
+                Title(card.View, $"{card.Title} · {status}", State.Running);
         }
 
         private static string Preview(string text)
@@ -1551,7 +1605,8 @@ internal sealed class ChatView : IDisposable
         shellBox = null;
         entries.Clear();
         entries.AddRange(saved);
-        Replay(entries);
+        shownFrom = RecentHistory.Start(entries, RecentHistory.Shown);
+        Replay(entries, shownFrom);
     }
 
     // A saved session, newest first, back on screen and in the model's context.
@@ -1582,12 +1637,47 @@ internal sealed class ChatView : IDisposable
 
     private static string Shorten(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
 
-    // Draws saved messages the way they looked when they streamed.
-    private void Replay(IReadOnlyList<SessionEntry> entries)
+    // The first message drawn: the ones before it wait behind the "earlier messages" row.
+    private int shownFrom;
+
+    // "▲ N earlier messages · Load [50] [100] [All]", on top while some aren't drawn.
+    public long Earlier { get; private set; }
+
+    private static readonly int[] EarlierCounts = [50, 100, int.MaxValue];
+
+    private void ShowEarlier(int hidden)
+    {
+        long row = Add(tui.Panel(Log, row: true), "");
+        tui.SetSize(row, 1);
+        tui.SetFocusable(row, false);
+        string text = $"▲ {hidden} earlier {(hidden == 1 ? "message" : "messages")} · Load ";
+        long label = tui.TextView(row);
+        tui.SetFocusable(label, false);
+        tui.SetSize(label, text.Length);
+        tui.AppendStyled(label, text, palette.Dim);
+        Earlier = tui.Buttons(row);
+        foreach (int count in EarlierCounts)
+            tui.ListAdd(Earlier, count == int.MaxValue ? "All" : count.ToString());
+    }
+
+    // A button of the row: that many more earlier messages drawn (all of them for the last).
+    public void LoadEarlier(int index)
+    {
+        if (index < 0 || index >= EarlierCounts.Length || shownFrom == 0)
+            return;
+        shownFrom = RecentHistory.More(entries, shownFrom, EarlierCounts[index]);
+        Redraw();
+    }
+
+    // Draws saved messages the way they looked when they streamed, from `from` on.
+    private void Replay(IReadOnlyList<SessionEntry> entries, int from = 0)
     {
         string model = AgentSession.ModelName(connection());
         TuiReplyView? reply = null;
-        foreach (SessionEntry entry in entries) {
+        Earlier = 0;
+        if (from > 0)
+            ShowEarlier(from);
+        foreach (SessionEntry entry in entries.Skip(from)) {
             ChatMessage m = entry.Message;
             switch (m.Role) {
             case ChatRole.User when entry.Event:
@@ -1606,13 +1696,13 @@ internal sealed class ChatView : IDisposable
                 reply = null;
                 break;
             case ChatRole.User:
-                long you = Add(tui.Message(Log, "you", palette.User), entry.Shown);
+                long you = Add(UserMessage(tui, Log, palette), entry.Shown);
                 if (entry.Typed != null)
                     ShowAttached(you, Mentions.Summaries(m.Content).Select(p => new AttachedPath(p.Path, p.Summary)).ToList());
                 reply = null;
                 break;
             case ChatRole.Assistant:
-                reply ??= new TuiReplyView(tui, Add(tui.Message(Log, model, palette.Agent), ""), palette, live: false);
+                reply ??= new TuiReplyView(tui, Add(ModelMessage(tui, Log), ""), palette, live: false);
                 if (entry.Thinking?.Trim('\r', '\n') is { Length: > 0 } thinking) {
                     reply.BeginThought();
                     reply.AppendThought(thinking);

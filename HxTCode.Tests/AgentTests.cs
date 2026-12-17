@@ -397,6 +397,29 @@ public sealed class AgentToolTests : IDisposable
         Assert.Equal("c", File.ReadAllText(Path.Combine(temp.Root, "c.txt")));
     }
 
+    // While its question waits for the user, the subagent's row says it's blocked; after, it works again.
+    [Fact]
+    public async Task ASubagentWaitingForAnOkIsBlocked()
+    {
+        var seen = new ConcurrentQueue<bool>();
+        tools.Confirm = (change, _) => {
+            if (ToolBox.Asking != null)
+                seen.Enqueue(tools.Agents!.Runs.All.Single().Blocked);
+            return Task.FromResult(Approval.Once);
+        };
+        var writeB = new ToolCall("w1", "write_file", "{\"path\":\"b.txt\",\"content\":\"b\"}");
+        var connection = new RoutedConnection(new() {
+            ["go"] = [[ChatChunk.ToolUse(Agent("c1", "make b", description: "Make b"))], [ChatChunk.Answer("ok")]],
+            ["make b"] = [[ChatChunk.ToolUse(writeB)], [ChatChunk.Answer("made b")]],
+        });
+
+        await All(session.SendAsync(connection, "go"));
+        await AgentsEnded();
+
+        Assert.Equal([true], seen);
+        Assert.False(tools.Agents!.Runs.All.Single().Blocked);
+    }
+
     // A subagent's changes are saved in the checkpoints of the message that started it, so Esc can
     // take them back, even when they come after the main answer ended.
     [Fact]

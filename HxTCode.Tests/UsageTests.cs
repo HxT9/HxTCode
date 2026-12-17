@@ -46,6 +46,15 @@ public class UsageTextTests
     }
 
     [Fact]
+    public void ThePercentOfTheContextIsRoundedDownAndNeedsItsSize()
+    {
+        Assert.Equal(9, UsageText.Percent(12345, 131072));
+        Assert.Equal(100, UsageText.Percent(200, 100));
+        Assert.Null(UsageText.Percent(12345, null));
+        Assert.Null(UsageText.Percent(12345, 0));
+    }
+
+    [Fact]
     public void TokensAreInOutCached() =>
         Assert.Equal("[1.2k in/30 out/1k cached]", UsageText.Tokens(new ChatUsage(1234, 30, 1000, 0)));
 }

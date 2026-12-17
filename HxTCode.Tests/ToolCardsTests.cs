@@ -64,15 +64,15 @@ public class ToolCardsTests
     [Fact]
     public void ARunningCommandShowsItsTimeAndTimeout()
     {
-        Assert.Equal("… Run dotnet test · 4s · timeout 10m", ToolCards.Running("Run dotnet test", TimeSpan.FromSeconds(4.6), TimeSpan.FromMinutes(10), 0));
-        Assert.Equal("… Run x · 75s · timeout 1m 30s · 3 lines", ToolCards.Running("Run x", TimeSpan.FromSeconds(75), TimeSpan.FromSeconds(90), 3));
-        Assert.Equal("… Run x · 0s · timeout 45s", ToolCards.Running("Run x", TimeSpan.Zero, TimeSpan.FromSeconds(45), 0));
+        Assert.Equal("Run dotnet test · 4s · timeout 10m", ToolCards.Running("Run dotnet test", TimeSpan.FromSeconds(4.6), TimeSpan.FromMinutes(10), 0));
+        Assert.Equal("Run x · 75s · timeout 1m 30s · 3 lines", ToolCards.Running("Run x", TimeSpan.FromSeconds(75), TimeSpan.FromSeconds(90), 3));
+        Assert.Equal("Run x · 0s · timeout 45s", ToolCards.Running("Run x", TimeSpan.Zero, TimeSpan.FromSeconds(45), 0));
     }
 
     // Not started yet (the user, the judge or other tools come first): no clock, its timeout hasn't begun.
     [Fact]
     public void ACommandNotStartedYetIsWaiting() =>
-        Assert.Equal("… Run x · waiting · timeout 45s", ToolCards.Running("Run x", null, TimeSpan.FromSeconds(45), 0));
+        Assert.Equal("Run x · waiting · timeout 45s", ToolCards.Running("Run x", null, TimeSpan.FromSeconds(45), 0));
 
     [Fact]
     public void TheTimeoutIsTheCommandsOwnOrTheDefault()
@@ -102,5 +102,14 @@ public class ToolCardsTests
 
         string wide = ToolCards.Request("{\"text\":\"" + new string('x', 500) + "\"}", width: 20).Single();
         Assert.Equal("text: " + new string('x', 13) + "…", wide);
+    }
+
+    // "Read 2 files (App.cs, Ui.cs)": a group's line says what it looked at, the verbs dropped.
+    [Fact]
+    public void AGroupSaysWhatItLookedAt()
+    {
+        Assert.Equal(" (App.cs, src/Ui.cs)", ToolCards.Targets(["Read App.cs", "Read src/Ui.cs"]));
+        Assert.Equal(" (\"todo\" in src)", ToolCards.Targets(["Grep \"todo\" in src"]));
+        Assert.Equal("", ToolCards.Targets([]));
     }
 }

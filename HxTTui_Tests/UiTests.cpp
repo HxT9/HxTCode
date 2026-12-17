@@ -684,3 +684,93 @@ public:
         Assert::AreEqual(std::string("XY"), box->text());
     }
 };
+
+// The wheel stays with what it scrolls: a box that comes under the mouse while the chat scrolls
+// doesn't take it. Only a pause or a move of the mouse starts a new scroll where the mouse is.
+TEST_CLASS(WheelTests)
+{
+    struct Chat {
+        Ui ui;
+        int64_t now = 0;
+        ScrollView* chat;
+        TextView* box;
+        int boxEnd = 0;
+
+        Chat()
+        {
+            ui.resize(30, 10);
+            ui.now = [this] { return now; };
+            chat = ui.create<ScrollView>(Ui::RootId);
+            for (int i = 0; i < 20; ++i)
+                ui.create<TextView>(chat->id())->setText("line");
+            box = ui.create<TextView>(chat->id());
+            box->border = true;
+            box->scrollbar = true;
+            box->maxSize = 5;
+            std::string many;
+            for (int i = 0; i < 30; ++i)
+                many += "row\n";
+            box->setText(many);
+            for (int i = 0; i < 20; ++i)
+                ui.create<TextView>(chat->id())->setText("line");
+            ui.render();
+            boxEnd = box->scrollTop();
+        }
+
+        void wheel(int y, int64_t at)
+        {
+            now = at;
+            UiEvents out;
+            ui.dispatch(mouseEvent(MouseButton::WheelUp, 5, y), out);
+            ui.render();
+        }
+
+        // Turns the wheel over the chat until the box is under the mouse (row 5).
+        void scrollToTheBox(int64_t& at)
+        {
+            while (!boxUnderTheMouse(5)) {
+                wheel(5, at += 50);
+                Assert::IsTrue(at < 5000, (L"the box never came under the mouse; chat at " + std::to_wstring(chat->scrollTop()) +
+                    L", box at " + std::to_wstring(box->rect().y)).c_str());
+            }
+        }
+
+        bool boxUnderTheMouse(int y) const { return box->rect().y <= y && y < box->rect().y + box->rect().height; }
+    };
+
+    TEST_METHOD(TheChatKeepsTheWheelWhenABoxComesUnderTheMouse)
+    {
+        Chat t;
+        int64_t at = 0;
+        t.scrollToTheBox(at);
+        int chatTop = t.chat->scrollTop();
+
+        t.wheel(5, at += 50);
+
+        Assert::AreEqual(t.boxEnd, t.box->scrollTop());
+        Assert::IsTrue(t.chat->scrollTop() < chatTop);
+    }
+
+    TEST_METHOD(AfterAPauseTheBoxUnderTheMouseScrolls)
+    {
+        Chat t;
+        int64_t at = 0;
+        t.scrollToTheBox(at);
+
+        t.wheel(5, at += 1000);
+
+        Assert::IsTrue(t.box->scrollTop() < t.boxEnd);
+    }
+
+    TEST_METHOD(MovingTheMouseStartsANewScroll)
+    {
+        Chat t;
+        int64_t at = 0;
+        t.scrollToTheBox(at);
+        Assert::IsTrue(t.boxUnderTheMouse(7));
+
+        t.wheel(7, at += 50);
+
+        Assert::IsTrue(t.box->scrollTop() < t.boxEnd);
+    }
+};

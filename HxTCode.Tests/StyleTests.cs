@@ -37,23 +37,7 @@ public sealed class StyleTests
     public void EveryStyleIsListedOnceWithAName()
     {
         Assert.Equal(Enum.GetValues<UiStyle>().Order(), UiStyles.Listed.Select(s => s.Style).Order());
-        Assert.All(UiStyles.Listed, s => Assert.False(string.IsNullOrWhiteSpace(s.Name)));
-        Assert.Equal("Dark · Classic", UiStyles.Labels[UiStyles.Row(UiStyle.Classic)]);
-    }
-
-    [Fact]
-    public void ListedDarkThenLightThenAnimated()
-    {
-        StyleGroup[] groups = UiStyles.Listed.Select(s => s.Group).ToArray();
-        Assert.Equal(groups.Order(), groups);
-    }
-
-    [Fact]
-    public void ThereAreDarkLightAndAnimatedStyles()
-    {
-        Assert.True(UiStyles.Listed.Count(s => s.Group == StyleGroup.Dark) >= 3);
-        Assert.True(UiStyles.Listed.Count(s => s.Group == StyleGroup.Light) >= 2);
-        Assert.True(UiStyles.Listed.Count(s => s.Group == StyleGroup.Animated) >= 4);
+        Assert.Equal(["Dark", "Starry"], UiStyles.Labels);
     }
 
     [Theory]
@@ -71,46 +55,33 @@ public sealed class StyleTests
         Assert.Equal(29, palette.ThemeColors().Length);
     }
 
-    [Theory]
-    [MemberData(nameof(AllStyles))]
-    public void OnlyAnimatedStylesMove(UiStyle style)
+    [Fact]
+    public void OnlyStarryMoves()
     {
-        var listed = UiStyles.Listed.Single(s => s.Style == style);
-        Assert.Equal(listed.Group == StyleGroup.Animated, UiStyles.PaletteOf(style).Effect != BackgroundEffect.None);
+        Assert.Equal(BackgroundEffect.None, UiStyles.PaletteOf(UiStyle.Dark).Effect);
+        Assert.Equal(BackgroundEffect.Stars, UiStyles.PaletteOf(UiStyle.Starry).Effect);
     }
 
+    // Vivid: a bright yellow, blue and purple; the library starts with the same colors.
     [Fact]
-    public void ClassicKeepsTheColorsItAlwaysHad()
+    public void DarkIsTheLibrarysOwnTheme()
     {
-        Palette classic = UiStyles.PaletteOf(UiStyle.Classic);
-        Assert.Equal((Palette.Default, Palette.Default), (classic.Text, classic.Background));
-        Assert.Equal((0x87D787, 0x5FAFFF, 0xFF5F5F, 0xD7AF5F, 0x808080, 0x303030),
-            (classic.User, classic.Agent, classic.Error, classic.Shell, classic.Dim, classic.PromptBox));
-        Assert.Equal(BackgroundEffect.None, classic.Effect);
+        Palette dark = UiStyles.PaletteOf(UiStyle.Dark);
+        Assert.Equal((Palette.Default, Palette.Default), (dark.Text, dark.Background));
+        Assert.Equal((0x6FE08A, 0x40A9FF, 0xFF5F5F, 0xFFD866, 0x808080, 0x303030),
+            (dark.User, dark.Agent, dark.Error, dark.Shell, dark.Dim, dark.PromptBox));
         // The library's built-in theme, in HxTTuiThemeColor order.
         int[] library = [
-            -1, -1, 0x5FAFFF, 0x585858, 0x264F78, 0x5FAFFF, 0x5FAFFF, 0x808080, 0x585858, 0x5FAFFF,
-            0x3A3A3A, 0x6C6C6C, 0xD7AF5F, 0xD4D4D4, 0xC586C0, 0xCE9178, 0x6A9955, 0xB5CEA8, 0xDCDCAA, 0x9CDCFE,
-            0x87D787, 0xFF8787, 0x5FD7D7, 0x5FAFFF, 0xD7AF87, 0x8A8A8A, 0x6C6C6C, 0x6CB6FF, 0x87D787,
+            -1, -1, 0x40A9FF, 0x585858, 0x264F78, 0x40A9FF, 0x40A9FF, 0x808080, 0x585858, 0x40A9FF,
+            0x3A3A3A, 0x6C6C6C, 0xFFD866, 0xD4D4D4, 0xD47CFF, 0xCE9178, 0x6A9955, 0xB5CEA8, 0xDCDCAA, 0x9CDCFE,
+            0x6FE08A, 0xFF8787, 0x5FD7D7, 0x40A9FF, 0x5ED0FF, 0x8A8A8A, 0x6C6C6C, 0x58B8FF, 0x6FE08A,
         ];
-        Assert.Equal(library, classic.ThemeColors());
+        Assert.Equal(library, dark.ThemeColors());
     }
 
     [Fact]
-    public void StarryNightIsClassicWithStars() =>
-        Assert.Equal(UiStyles.Classic with { Effect = BackgroundEffect.Stars }, UiStyles.PaletteOf(UiStyle.StarryNight));
-
-    [Theory]
-    [MemberData(nameof(AllStyles))]
-    public void LightStylesPaintALightScreen(UiStyle style)
-    {
-        if (UiStyles.Listed.Single(s => s.Style == style).Group != StyleGroup.Light)
-            return;
-        Palette palette = UiStyles.PaletteOf(style);
-        Assert.NotEqual(Palette.Default, palette.Text);
-        Assert.NotEqual(Palette.Default, palette.Background);
-        Assert.True(Luminance(palette.Background) > 0.7, $"{style} background isn't light");
-    }
+    public void StarryIsDarkWithStars() =>
+        Assert.Equal(UiStyles.Dark with { Effect = BackgroundEffect.Stars }, UiStyles.PaletteOf(UiStyle.Starry));
 
     // Every style that paints its own background (all light ones do) keeps its text readable:
     // at least 4.5:1, on the screen, in the prompt box, and on selected rows.
@@ -132,13 +103,32 @@ public sealed class StyleTests
     }
 
     [Fact]
-    public void ANewStyleIsSavedByName()
+    public void AStyleIsSavedByName()
     {
         string path = Path.Combine(Path.GetTempPath(), "HxTCodeTests", Guid.NewGuid().ToString("N"), "settings.json");
         try {
-            new Settings { Style = UiStyle.DigitalRain }.Save(path);
-            Assert.Contains("\"DigitalRain\"", File.ReadAllText(path));
-            Assert.Equal(UiStyle.DigitalRain, Settings.Load(path).Style);
+            new Settings { Style = UiStyle.Starry }.Save(path);
+            Assert.Contains("\"Starry\"", File.ReadAllText(path));
+            Assert.Equal(UiStyle.Starry, Settings.Load(path).Style);
+        }
+        finally {
+            Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);
+        }
+    }
+
+    // The styles that were dropped: a file that names one still loads, as the closest one left.
+    [Theory]
+    [InlineData("StarryNight", UiStyle.Starry)]
+    [InlineData("Classic", UiStyle.Dark)]
+    [InlineData("Ocean", UiStyle.Dark)]
+    [InlineData("DigitalRain", UiStyle.Dark)]
+    public void AnOldStyleNameStillLoads(string saved, UiStyle loaded)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "HxTCodeTests", Guid.NewGuid().ToString("N"), "settings.json");
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, $"{{\"Style\":\"{saved}\"}}");
+            Assert.Equal(loaded, Settings.Load(path).Style);
         }
         finally {
             Directory.Delete(Path.GetDirectoryName(path)!, recursive: true);

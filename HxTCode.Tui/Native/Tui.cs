@@ -143,6 +143,10 @@ internal sealed unsafe class Tui : IDisposable
     // A scrollbar column on the right of a text view, drawn while there's more than fits.
     public void TextScrollbar(long view, bool on = true) => NativeMethods.TextScrollbar(app, H(view), on ? 1 : 0);
     public void ExpanderBoxed(long expander, bool boxed = true) => NativeMethods.ExpanderSetBoxed(app, H(expander), boxed ? 1 : 0);
+    // The title's first `chars` chars in `color`, bold (a tool's verb); the rest plain.
+    public void ExpanderTitleAccent(long expander, int chars, int color) => NativeMethods.ExpanderSetTitleAccent(app, H(expander), chars, color);
+    // A glyph on the message's first row instead of the bar ("" for the bar).
+    public void MessageMark(long message, string mark) => NativeMethods.MessageSetMark(app, H(message), mark);
     public void SetShrink(long panel, bool shrinks) => NativeMethods.SetShrink(app, H(panel), shrinks ? 1 : 0);
     public void SetFocusable(long panel, bool focusable) => NativeMethods.SetFocusable(app, H(panel), focusable ? 1 : 0);
     // While it has the focus, Shift+Tab comes as a key event instead of moving the focus back.

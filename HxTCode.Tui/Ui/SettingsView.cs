@@ -96,7 +96,7 @@ internal sealed class SettingsView
     public event Action<UiStyle>? StyleShown;
     // A picked style is on screen but not saved.
     private bool previewing;
-    private Palette palette = UiStyles.Classic;
+    private Palette palette = UiStyles.Dark;
 
     public SettingsView(Tui tui, long parent, Settings settings, string path)
     {

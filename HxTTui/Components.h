@@ -53,6 +53,8 @@ public:
 
     std::u32string label;
     Color accent = Theme::BorderFocused;
+    // Set: this glyph on the first row (in the accent) instead of the bar down the side.
+    std::u32string mark;
 
     // Children (a thinking box, tool cards) stack under the label, above the text, inside the bar.
     Rect contentIn(const Rect& outer) const override;
@@ -77,6 +79,9 @@ public:
     Color markColor = Theme::Mark;
     // Open, the content sits in a rounded frame, indented under the title.
     bool boxed = false;
+    // The title's first chars ("Ran" in "Ran npm test") in this color, bold; the rest plain.
+    int titleAccentChars = 0;
+    Color titleAccent = DefaultColor;
 
     bool expanded() const { return open; }
     // Emits Toggle into `out` when the state changes and `out` is given.

@@ -5,9 +5,20 @@ using HxTCode.Tools;
 
 namespace HxTCode;
 
-// How the app looks: its colors, and for some something moving behind the prompt (see UiStyles).
-[JsonConverter(typeof(JsonStringEnumConverter<UiStyle>))]
-public enum UiStyle { Classic, StarryNight, Ocean, Forest, Mono, Daylight, Paper, Snowfall, DigitalRain, Fireflies, Aurora }
+// How the app looks: its colors, and for Starry stars moving behind the prompt (see UiStyles).
+[JsonConverter(typeof(UiStyleConverter))]
+public enum UiStyle { Dark, Starry }
+
+// Saved by name. The styles that were dropped load as the closest one left: StarryNight as Starry,
+// the rest (Classic, Ocean, ...) as Dark.
+public sealed class UiStyleConverter : JsonConverter<UiStyle>
+{
+    public override UiStyle Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String && reader.GetString() is "Starry" or "StarryNight" ? UiStyle.Starry : UiStyle.Dark;
+
+    public override void Write(Utf8JsonWriter writer, UiStyle value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToString());
+}
 
 // Off: nothing. Bell: the terminal bell. BellAndSystem: the bell, a desktop notification where the
 // terminal shows them, and on Windows a flashing taskbar button.
@@ -150,7 +161,7 @@ public sealed class Settings
     public IConnection Connection { get; set; } = new LocalOpenAiConnection();
     // The endpoint types not in use, as last set (their keys too), for when /settings switches back.
     public List<IConnection> OtherConnections { get; set; } = [];
-    public UiStyle Style { get; set; } = UiStyle.Classic;
+    public UiStyle Style { get; set; } = UiStyle.Dark;
     public UiOptions Ui { get; set; } = new();
     public CompactOptions Compact { get; set; } = new();
     // Tool steps one prompt may take (0: no limit).

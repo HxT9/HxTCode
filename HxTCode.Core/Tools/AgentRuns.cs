@@ -95,6 +95,18 @@ public sealed class AgentRun(int id, string title, string task, CancellationToke
         Changed?.Invoke();
     }
 
+    // The run whose work this is (set where it works): its questions mark it blocked.
+    internal static readonly AsyncLocal<AgentRun?> Current = new();
+
+    // A question of its waits for the user (or for its turn to be asked).
+    public bool Blocked { get; private set; }
+
+    internal void Block(bool blocked)
+    {
+        Blocked = blocked;
+        Changed?.Invoke();
+    }
+
     // Stops it without news (its conversation is gone).
     public void Drop()
     {

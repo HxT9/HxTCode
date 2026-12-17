@@ -43,7 +43,7 @@ void ScrollView::layout(const Rect& r)
         for (const auto& child : children()) {
             int height = 0;
             if (child->visible) {
-                height = stackedHeight(*child, width);
+                height = child->heldHeight(width);
                 total += height + (shown++ > 0 ? gap : 0);
             }
             heights.push_back(height);
@@ -67,31 +67,40 @@ void ScrollView::layout(const Rect& r)
 
     scroll = followTail ? maxScroll() : std::clamp(scroll, 0, maxScroll());
 
+    // Only what's on screen is laid out inside: a long chat has thousands of cards, and each
+    // key typed draws a frame. The rest just take their place.
     Rect view = viewport();
+    Rect outerClip = layoutClip;
+    layoutClip = layoutClip.intersect(view);
     int y = view.y - scroll;
     bool first = true;
     for (size_t i = 0; i < children().size(); ++i) {
         Panel& child = *children()[i];
         if (!child.visible) {
-            child.layout({ view.x, view.y, 0, 0 });
+            place(child, { view.x, view.y, 0, 0 });
             continue;
         }
         if (!first)
             y += gap;
         first = false;
-        child.layout({ view.x, y, view.width, heights[i] });
+        place(child, { view.x, y, view.width, heights[i] });
         y += heights[i];
     }
+    layoutClip = outerClip;
 }
 
 int ScrollView::measure(int width) const
 {
+    // At the width the children are laid out at: with last frame's scrollbar, its column off. A
+    // second width would wrap and measure the whole chat again each frame (heights keep one width).
     int inner = contentWidth(width);
+    if (scrollbar && inner > 1)
+        --inner;
     int total = 0;
     int shown = 0;
     for (const auto& child : children())
         if (child->visible)
-            total += stackedHeight(*child, inner) + (shown++ > 0 ? gap : 0);
+            total += child->heldHeight(inner) + (shown++ > 0 ? gap : 0);
     return total + frameHeight(width);
 }
 
@@ -231,7 +240,7 @@ int MessageView::childRows(int width) const
     int rows = 0;
     for (const auto& child : children())
         if (child->visible)
-            rows += stackedHeight(*child, inner);
+            rows += child->heldHeight(inner);
     return rows;
 }
 
@@ -251,26 +260,32 @@ Rect MessageView::childArea() const
 
 int MessageView::measure(int width) const
 {
-    if (text().empty() && childRows(width) > 0)
-        return frameHeight(width);
-    return TextView::measure(width);
+    // As contentIn has it, but the children measured once (contentIn measures them each call).
+    constexpr int tall = 1 << 20;
+    Rect text = TextView::contentIn({ 0, 0, width, tall });
+    int rows = childRows(width);
+    int frame = tall - text.height + (label.empty() ? 0 : 1) + rows;
+    if (this->text().empty() && rows > 0)
+        return frame;
+    return linesAt(std::max(0, text.width - 2)) + frame;
 }
 
 void MessageView::layout(const Rect& r)
 {
-    // Takes the rect; the children it lays out in the text's place are moved right after.
-    TextView::layout(r);
+    // Takes the rect (not Panel::layout: that would lay every child out once more, in a column).
+    setRect(r);
     Rect inner = TextView::contentIn(r);
     int x = inner.x + 2;
     int width = std::max(0, inner.width - 2);
     int y = inner.y + (label.empty() ? 0 : 1);
+    // Hundreds of cards in one answer: those out of sight are parked (see Panel::place).
     for (const auto& child : children()) {
         if (!child->visible) {
-            child->layout({ x, y, 0, 0 });
+            place(*child, { x, y, 0, 0 });
             continue;
         }
-        int height = stackedHeight(*child, width);
-        child->layout({ x, y, width, height });
+        int height = child->heldHeight(width);
+        place(*child, { x, y, width, height });
         y += height;
     }
 }
@@ -282,8 +297,11 @@ void MessageView::draw(Painter& painter, bool focused) const
     Rect r = TextView::contentIn(rect());
     Style bar = style;
     bar.fg = accent;
-    for (int y = r.y; y < r.y + r.height; ++y)
-        painter.put(r.x, y, U'\x258E', bar);
+    if (!mark.empty())
+        painter.put(r.x, r.y, mark[0], bar);
+    else
+        for (int y = r.y; y < r.y + r.height; ++y)
+            painter.put(r.x, y, U'\x258E', bar);
 
     if (!label.empty()) {
         Style heading = bar;
@@ -299,6 +317,7 @@ void Expander::setExpanded(bool value, UiEvents* out)
     if (open == value)
         return;
     open = value;
+    touch();
     if (out) {
         UiEvent e = widgetEvent(UiEvent::Kind::Toggle, id());
         e.index = open ? 1 : 0;
@@ -365,7 +384,16 @@ void Expander::draw(Painter& painter, bool focused) const
 
     Style heading = line;
     heading.attrs |= Attr::Bold;
-    painter.text(head.x + 2, head.y, Unicode::fit(title, std::max(0, head.width - 2)), heading);
+    std::u32string shown(Unicode::fit(title, std::max(0, head.width - 2)));
+    if (titleAccentChars > 0) {
+        size_t split = std::min(shown.size(), static_cast<size_t>(titleAccentChars));
+        Style verb = heading;
+        verb.fg = titleAccent;
+        painter.text(head.x + 2, head.y, shown.substr(0, split), verb);
+        painter.text(head.x + 2 + Unicode::width(shown.substr(0, split)), head.y, shown.substr(split), line);
+    }
+    else
+        painter.text(head.x + 2, head.y, shown, heading);
 
     Rect frame = { head.x + 2, head.y + 1, head.width - 2, Panel::contentIn(rect()).height - 1 };
     if (boxed && open && frame.width >= 2 && frame.height >= 2) {

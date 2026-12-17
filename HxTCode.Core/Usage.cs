@@ -46,5 +46,8 @@ public static class UsageText
 
     public static string Context(int used, int? max) => max is { } m ? $"{Count(used)}/{Count(m)}" : Count(used);
 
+    // How full the context is, 0-100 (rounded down); null without its size.
+    public static int? Percent(int used, int? max) => max is > 0 and var m ? Math.Min(100, (int)(used * 100L / m)) : null;
+
     public static string Tokens(ChatUsage usage) => $"[{Count(usage.In)} in/{Count(usage.Out)} out/{Count(usage.Cached)} cached]";
 }

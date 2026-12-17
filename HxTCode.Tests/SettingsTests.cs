@@ -35,24 +35,24 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
-    public void StyleDefaultsToClassic() => Assert.Equal(UiStyle.Classic, new Settings().Style);
+    public void StyleDefaultsToDark() => Assert.Equal(UiStyle.Dark, new Settings().Style);
 
     [Fact]
     public void StyleIsSavedByName()
     {
-        new Settings { Style = UiStyle.StarryNight }.Save(FilePath);
+        new Settings { Style = UiStyle.Starry }.Save(FilePath);
 
-        Assert.Contains("\"StarryNight\"", File.ReadAllText(FilePath));
-        Assert.Equal(UiStyle.StarryNight, Settings.Load(FilePath).Style);
+        Assert.Contains("\"Starry\"", File.ReadAllText(FilePath));
+        Assert.Equal(UiStyle.Starry, Settings.Load(FilePath).Style);
     }
 
     [Fact]
-    public void AnOldFileWithoutAStyleIsClassic()
+    public void AnOldFileWithoutAStyleIsDark()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         File.WriteAllText(FilePath, "{\"Connection\":{\"type\":\"local-openai\",\"Url\":\"http://box:1\"}}");
 
-        Assert.Equal(UiStyle.Classic, Settings.Load(FilePath).Style);
+        Assert.Equal(UiStyle.Dark, Settings.Load(FilePath).Style);
     }
 
     [Fact]
@@ -84,7 +84,7 @@ public sealed class SettingsTests : IDisposable
     public void EveryStyleHasAName()
     {
         Assert.Equal(Enum.GetValues<UiStyle>().Length, UiStyles.Labels.Length);
-        Assert.Equal("Starry night", UiStyles.Name(UiStyle.StarryNight));
+        Assert.Equal("Starry", UiStyles.Name(UiStyle.Starry));
     }
 
     [Fact]

@@ -1,4 +1,6 @@
 #include "Ui.h"
+
+#include <chrono>
 #include "Unicode.h"
 #include "Utf8.h"
 
@@ -24,6 +26,8 @@ void Ui::unregister(Panel& panel)
         focused = nullptr;
     if (captured == &panel)
         captured = nullptr;
+    if (wheeled == &panel)
+        wheeled = nullptr;
     if (revealed == &panel)
         revealed = nullptr;
     panels.erase(panel.id());
@@ -67,6 +71,8 @@ bool Ui::tickTree(Panel& panel, int64_t nowMs)
     if (!panel.visible)
         return false;
     bool changed = panel.animating() && panel.animate(nowMs);
+    if (changed)
+        panel.touch();
     if (!panel.showsChildren())
         return changed;
     for (const auto& child : panel.children())
@@ -142,8 +148,12 @@ void Ui::setFocus(Panel* panel)
     markDirty();
     Panel* left = focused;
     focused = panel;
-    if (left)
+    if (left) {
         left->onBlur();
+        left->touch();
+    }
+    if (panel)
+        panel->touch();
 }
 
 void Ui::clearSelection()
@@ -240,6 +250,11 @@ bool Ui::focusToward(int arrow)
         return false;
     bool vertical = arrow == Key::Up || arrow == Key::Down;
     bool forward = arrow == Key::Down || arrow == Key::Right;
+    // Parked panels keep old rects: the moves are measured on a full layout.
+    Panel::layoutAll = true;
+    rootPanel->layout({ 0, 0, width, height });
+    Panel::layoutAll = false;
+    markDirty();
     Rect from = focused->rect();
 
     std::vector<Panel*> candidates;
@@ -340,6 +355,7 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
 
         for (Panel* p = focused; p; p = p->parent())
             if (p->onKey(event, out)) {
+                p->touch();
                 markDirty();
                 return;
             }
@@ -363,6 +379,7 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
             focused = nullptr;
         for (Panel* p = focused; p; p = p->parent())
             if (p->onPaste(event.text, out)) {
+                p->touch();
                 markDirty();
                 return;
             }
@@ -421,14 +438,39 @@ void Ui::dispatch(const TerminalEvent& event, UiEvents& out)
             // Anywhere else it pastes into the focused input, so a click on the messages fills the prompt.
             if (event.key == MouseButton::Right && focused && isShown(focused) && focused->pastesOnRightClick() && readClipboard) {
                 std::string text = readClipboard();
-                if (!text.empty())
+                if (!text.empty()) {
                     focused->onPaste(text, out);
+                    focused->touch();
+                }
                 return;
             }
         }
 
+        // A turn of the wheel goes on scrolling what the last one did, unless it paused or the mouse moved.
+        if (event.mouse == MouseAction::Wheel) {
+            int64_t at = now();
+            bool goesOn = wheeled && at - wheelAt < WheelPauseMs
+                && std::abs(event.x - wheelX) < WheelMove && std::abs(event.y - wheelY) < WheelMove;
+            wheelAt = at;
+            if (!goesOn) {
+                wheeled = nullptr;
+                wheelX = event.x;
+                wheelY = event.y;
+            }
+            for (Panel* p = goesOn ? wheeled : target; p; p = p->parent())
+                if (p->onMouse(event, out)) {
+                    wheeled = p;
+                    p->touch();
+                    markDirty();
+                    return;
+                }
+            passThrough.source = target ? target->id() : 0;
+            break;
+        }
+
         for (Panel* p = target; p; p = p->parent())
             if (p->onMouse(event, out)) {
+                p->touch();
                 markDirty();
                 return;
             }
@@ -476,6 +518,11 @@ std::string Ui::render()
     else
         back.clear();
 
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
+    Clock::time_point start = Clock::now();
+    Panel::layoutFocus = focused;
+    Panel::layoutClip = { 0, 0, width, height };
     rootPanel->layout({ 0, 0, width, height });
     // A newly focused widget inside a scroll view is scrolled into sight.
     if (focused != revealed) {
@@ -485,6 +532,9 @@ std::string Ui::render()
                 if (p->reveal(*focused))
                     rootPanel->layout({ 0, 0, width, height });
     }
+    Panel::layoutFocus = nullptr;
+    times.layout = ms(start);
+    start = Clock::now();
     drawTree(*rootPanel, { 0, 0, width, height });
     drawSelection();
     drawToasts();
@@ -492,7 +542,10 @@ std::string Ui::render()
     if (Theme::Text != DefaultColor || Theme::Background != DefaultColor)
         back.fillDefaults(Theme::Text, Theme::Background);
 
+    times.draw = ms(start);
+    start = Clock::now();
     std::string out = renderDiff(front, back);
+    times.diff = ms(start);
 
     int x = 0, y = 0;
     if (focused && isShown(focused) && focused->cursor(x, y) && focused->contentRect().contains(x, y))

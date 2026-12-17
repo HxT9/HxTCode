@@ -110,6 +110,7 @@ public sealed class AgentTool(ToolBox tools, string root) : IAsyncTool
     private async Task WorkAsync(Conversation talk, string prompt, CancellationTokenSource own)
     {
         AgentRun shown = talk.Shown;
+        AgentRun.Current.Value = shown;
         var progress = new AgentProgress(shown.Report, doing: prompt == shown.Task ? "Working" : "Answering you");
         talk.Child.UsageChanged += usage => progress.Tokens(usage.Context);
         progress.Report();
@@ -158,6 +159,7 @@ public sealed class AgentTool(ToolBox tools, string root) : IAsyncTool
         var child = new ChatSession(box, SystemPrompt(kind, root));
         using var own = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         AgentRun shown = Runs.Start($"{Capital(kind)} agent: {label}", task, own);
+        AgentRun.Current.Value = shown;
         var progress = new AgentProgress(shown.Report);
         child.UsageChanged += usage => progress.Tokens(usage.Context);
         progress.Report();

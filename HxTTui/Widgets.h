@@ -87,6 +87,25 @@ public:
     Style style;
 
     Rect rect() const { return area; }
+    // Takes `r` without laying out the children: a scroll view's child far off screen. Its
+    // children keep their old rects; nothing below it is drawn, clicked or found (see isParked).
+    void park(const Rect& r) { area = r; parked = true; }
+    bool isParked() const { return parked; }
+    // Set by the UI while it lays out: the focused panel, and the part of the screen that shows
+    // (a scroll view narrows it to its viewport for its children). Scroll views and messages lay
+    // out in full the children in it and the one holding the focus, and park the rest.
+    // `layoutAll`: none parked.
+    static inline const Panel* layoutFocus = nullptr;
+    static inline Rect layoutClip{ 0, 0, 1 << 20, 1 << 20 };
+    static inline bool layoutAll = false;
+
+    // Its height in a column at `width`, kept until touch(): a scroll view's children, so a frame
+    // measures only the messages that changed, not the whole chat.
+    int heldHeight(int width) const;
+    // Something that may change its height changed (text, children, a setting, a key or click):
+    // the heights kept for it and its parents are dropped. The app's calls, input, new or removed
+    // children, text and folding do it.
+    void touch();
     Rect contentRect() const { return contentIn(area); }
     // The part of `outer` that holds the children (or the widget's own content).
     virtual Rect contentIn(const Rect& outer) const { return border ? outer.inset(1) : outer; }
@@ -131,7 +150,9 @@ public:
     virtual bool animate(int64_t nowMs);
 
 protected:
-    void setRect(const Rect& r) { area = r; }
+    void setRect(const Rect& r) { area = r; parked = false; }
+    // Lays `child` out at `r`, or parks it there when it's out of sight (see layoutClip).
+    static void place(Panel& child, const Rect& r);
     // Size along the main axis of each child when there are `total` cells (0 for hidden ones).
     // `cross` is the other axis, which FitContent children are measured at. A column whose fixed
     // and fitted children don't fit even after shrinking gives every child its own height instead
@@ -150,6 +171,9 @@ private:
     Panel* parentPanel = nullptr;
     std::vector<std::unique_ptr<Panel>> childPanels;
     Rect area;
+    bool parked = false;
+    mutable int heldWidth = -1;
+    mutable int held = 0;
     // A column too tall for its rect: its children's total height (0 when they fit), and how far it's scrolled.
     int overflowRows = 0;
     int scrollRows = 0;
@@ -200,6 +224,8 @@ public:
     bool scrollbar = false;
     Rect contentIn(const Rect& outer) const override;
 
+    // Wrapped lines at `width` (of the text itself, without the frame).
+    int linesAt(int width) const { return static_cast<int>(rendered(width).lines.size()); }
     // Wrapped lines at the current width.
     int lineCount() const { return static_cast<int>(rendered(contentRect().width).lines.size()); }
     // First visible wrapped line.
@@ -218,7 +244,7 @@ private:
     void scrollBy(int lines);
     int maxScroll() const;
     // content[from..] changed.
-    void changed(size_t from) { dirtyFrom = std::min(dirtyFrom, from); }
+    void changed(size_t from) { dirtyFrom = std::min(dirtyFrom, from); touch(); }
     // What's drawn: the rendered markdown, or the content itself.
     std::u32string_view displayText() const;
     // Display text index of the cluster in cell (x, y). Rows past the text give its end.

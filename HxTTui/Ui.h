@@ -1,6 +1,8 @@
 #pragma once
 #include "Widgets.h"
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -51,6 +53,13 @@ public:
     // Ctrl+C with something selected raises Copy instead of reaching the app; a right click on a
     // text input focuses it and pastes what readClipboard gives.
     void dispatch(const TerminalEvent& event, UiEvents& out);
+    // Milliseconds, for telling a scroll from the next one (tests set their own).
+    std::function<int64_t()> now = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    };
+    // A wheel turn this long after the last, or this many cells away, starts a new scroll.
+    static constexpr int64_t WheelPauseMs = 400;
+    static constexpr int WheelMove = 2;
 
     std::function<std::string()> readClipboard;
 
@@ -72,11 +81,15 @@ public:
 
     // Lays out and draws if something changed. Returns the VT output to write (empty if nothing to do).
     std::string render();
+    // Where the last render's time went, in ms (see HXTTUI_TRACE).
+    struct FrameTimes { double layout = 0, draw = 0, diff = 0; };
+    FrameTimes frameTimes() const { return times; }
 
     // The last rendered frame.
     const ScreenBuffer& screen() const { return front; }
 
 private:
+    FrameTimes times;
     void drawTree(const Panel& panel, const Rect& clip);
     Panel* hitTest(Panel& panel, int x, int y);
     void collectFocusable(Panel& panel, std::vector<Panel*>& out);
@@ -105,6 +118,11 @@ private:
     Panel* modal = nullptr;
     // Got the last mouse press: drags and the release go to it until then.
     Panel* captured = nullptr;
+    // Took the last turn of the wheel: the next turns go to it while the mouse stays put and they
+    // come quickly, so a box that comes under the mouse doesn't stop the chat scrolling.
+    Panel* wheeled = nullptr;
+    int wheelX = 0, wheelY = 0;
+    int64_t wheelAt = 0;
     // Focus the scroll views were last asked to reveal.
     Panel* revealed = nullptr;
 

@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -122,15 +124,71 @@ namespace {
 		return event;
 	}
 
-	void runPosts(HxTTuiApp* app)
+	// HXTTUI_TRACE=<file>: a line for each turn of the loop slower than slowMs, with where the time
+	// went, to find what makes typing lag. Nothing is written when it's unset.
+	struct Trace {
+		using Clock = std::chrono::steady_clock;
+		// HXTTUI_TRACE_MS: from how many ms a turn is written (15 if unset).
+		double slowMs = 15;
+
+		FILE* file = nullptr;
+		Clock::time_point start;
+		int keys = 0;
+		int posts = 0;
+		double dispatch = 0, app = 0, postMs = 0, write = 0;
+		size_t bytes = 0;
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)  // getenv and fopen: portable, and only read once
+#endif
+		Trace()
+		{
+			const char* path = std::getenv("HXTTUI_TRACE");
+			if (path && *path)
+				file = std::fopen(path, "a");
+			if (const char* ms = std::getenv("HXTTUI_TRACE_MS"))
+				slowMs = std::atof(ms);
+		}
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+		~Trace() { if (file) std::fclose(file); }
+
+		static double since(Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
+		void begin()
+		{
+			start = Clock::now();
+			keys = posts = 0;
+			dispatch = app = postMs = write = 0;
+			bytes = 0;
+		}
+		void end(const Ui& ui)
+		{
+			double total = since(start);
+			if (!file || total < slowMs)
+				return;
+			Ui::FrameTimes f = ui.frameTimes();
+			std::fprintf(file, "%7.1f ms  events %d: ui %.1f app %.1f | posts %d: %.1f | layout %.1f draw %.1f diff %.1f | write %zu B: %.1f\n",
+				total, keys, dispatch, app, posts, postMs, f.layout, f.draw, f.diff, bytes, write);
+			std::fflush(file);
+		}
+	};
+
+	void runPosts(HxTTuiApp* app, Trace* trace = nullptr)
 	{
 		std::vector<std::pair<HxTTuiPostCallback, void*>> batch;
 		{
 			std::lock_guard lock(app->postMutex);
 			batch.swap(app->posts);
 		}
+		Trace::Clock::time_point start = Trace::Clock::now();
 		for (auto& [callback, userData] : batch)
 			callback(app, userData);
+		if (trace) {
+			trace->posts += static_cast<int>(batch.size());
+			trace->postMs += Trace::since(start);
+		}
 	}
 
 	int64_t nowMs()
@@ -139,19 +197,29 @@ namespace {
 		return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 	}
 
-	void render(HxTTuiApp* app)
+	void render(HxTTuiApp* app, Trace* trace = nullptr)
 	{
 		if (app->ui.animating())
 			app->ui.tick(nowMs());
 		std::string frame = app->ui.render();
-		if (!frame.empty())
+		if (!frame.empty()) {
+			Trace::Clock::time_point start = Trace::Clock::now();
 			app->terminal->writeOutput(frame);
+			if (trace) {
+				trace->bytes = frame.size();
+				trace->write = Trace::since(start);
+			}
+		}
 	}
 
 	template <class T>
 	T* findAs(HxTTuiApp* app, long panel)
 	{
-		return app ? dynamic_cast<T*>(app->ui.find(panel)) : nullptr;
+		T* found = app ? dynamic_cast<T*>(app->ui.find(panel)) : nullptr;
+		// Any call may change what it measures: the scroll view measures it again.
+		if (found)
+			found->touch();
+		return found;
 	}
 
 	// Copies UTF-8 into `buffer` (NUL-terminated when size > 0); returns the full length.
@@ -219,10 +287,13 @@ int HxTTui_run(HxTTuiApp* app) {
 
 	TerminalEvent source{};
 	UiEvents events;
+	Trace trace;
 	while (app->running) {
 		// Wake up on a timer only while something animates.
 		int timeout = app->ui.animating() ? Spinner::FrameMs : -1;
-		if (!app->terminal->readEvent(source, timeout)) {
+		bool got = app->terminal->readEvent(source, timeout);
+		trace.begin();
+		if (!got) {
 			// Woken up: by a stop, by a post, or late by a post that already ran (a flag can't tell those
 			// apart from an error, so the terminal says when it broke).
 			if (!app->running)
@@ -239,7 +310,11 @@ int HxTTui_run(HxTTuiApp* app) {
 			int64_t start = nowMs();
 			while (true) {
 				events.clear();
+				Trace::Clock::time_point step = Trace::Clock::now();
 				app->ui.dispatch(source, events);
+				trace.dispatch += Trace::since(step);
+				++trace.keys;
+				step = Trace::Clock::now();
 				for (const UiEvent& uiEvent : events) {
 					if (uiEvent.kind == UiEvent::Kind::Copy)
 						app->terminal->setClipboard(uiEvent.text);
@@ -247,20 +322,22 @@ int HxTTui_run(HxTTuiApp* app) {
 					if (app->callback)
 						app->callback(&event, app->userData);
 				}
+				trace.app += Trace::since(step);
 
 				// The window is going away: Windows kills us a few seconds after the close event.
 				if (source.type == TerminalEventType::Quit)
 					app->running = false;
 				if (!app->running || !app->terminal->hasPending() || nowMs() - start >= BurstMs)
 					break;
-				runPosts(app);
+				runPosts(app, &trace);
 				if (!app->terminal->readEvent(source, 0))
 					break;
 			}
 		}
 
-		runPosts(app);
-		render(app);
+		runPosts(app, &trace);
+		render(app, &trace);
+		trace.end(app->ui);
 	}
 
 	return 0;
@@ -664,6 +741,22 @@ long HxTTui_message_create(HxTTuiApp* app, long parent, const char* label, int c
 		message->accent = color;
 	}
 	return id;
+}
+
+void HxTTui_message_set_mark(HxTTuiApp* app, long message, const char* mark) {
+	if (MessageView* m = findAs<MessageView>(app, message)) {
+		std::u32string text = mark ? Utf8::decode(mark) : std::u32string();
+		m->mark = text.substr(0, 1);
+		app->ui.markDirty();
+	}
+}
+
+void HxTTui_expander_set_title_accent(HxTTuiApp* app, long expander, int chars, int color) {
+	if (Expander* e = findAs<Expander>(app, expander)) {
+		e->titleAccentChars = std::max(0, chars);
+		e->titleAccent = color;
+		app->ui.markDirty();
+	}
 }
 
 long HxTTui_expander_create(HxTTuiApp* app, long parent, const char* title) {
