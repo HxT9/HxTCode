@@ -63,4 +63,19 @@ public sealed class UpdaterTests : IDisposable
 
         Assert.Equal(Path.GetFullPath(temp.Root).TrimEnd(Path.DirectorySeparatorChar), Updater.FindRepo(bin)!.TrimEnd(Path.DirectorySeparatorChar));
     }
+
+    // --update builds HxTTui where HxTCode.Tui takes it from: the same sibling repo.
+    [Fact]
+    public void TheUpdaterBuildsTheHxTTuiTheAppReferences()
+    {
+        string repo = Updater.FindRepo(Path.GetDirectoryName(SourceFile())!)!;
+        string tui = Updater.TuiRepo(repo);
+        string project = File.ReadAllText(Path.Combine(repo, "HxTCode.Tui", "HxTCode.Tui.csproj"));
+        string reference = System.Text.RegularExpressions.Regex.Match(project, @"Include=""([^""]*HxTTui\.Net\.csproj)""").Groups[1].Value;
+
+        Assert.Equal(Path.Combine(tui, "HxTTui.Net", "HxTTui.Net.csproj"), Path.GetFullPath(Path.Combine(repo, "HxTCode.Tui", reference)));
+        Assert.True(File.Exists(Path.Combine(tui, "HxTTui", "HxTTui.vcxproj")));
+    }
+
+    private static string SourceFile([System.Runtime.CompilerServices.CallerFilePath] string file = "") => file;
 }

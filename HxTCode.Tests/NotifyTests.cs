@@ -1,4 +1,4 @@
-using HxTCode.Native;
+using HxTTui;
 
 namespace HxTCode.Tests;
 

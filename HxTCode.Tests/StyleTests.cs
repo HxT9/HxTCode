@@ -1,3 +1,5 @@
+using HxTTui;
+
 namespace HxTCode.Tests;
 
 public sealed class StyleTests

@@ -28,10 +28,9 @@ internal static class Updater
 
         if (MsBuild() is { } msbuild) {
             output.WriteLine("HxTTui (native UI library)...");
-            // SolutionDir: built alone, it would go to its own folder, not the one HxTCode.Tui takes it from.
-            if (await Run(msbuild, [Path.Combine(repo, "HxTTui", "HxTTui.vcxproj"), $"-p:Configuration={configuration}", $"-p:Platform={platform}",
-                    $"-p:SolutionDir={repo}{Path.DirectorySeparatorChar}",
-                    "-nologo", "-v:m", "-clp:ErrorsOnly;NoSummary"], repo) != 0) {
+            string tui = TuiRepo(repo);
+            if (await Run(msbuild, [Path.Combine(tui, "HxTTui", "HxTTui.vcxproj"), $"-p:Configuration={configuration}", $"-p:Platform={platform}",
+                    "-nologo", "-v:m", "-clp:ErrorsOnly;NoSummary"], tui) != 0) {
                 output.WriteLine("HxTTui: the build failed, nothing changed.");
                 return 1;
             }
@@ -53,6 +52,9 @@ internal static class Updater
         output.WriteLine("Done. HxTCode windows and the server that are running keep the old version until they start again.");
         return 0;
     }
+
+    // HxTTui's own repo: next to HxTCode's, as HxTCode.slnx and HxTCode.Tui.csproj expect it.
+    public static string TuiRepo(string repo) => Path.GetFullPath(Path.Combine(repo, "..", "20261027 HxTTui"));
 
     // The folder with HxTCode.slnx, from `start` up.
     public static string? FindRepo(string start)

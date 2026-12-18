@@ -1,7 +1,7 @@
 using HxTCode.Agent;
 using HxTCode.Connections;
 using HxTCode.Mcp;
-using HxTCode.Native;
+using HxTTui;
 using HxTCode.Tools;
 
 namespace HxTCode.Ui;
@@ -201,7 +201,7 @@ internal sealed class App : IDisposable
     private void ApplyStyle(UiStyle style)
     {
         palette = UiStyles.PaletteOf(style);
-        tui.SetTheme(palette);
+        tui.SetTheme(palette.ThemeColors());
         tui.SetColors(status, palette.Dim, Colors.Default);
         tui.StatusLeftColor(status, palette.Dim);
         tui.SetColors(tokens, palette.Dim, Colors.Default);

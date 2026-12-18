@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using HxTCode.Connections;
-using HxTCode.Native;
+using HxTTui;
 using HxTCode.Tools;
 
 namespace HxTCode.Tests;

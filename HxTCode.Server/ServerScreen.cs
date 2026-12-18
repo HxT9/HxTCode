@@ -1,5 +1,5 @@
 using HxTCode.Agent;
-using HxTCode.Native;
+using HxTTui;
 using HxTCode.Ui;
 
 namespace HxTCode.Server;
@@ -48,7 +48,7 @@ internal sealed class ServerScreen : IDisposable
         this.url = url;
 
         Palette palette = UiStyles.PaletteOf(settings.Style);
-        tui.SetTheme(palette);
+        tui.SetTheme(palette.ThemeColors());
         long root = tui.Root;
         homeView = tui.Panel(root);
         tui.SetSize(homeView, 0, 1);
@@ -199,7 +199,7 @@ internal sealed class ServerScreen : IDisposable
             return;
         CloseOpen();
         // The chat's style may have changed in /settings.
-        tui.SetTheme(UiStyles.PaletteOf(settings.Style));
+        tui.SetTheme(UiStyles.PaletteOf(settings.Style).ThemeColors());
         tui.SetVisible(homeView, true);
         shownText = "";
         Refresh();

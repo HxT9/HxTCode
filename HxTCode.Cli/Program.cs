@@ -2,7 +2,7 @@ using HxTCode;
 using HxTCode.Agent;
 using HxTCode.Client;
 using HxTCode.Mcp;
-using HxTCode.Native;
+using HxTTui;
 using HxTCode.Tools;
 using HxTCode.Ui;
 

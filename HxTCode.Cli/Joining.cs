@@ -1,7 +1,7 @@
 using HxTCode;
 using HxTCode.Agent;
 using HxTCode.Client;
-using HxTCode.Native;
+using HxTTui;
 using HxTCode.Ui;
 
 // /sessions: the sessions on the HxTCode server, and one joined over this CLI's own screen (`home`)
@@ -94,7 +94,7 @@ internal sealed class Joining(Tui tui, Settings settings, string settingsPath, l
             return;
         Close();
         tui.SetVisible(home, true);
-        tui.SetTheme(UiStyles.PaletteOf(settings.Style));
+        tui.SetTheme(UiStyles.PaletteOf(settings.Style).ThemeColors());
         Home?.Focus();
     }
 

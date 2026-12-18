@@ -1,7 +1,6 @@
-namespace HxTCode;
+using HxTTui;
 
-// What moves behind the prompt. In the order of HxTTuiEffect.
-public enum BackgroundEffect { None, Stars, Snow, Rain, Fireflies, Aurora }
+namespace HxTCode;
 
 // The colors of a style (0xRRGGBB, or Default for the terminal's own) and what moves behind the prompt.
 public sealed record Palette
