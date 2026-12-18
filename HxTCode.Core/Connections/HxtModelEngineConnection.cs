@@ -180,6 +180,62 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
 
     protected override JsonObject? RequestFields() => Sampling(Model);
 
+    // The thinking level picked per model, one the engine lists for it ("off", "low", "xhigh"...), sent as
+    // "reasoning_effort". A model not here gets its default.
+    public Dictionary<string, string> ModelEffort { get; set; } = [];
+
+    private string? Effort(string model)
+    {
+        lock (optionsLock)
+            return ModelEffort.TryGetValue(model, out string? effort) ? effort : null;
+    }
+
+    // The levels /models lists for `model` and its default; null when the engine doesn't say (an older one).
+    public static (IReadOnlyList<string> Efforts, string? Default)? Efforts(JsonNode? models, string model)
+    {
+        JsonNode? item = (models?["data"] as JsonArray)?.FirstOrDefault(m => Str(m?["id"]) == model);
+        if (item?["reasoning_efforts"] is not JsonArray list)
+            return null;
+        return ([.. list.Select(Str).OfType<string>()], Str(item["default_reasoning_effort"]));
+    }
+
+    public override async Task<ThinkingMenu> ThinkingMenuAsync(CancellationToken cancel = default)
+    {
+        (IReadOnlyList<string> Efforts, string? Default)? listed = null;
+        try {
+            listed = Efforts(await ModelListAsync(cancel), Model);
+        }
+        catch (ConnectionException) { }
+        if (listed is not var (efforts, fallback))
+            return await base.ThinkingMenuAsync(cancel);
+        if (efforts.Count == 0)
+            return new ThinkingMenu([], 0, $"{Model} has no thinking levels on the engine");
+        int current = Effort(Model) is { } picked ? efforts.ToList().FindIndex(e => e.Equals(picked, StringComparison.OrdinalIgnoreCase)) + 1 : 0;
+        string first = fallback is { Length: > 0 } ? $"Default (the model's: {fallback})" : "Default (the model decides)";
+        return new ThinkingMenu([first, .. efforts], current, Efforts: efforts);
+    }
+
+    public override void PickThinking(ThinkingMenu menu, int index)
+    {
+        if (menu.Efforts is not { } efforts) {
+            base.PickThinking(menu, index);
+            return;
+        }
+        // The usual level is for an engine that lists none: off, so it can't send a level this model refuses.
+        Thinking = ThinkingLevel.Default;
+        lock (optionsLock)
+            if (index > 0 && index <= efforts.Count)
+                ModelEffort[Model] = efforts[index - 1];
+            else
+                ModelEffort.Remove(Model);
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public override string ThinkingPicked => Effort(Model) ?? base.ThinkingPicked;
+
+    protected override JsonObject? ThinkingFields() =>
+        Effort(Model) is { } effort ? new JsonObject { ["reasoning_effort"] = effort } : base.ThinkingFields();
+
     // The model's sampling defaults, by name.
     public async Task<JsonObject> SamplingAsync(string model, CancellationToken cancel = default)
     {

@@ -158,4 +158,92 @@ public class ThinkingTests
         Assert.Equal("", Thinking.Label(ThinkingLevel.Default));
         Assert.Equal("think high", Thinking.Label(ThinkingLevel.High));
     }
+
+    // The engine's /models: each model's levels and its default; "old" is an engine that doesn't say.
+    private const string EngineModels = "{\"data\":[" +
+        "{\"id\":\"q\",\"reasoning_efforts\":[\"off\",\"low\",\"high\",\"xhigh\"],\"default_reasoning_effort\":\"high\"}," +
+        "{\"id\":\"plain\",\"reasoning_efforts\":[],\"default_reasoning_effort\":null}," +
+        "{\"id\":\"old\"}]}";
+
+    private static FakeHandler Engine() => new((request, _) => request.RequestUri!.AbsolutePath.EndsWith("/models")
+        ? FakeHandler.Text(EngineModels)
+        : FakeHandler.Text("data: [DONE]\n\n", type: "text/event-stream"));
+
+    [Fact]
+    public async Task TheEngineOffersTheModelsOwnLevels()
+    {
+        var engine = new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "q" };
+
+        ThinkingMenu menu = await engine.ThinkingMenuAsync();
+
+        Assert.Equal(["Default (the model's: high)", "off", "low", "high", "xhigh"], menu.Names);
+        Assert.Equal(0, menu.Current);
+    }
+
+    [Fact]
+    public async Task APickedEngineLevelIsSentForThatModelOnly()
+    {
+        var handler = Engine();
+        var engine = new HxtModelEngineConnection(new HttpClient(handler)) { Model = "q" };
+
+        engine.PickThinking(await engine.ThinkingMenuAsync(), 4);
+
+        Assert.Equal("xhigh", (await Sent(engine, handler))["reasoning_effort"]?.ToString());
+        Assert.Equal("xhigh", engine.ThinkingPicked);
+        Assert.Equal(4, (await engine.ThinkingMenuAsync()).Current);
+        engine.Model = "old";
+        Assert.Null((await Sent(engine, handler))["reasoning_effort"]);
+        Assert.Equal("", engine.ThinkingPicked);
+    }
+
+    [Fact]
+    public async Task TheEngineDefaultSendsNothing()
+    {
+        var handler = Engine();
+        var engine = new HxtModelEngineConnection(new HttpClient(handler)) { Model = "q", ThinkingFormat = ThinkingFormat.Effort,
+            Thinking = ThinkingLevel.Medium };
+
+        engine.PickThinking(await engine.ThinkingMenuAsync(), 0);
+
+        Assert.Null((await Sent(engine, handler))["reasoning_effort"]);
+    }
+
+    [Fact]
+    public async Task AnEngineModelWithNoLevelsSaysSo()
+    {
+        var engine = new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "plain" };
+
+        ThinkingMenu menu = await engine.ThinkingMenuAsync();
+
+        Assert.Empty(menu.Names);
+        Assert.Contains("plain", menu.Why);
+    }
+
+    [Fact]
+    public async Task AnOlderEngineKeepsTheUsualLevels()
+    {
+        var engine = new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "old", ThinkingFormat = ThinkingFormat.Effort };
+
+        Assert.Equal(Thinking.Names, (await engine.ThinkingMenuAsync()).Names);
+        Assert.Empty((await new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "old" }.ThinkingMenuAsync()).Names);
+    }
+
+    [Fact]
+    public void TheEngineLevelsAreSaved()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "hxtcode-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            var engine = new HxtModelEngineConnection { Model = "q" };
+            engine.ModelEffort["q"] = "xhigh";
+            var settings = new Settings { Connection = engine };
+            new ConnectionDrafts(settings).Keep(settings, ConnectionDrafts.ModelEngine);
+            settings.Save(path);
+
+            var loaded = (HxtModelEngineConnection)Settings.Load(path).Connection;
+            Assert.Equal("xhigh", loaded.ThinkingPicked);
+        }
+        finally {
+            File.Delete(path);
+        }
+    }
 }

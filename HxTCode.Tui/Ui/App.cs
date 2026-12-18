@@ -268,8 +268,8 @@ internal sealed class App : IDisposable
         parts.Add((PermissionModes.Name(mode).ToLowerInvariant(), mode == PermissionMode.Normal ? palette.Dim : ModeColor(mode)));
         parts.Add((settings.Connection is IOpenAiConnection c ? (c.Model.Length > 0 ? c.Model : "no model") : settings.Connection.DisplayType,
             palette.Agent));
-        if (settings.Connection is LocalOpenAiConnection { Thinking: not ThinkingLevel.Default } thinks)
-            parts.Add((Thinking.Label(thinks.Thinking) + (thinks.ThinkingRefused ? " (the server said no)" : ""), palette.Dim));
+        if (settings.Connection is LocalOpenAiConnection { ThinkingPicked.Length: > 0 } thinks)
+            parts.Add(("think " + thinks.ThinkingPicked + (thinks.ThinkingRefused ? " (the server said no)" : ""), palette.Dim));
         if (chat.RunningAgents is var agents and > 0)
             parts.Add((ReadFileTool.Plural(agents, "subagent"), palette.Dim));
         tui.SetText(badge, "");
@@ -489,17 +489,16 @@ internal sealed class App : IDisposable
         if (settings.Connection is not LocalOpenAiConnection connection)
             return;
         _ = Task.Run(async () => {
-            bool can = await connection.CanThinkAsync();
+            ThinkingMenu menu = await connection.ThinkingMenuAsync();
             tui.Post(() => {
                 if (closed || connection != settings.Connection)
                     return;
-                if (!can) {
-                    tui.Toast(connection is OpenRouterConnection ? $"{connection.Model} doesn't think on OpenRouter"
-                        : "Pick a thinking format first: /settings, Endpoint and Model", 4000);
+                if (menu.Names.Count == 0) {
+                    tui.Toast(menu.Why, 4000);
                     return;
                 }
-                chat.OpenThinking(connection.Thinking, level => {
-                    connection.Thinking = level;
+                chat.OpenThinking(menu, index => {
+                    connection.PickThinking(menu, index);
                     try {
                         settings.Save(settingsPath);
                     }

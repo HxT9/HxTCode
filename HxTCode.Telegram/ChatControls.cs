@@ -42,6 +42,7 @@ public sealed partial class TelegramBot
         private IReadOnlyList<McpServer> mcpShown = [];
         private IReadOnlyList<Memory> memoriesShown = [];
         private IReadOnlyList<string> modelsShown = [];
+        private ThinkingMenu? thinkingShown;
 
         // The session behind the attached one, when the server runs it (a CLI's isn't reachable).
         private AgentSession? Local() => session != null && bot.host is ILocalSessions host ? host.Local(session) : null;
@@ -296,7 +297,7 @@ public sealed partial class TelegramBot
             string Label(string key) => key switch {
                 "endpoint" => "Endpoint: " + Describe(s.Connection),
                 "model" => "Model: " + (s.Connection is IOpenAiConnection { Model.Length: > 0 } open ? open.Model : "(none)"),
-                "thinking" => "Thinking: " + (s.Connection is LocalOpenAiConnection local ? Short(Thinking.Names[(int)local.Thinking]) : "-"),
+                "thinking" => "Thinking: " + (s.Connection is LocalOpenAiConnection local ? local.ThinkingPicked is { Length: > 0 } picked ? picked : "Default" : "-"),
                 "mode" => "Default permission mode: " + PermissionModes.Names[(int)s.Permissions.Mode],
                 "sandbox" => "Sandbox: " + SandboxModes.Names[(int)s.Permissions.Sandbox],
                 "kind" => "Sandbox kind: " + Short(SandboxModes.KindNames[(int)s.Permissions.SandboxKind]),
@@ -336,10 +337,11 @@ public sealed partial class TelegramBot
             case "thinking":
                 if (s.Connection is not LocalOpenAiConnection local)
                     return ("This endpoint doesn't think.", [Back()]);
-                if (!await local.CanThinkAsync())
-                    return (local is OpenRouterConnection ? $"{local.Model} doesn't think on OpenRouter."
-                        : "Pick a thinking format first, in the CLI's /settings (Endpoint and Model).", [Back()]);
-                choices = ("Thinking", Thinking.Names, (int)local.Thinking);
+                ThinkingMenu menu = await local.ThinkingMenuAsync();
+                if (menu.Names.Count == 0)
+                    return (menu.Why + ".", [Back()]);
+                thinkingShown = menu;
+                choices = ("Thinking", menu.Names, menu.Current);
                 break;
             case "mode":
                 choices = ("Default permission mode", PermissionModes.Names, (int)s.Permissions.Mode);
@@ -399,9 +401,9 @@ public sealed partial class TelegramBot
                 open.Model = modelsShown[index];
                 changed = "Model: " + open.Model;
                 break;
-            case "thinking" when Fits(Thinking.Names.Length) && s.Connection is LocalOpenAiConnection local:
-                local.Thinking = (ThinkingLevel)index;
-                changed = "Thinking: " + Short(Thinking.Names[index]);
+            case "thinking" when thinkingShown is { } menu && Fits(menu.Names.Count) && s.Connection is LocalOpenAiConnection local:
+                local.PickThinking(menu, index);
+                changed = "Thinking: " + Short(menu.Names[index]);
                 break;
             case "mode" when Fits(PermissionModes.Names.Length):
                 s.Permissions.Mode = (PermissionMode)index;

@@ -62,6 +62,7 @@ public sealed class ConnectionDrafts
                 copy.Remember(model, engine.Remembered(model));
             foreach (string model in engine.ModelSampling.Keys.ToList())
                 copy.KeepSampling(model, engine.Sampling(model), []);
+            copy.ModelEffort = new(engine.ModelEffort);
         }
         return to;
     }

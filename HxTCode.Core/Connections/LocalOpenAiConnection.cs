@@ -158,6 +158,18 @@ public class LocalOpenAiConnection : IOpenAiConnection
     // Whether /thinking can do anything for this model.
     public virtual Task<bool> CanThinkAsync(CancellationToken cancel = default) => Task.FromResult(ThinkingFormat != ThinkingFormat.None);
 
+    // /thinking's choices for the chosen model.
+    public virtual async Task<ThinkingMenu> ThinkingMenuAsync(CancellationToken cancel = default) =>
+        await CanThinkAsync(cancel) ? new ThinkingMenu(Connections.Thinking.Names, (int)Thinking)
+        : new ThinkingMenu([], 0, "Pick a thinking format first: /settings, Endpoint and Model");
+
+    // Picks choice `index` of `menu`.
+    public virtual void PickThinking(ThinkingMenu menu, int index) => Thinking = (ThinkingLevel)index;
+
+    // The level picked, as a word ("high"); "" when the server decides.
+    [JsonIgnore]
+    public virtual string ThinkingPicked => Thinking == ThinkingLevel.Default ? "" : Thinking.ToString().ToLowerInvariant();
+
     internal static JsonNode MessageJson(ChatMessage message)
     {
         var json = new JsonObject { ["role"] = RoleName(message.Role), ["content"] = message.Images is { Count: > 0 } images

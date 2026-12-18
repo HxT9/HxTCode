@@ -28,6 +28,9 @@ public sealed class OpenRouterConnection : LocalOpenAiConnection
         await ModelInfoAsync(cancel) is not { } item || item["supported_parameters"] is not JsonArray parameters
         || parameters.Any(p => p?.ToString() == "reasoning");
 
+    public override async Task<ThinkingMenu> ThinkingMenuAsync(CancellationToken cancel = default) =>
+        await CanThinkAsync(cancel) ? await base.ThinkingMenuAsync(cancel) : new ThinkingMenu([], 0, $"{Model} doesn't think on OpenRouter");
+
     protected override JsonObject? ThinkingFields() => Thinking switch {
         ThinkingLevel.Default => null,
         ThinkingLevel.Off => new JsonObject { ["reasoning"] = new JsonObject { ["enabled"] = false } },

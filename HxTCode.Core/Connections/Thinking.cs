@@ -11,6 +11,10 @@ public enum ThinkingLevel { Default, Off, Low, Medium, High }
 [JsonConverter(typeof(JsonStringEnumConverter<ThinkingFormat>))]
 public enum ThinkingFormat { None, Effort, Budget }
 
+// /thinking's choices for the chosen model and the one in use. No names: it can't think; Why says so.
+// Efforts: the engine's levels, one per name after "Default"; null for the usual ThinkingLevel names.
+public sealed record ThinkingMenu(IReadOnlyList<string> Names, int Current, string Why = "", IReadOnlyList<string>? Efforts = null);
+
 public static class Thinking
 {
     // In this order in /thinking.
