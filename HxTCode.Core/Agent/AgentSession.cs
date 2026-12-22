@@ -671,12 +671,16 @@ public sealed class AgentSession : IAgentSession, IDisposable
         }
     }
 
-    // A server connected (its tools join the model's), failed (a notice says so), or stopped (its tools leave).
+    // A server connected (its tools join the model's; a notice says so when the user asked for it), failed
+    // (a notice says so), or stopped (its tools leave).
     private void McpChanged(McpServer server)
     {
         tools.Remove(t => t is McpTool tool && tool.Server.Name == server.Name);
-        if (server.Status == McpStatus.Connected)
+        if (server.Status == McpStatus.Connected) {
             tools.Add(server.Tools);
+            if (server.Asked)
+                Notice($"MCP server {server.Name} connected · {ReadFileTool.Plural(server.Tools.Count, "tool")}", millis: 3000);
+        }
         else if (server.Status == McpStatus.Failed)
             Notice($"MCP server {server.Name} failed · /mcp for details", Tone.Error, 4000);
     }

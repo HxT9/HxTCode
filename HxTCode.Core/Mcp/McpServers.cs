@@ -14,6 +14,8 @@ public sealed class McpServer(McpServerConfig config)
     public McpStatus Status { get; internal set; } = McpStatus.Connecting;
     public string? Error { get; internal set; }
     public IReadOnlyList<McpTool> Tools { get; internal set; } = [];
+    // The user asked for this connection (/mcp's Reconnect or Enable), so its outcome is told.
+    internal bool Asked { get; set; }
     internal McpClient? Client { get; set; }
     // Counts the connections tried: what an older one does (closing, failing) no longer counts.
     internal int Attempt { get; set; }
@@ -132,6 +134,7 @@ public sealed class McpManager : IDisposable
     // Drops the connection and makes a new one.
     public void Reconnect(McpServer server)
     {
+        server.Asked = true;
         Stop(server, McpStatus.Connecting);
         Connect(server);
     }

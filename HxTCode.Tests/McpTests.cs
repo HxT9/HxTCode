@@ -825,6 +825,42 @@ public sealed class McpControlTests : IAsyncDisposable
             Assert.Equal([McpStatus.Connecting, McpStatus.Connected], changes);
     }
 
+    // At the start it connects quietly; after /mcp's Reconnect or Enable the user waits for the outcome.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConnectingBecauseTheUserAskedIsTold(bool enable)
+    {
+        using var temp = new TempWorkspace();
+        var jobs = new Jobs();
+        using var session = new HxTCode.Agent.AgentSession(new Workspace(temp.Root), new SessionStore(Path.Combine(temp.Root, ".home"), temp.Root), jobs,
+            manager, Path.Combine(temp.Root, "mcp.json"), () => new DuckDuckGoSearch(), () => new FakeConnection("Hi"));
+        var notices = new List<string>();
+        using IDisposable listening = session.Listen(e => {
+            if (e is HxTCode.Agent.Notice notice)
+                lock (notices)
+                    notices.Add(notice.Text);
+        });
+        manager.Start();
+        await Settled();
+        await Task.Delay(200);
+        lock (notices)
+            Assert.Empty(notices);
+
+        if (enable) {
+            manager.Disable(manager.Servers[0]);
+            manager.Enable(manager.Servers[0]);
+        }
+        else
+            manager.Reconnect(manager.Servers[0]);
+
+        await TestCommands.Until(() => {
+            lock (notices)
+                return notices.Count > 0;
+        });
+        Assert.Equal("MCP server fake connected · 5 tools", Assert.Single(notices));
+    }
+
     [Fact]
     public async Task ReloadingTakesTheNewConfig()
     {
