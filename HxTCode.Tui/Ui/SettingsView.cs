@@ -569,7 +569,8 @@ internal sealed class SettingsView
     {
         LocalOpenAiConnection draft = drafts[shownType];
         tui.SetVisible(login, shownType == ConnectionDrafts.OpenRouter);
-        tui.SetVisible(thinkingFormat, shownType != ConnectionDrafts.OpenRouter);
+        // OpenRouter and the engine have their own way; only a plain server needs to be told.
+        tui.SetVisible(thinkingFormat, shownType is not (ConnectionDrafts.OpenRouter or ConnectionDrafts.ModelEngine));
         tui.SetVisible(engine, shownType == ConnectionDrafts.ModelEngine);
         ShowOptions(NoOptions, "");
         ShowSampling("", []);

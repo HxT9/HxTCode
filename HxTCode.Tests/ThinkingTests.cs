@@ -220,12 +220,30 @@ public class ThinkingTests
     }
 
     [Fact]
-    public async Task AnOlderEngineKeepsTheUsualLevels()
+    public async Task AnEngineThatListsNoLevelsHasNoneWhateverTheFormat()
     {
         var engine = new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "old", ThinkingFormat = ThinkingFormat.Effort };
 
-        Assert.Equal(Thinking.Names, (await engine.ThinkingMenuAsync()).Names);
-        Assert.Empty((await new HxtModelEngineConnection(new HttpClient(Engine())) { Model = "old" }.ThinkingMenuAsync()).Names);
+        ThinkingMenu menu = await engine.ThinkingMenuAsync();
+
+        Assert.Empty(menu.Names);
+        Assert.DoesNotContain("format", menu.Why);
+    }
+
+    [Theory]
+    [InlineData(ThinkingFormat.Effort)]
+    [InlineData(ThinkingFormat.Budget)]
+    public async Task AnOldSavedFormatAndLevelAreNotSentToTheEngine(ThinkingFormat format)
+    {
+        var handler = Engine();
+        var engine = new HxtModelEngineConnection(new HttpClient(handler)) { Model = "q", ThinkingFormat = format,
+            Thinking = ThinkingLevel.Medium };
+
+        JsonNode body = await Sent(engine, handler);
+
+        Assert.Null(body["reasoning_effort"]);
+        Assert.Null(body["thinking_budget_tokens"]);
+        Assert.Equal("", engine.ThinkingPicked);
     }
 
     [Fact]

@@ -181,7 +181,7 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
     protected override JsonObject? RequestFields() => Sampling(Model);
 
     // The thinking level picked per model, one the engine lists for it ("off", "low", "xhigh"...), sent as
-    // "reasoning_effort". A model not here gets its default.
+    // "reasoning_effort". A model not here gets its default. The usual Thinking and ThinkingFormat aren't used.
     public Dictionary<string, string> ModelEffort { get; set; } = [];
 
     private string? Effort(string model)
@@ -205,9 +205,11 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
         try {
             listed = Efforts(await ModelListAsync(cancel), Model);
         }
-        catch (ConnectionException) { }
+        catch (ConnectionException e) {
+            return new ThinkingMenu([], 0, e.Message);
+        }
         if (listed is not var (efforts, fallback))
-            return await base.ThinkingMenuAsync(cancel);
+            return new ThinkingMenu([], 0, $"The engine lists no thinking levels for {Model}");
         if (efforts.Count == 0)
             return new ThinkingMenu([], 0, $"{Model} has no thinking levels on the engine");
         int current = Effort(Model) is { } picked ? efforts.ToList().FindIndex(e => e.Equals(picked, StringComparison.OrdinalIgnoreCase)) + 1 : 0;
@@ -217,12 +219,8 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
 
     public override void PickThinking(ThinkingMenu menu, int index)
     {
-        if (menu.Efforts is not { } efforts) {
-            base.PickThinking(menu, index);
+        if (menu.Efforts is not { } efforts)
             return;
-        }
-        // The usual level is for an engine that lists none: off, so it can't send a level this model refuses.
-        Thinking = ThinkingLevel.Default;
         lock (optionsLock)
             if (index > 0 && index <= efforts.Count)
                 ModelEffort[Model] = efforts[index - 1];
@@ -231,10 +229,10 @@ public sealed class HxtModelEngineConnection : LocalOpenAiConnection
     }
 
     [System.Text.Json.Serialization.JsonIgnore]
-    public override string ThinkingPicked => Effort(Model) ?? base.ThinkingPicked;
+    public override string ThinkingPicked => Effort(Model) ?? "";
 
     protected override JsonObject? ThinkingFields() =>
-        Effort(Model) is { } effort ? new JsonObject { ["reasoning_effort"] = effort } : base.ThinkingFields();
+        Effort(Model) is { } effort ? new JsonObject { ["reasoning_effort"] = effort } : null;
 
     // The model's sampling defaults, by name.
     public async Task<JsonObject> SamplingAsync(string model, CancellationToken cancel = default)
