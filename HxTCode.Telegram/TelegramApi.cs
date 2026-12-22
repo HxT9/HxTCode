@@ -1,4 +1,5 @@
 using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Telegram.Bot.Types.ReplyMarkups;
@@ -11,14 +12,28 @@ public sealed class TelegramApi(string token) : ITelegram
 {
     private readonly TelegramBotClient client = new(token);
 
-    public async Task<int> SendAsync(long chat, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
+    public async Task<int> SendAsync(long chat, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
     {
-        Message sent = await client.SendMessage(chat, text, replyMarkup: Keyboard(buttons), cancellationToken: cancel);
+        Message sent = await Styled(text, styles =>
+            client.SendMessage(chat, text.Text, replyMarkup: Keyboard(buttons), entities: styles, cancellationToken: cancel));
         return sent.MessageId;
     }
 
-    public Task EditAsync(long chat, int message, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default) =>
-        client.EditMessageText(chat, message, text, replyMarkup: Keyboard(buttons), cancellationToken: cancel);
+    public Task EditAsync(long chat, int message, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default) =>
+        Styled(text, styles => client.EditMessageText(chat, message, text.Text, replyMarkup: Keyboard(buttons), entities: styles, cancellationToken: cancel));
+
+    // Styles Telegram doesn't take (a link it finds odd) don't cost the message: it goes without them.
+    private static async Task<Message> Styled(Rich text, Func<IEnumerable<MessageEntity>?, Task<Message>> send)
+    {
+        if (text.Styles.Count == 0)
+            return await send(null);
+        try {
+            return await send(text.Styles);
+        }
+        catch (ApiRequestException e) when (e.ErrorCode == 400 && !e.Message.Contains("not modified")) {
+            return await send(null);
+        }
+    }
 
     public Task PressedAsync(string pressId, string? text = null, CancellationToken cancel = default) =>
         client.AnswerCallbackQuery(pressId, text, cancellationToken: cancel);

@@ -367,6 +367,14 @@ internal sealed class App : IDisposable
             tui.Toast("Copied", 1500);
             return;
         }
+        // A click on a link in an answer.
+        if (e.Type == EventType.Link) {
+            if (Browser.WebPage(e.Text) is not { } page)
+                tui.Toast($"Not a web page: {e.Text}", 4000);
+            else if (!Browser.Open(page))
+                tui.Toast($"Couldn't open a browser: {page}", 8000);
+            return;
+        }
         if (e.Type == EventType.Key && Keys.IsCtrlB(e.Key, e.Modifiers)) {
             chat.MoveToBackground();
             return;

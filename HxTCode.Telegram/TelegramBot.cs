@@ -169,7 +169,7 @@ public sealed partial class TelegramBot : IDisposable
         // and the text Telegram shows.
         private int? message;
         private string text = "";
-        private string shown = "";
+        private Rich? shown;
         private bool flushing;
         private readonly HashSet<string> toolsShown = [];
         // What this chat sent and hasn't seen come back yet (it's not shown again).
@@ -462,7 +462,8 @@ public sealed partial class TelegramBot : IDisposable
             session = null;
             ++attachment;
             message = null;
-            text = shown = "";
+            text = "";
+            shown = null;
             questions.Clear();
             mine.Clear();
         }
@@ -497,8 +498,8 @@ public sealed partial class TelegramBot : IDisposable
         {
             string note = $"📎 {(title.Length > 0 ? Shorten(title.ReplaceLineEndings(" "), 200) : "(no message yet)")}\n📁 {folder}";
             if (lastAnswer.Length > 0)
-                note += $"\n\nLast answer:\n{Shorten(lastAnswer, 1500)}";
-            await Say(note + "\n\nWrite to talk to it; /detach leaves it.");
+                note += "\n\nLast answer:\n";
+            await Say(Rich.Markdown(Rich.Raw(note) + Shorten(lastAnswer, 1500) + Rich.Raw("\n\nWrite to talk to it; /detach leaves it.")));
             foreach (QuestionAsked asked in waiting.Values.ToList())
                 await Ask(asked);
             waiting.Clear();
@@ -517,17 +518,17 @@ public sealed partial class TelegramBot : IDisposable
                 if (chunk.Kind == ChunkKind.Text)
                     Write(chunk.Text);
                 else if (chunk is { Kind: ChunkKind.ToolCall, Call: { } call, Text.Length: > 0 } && toolsShown.Add(call.Id))
-                    Write($"\n🔧 {chunk.Text}\n");
+                    Write(Rich.Raw($"\n🔧 {chunk.Text}\n"));
                 else if (chunk.Kind == ChunkKind.Event)
-                    Write($"\n📣 {chunk.Text}\n");
+                    Write(Rich.Raw($"\n📣 {chunk.Text}\n"));
                 else if (chunk.Kind == ChunkKind.Steer && !mine.Remove(chunk.Text))
-                    Write($"\n💬 {chunk.Text}\n");
+                    Write(Rich.Raw($"\n💬 {chunk.Text}\n"));
                 break;
             case AnswerEnded ended:
                 if (ended.Error != null)
-                    Write($"\n❌ {ended.Error}");
+                    Write(Rich.Raw($"\n❌ {ended.Error}"));
                 else if (ended.Stopped)
-                    Write("\n⏹ Stopped");
+                    Write(Rich.Raw("\n⏹ Stopped"));
                 await Finish();
                 break;
             case PromptSent sent when !mine.Remove(sent.Text):
@@ -538,16 +539,16 @@ public sealed partial class TelegramBot : IDisposable
             case ShellStarted started:
                 await Finish();
                 shellChars = 0;
-                Write($"$ {started.Command}\n");
+                Write(Rich.Raw($"$ {started.Command}\n"));
                 break;
             case ShellPrinted printed:
                 if (shellChars < MaxShell) {
-                    Write(printed.Piece.Length > MaxShell - shellChars ? printed.Piece[..(MaxShell - shellChars)] + "\n…" : printed.Piece);
+                    Write(Rich.Raw(printed.Piece.Length > MaxShell - shellChars ? printed.Piece[..(MaxShell - shellChars)] + "\n…" : printed.Piece));
                     shellChars += printed.Piece.Length;
                 }
                 break;
             case ShellNote note:
-                Write($"\n{note.Text}");
+                Write(Rich.Raw($"\n{note.Text}"));
                 break;
             case ShellEnded:
                 await Finish();
@@ -556,7 +557,7 @@ public sealed partial class TelegramBot : IDisposable
                 await Ask(asked);
                 break;
             case QuestionClosed closed when questions.Remove(closed.Id, out var question):
-                await Edit(question.Message, question.Text + "\n\n✔ Answered");
+                await Edit(question.Message, Rich.Markdown(question.Text + Rich.Raw("\n\n✔ Answered")));
                 break;
             case WorkStarted:
                 turnStarted = DateTimeOffset.Now;
@@ -603,12 +604,13 @@ public sealed partial class TelegramBot : IDisposable
                 if (details.Lines.Count > 40)
                     lines.Add($"… {details.Lines.Count - 40} more lines");
             }
+            string question = Rich.Raw(string.Join('\n', lines));
             if (asked.Plan is { Length: > 0 } plan)
-                lines.Add(Shorten(plan, 3000));
-            string question = Shorten(string.Join('\n', lines), MaxText);
+                question += "\n" + Shorten(plan, 3000);
+            question = Shorten(question, MaxText);
             List<Button> buttons = [.. asked.Rows.Select((row, i) => new Button(Shorten(row, 60), $"q:{attachment}:{asked.Id}:{i}"))];
             buttons.Add(new Button("✖ No", $"q:{attachment}:{asked.Id}:-1"));
-            if (await Say(question, buttons) is { } sent)
+            if (await Say(Rich.Markdown(question), buttons) is { } sent)
                 questions[asked.Id] = (sent, question);
         }
 
@@ -634,13 +636,10 @@ public sealed partial class TelegramBot : IDisposable
                 if (!await Put(text[..cut]))
                     return;
                 message = null;
-                shown = "";
-                text = text[cut..].TrimStart('\n');
+                shown = null;
+                text = Rich.Carry(text[..cut]) + text[cut..].TrimStart('\n');
             }
-            // Telegram drops the spaces at the end anyway.
-            string now = text.TrimEnd();
-            if (now.Length > 0 && now != shown)
-                await Put(now);
+            await Put(text);
         }
 
         // The message written so far is done: what comes next starts a new one.
@@ -648,11 +647,17 @@ public sealed partial class TelegramBot : IDisposable
         {
             await Flush();
             message = null;
-            text = shown = "";
+            text = "";
+            shown = null;
         }
 
-        private async Task<bool> Put(string now)
+        // Shows `source`, the message so far. False when it couldn't go.
+        private async Task<bool> Put(string source)
         {
+            Rich now = Rich.Markdown(source);
+            // Telegram refuses an empty message, and an edit that changes nothing.
+            if (string.IsNullOrWhiteSpace(now.Text) || now.Same(shown))
+                return true;
             try {
                 if (message is { } id)
                     await bot.telegram.EditAsync(chat, id, now);
@@ -668,12 +673,12 @@ public sealed partial class TelegramBot : IDisposable
         }
 
         // A message of its own (long ones split); the last part's id, null when it couldn't go.
-        private async Task<int?> Say(string said, IReadOnlyList<Button>? buttons = null)
+        private async Task<int?> Say(Rich said, IReadOnlyList<Button>? buttons = null)
         {
             try {
-                while (said.Length > MaxText) {
-                    await bot.telegram.SendAsync(chat, said[..MaxText]);
-                    said = said[MaxText..];
+                while (said.Text.Length > MaxText) {
+                    await bot.telegram.SendAsync(chat, said.Slice(0, MaxText));
+                    said = said.Slice(MaxText, said.Text.Length);
                 }
                 return await bot.telegram.SendAsync(chat, said, buttons);
             }
@@ -683,7 +688,7 @@ public sealed partial class TelegramBot : IDisposable
             }
         }
 
-        private async Task Edit(int id, string now)
+        private async Task Edit(int id, Rich now)
         {
             try {
                 await bot.telegram.EditAsync(chat, id, now);

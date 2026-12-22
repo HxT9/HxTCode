@@ -10,9 +10,9 @@ public sealed record Incoming(long Chat, long User, string? Text, string? PressI
 public interface ITelegram
 {
     // The new message's id.
-    Task<int> SendAsync(long chat, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default);
+    Task<int> SendAsync(long chat, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default);
     // Its text again, and its buttons (none: they're gone).
-    Task EditAsync(long chat, int message, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default);
+    Task EditAsync(long chat, int message, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default);
     // A button press was seen (`text` shows on top of the chat for a moment).
     Task PressedAsync(string pressId, string? text = null, CancellationToken cancel = default);
     // The "/" menu: each command's name (no "/") and what it does.

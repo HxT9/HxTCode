@@ -94,6 +94,24 @@ public sealed partial class TelegramBotTests : IDisposable
     }
 
     [Fact]
+    public async Task AnAnswersMarkdownShowsAsStylesAndAToolsNameAsItIs()
+    {
+        var call = new ToolCall("c1", "run_command", "{\"command\":\"echo **x**\"}");
+        model = new FakeConnection { Script = [[ChatChunk.Answer("**Look**"), ChatChunk.ToolUse(call, "Run echo **x**")],
+            [ChatChunk.Answer("[the "), ChatChunk.Answer("docs](https://x.io/a)")]] };
+        await Type("/new");
+        await Type("run it");
+        FakeTelegram.Sent question = await Shown(t => t.StartsWith("❓ Run this command?"));
+        await Press(question.Buttons![0].Data);
+
+        FakeTelegram.Sent answer = await Shown(t => t == "the docs");
+        Assert.Equal("https://x.io/a", Assert.Single(answer.Rich.Styles).Url);
+        FakeTelegram.Sent tool = await Shown(t => t.StartsWith("Look") && t.Contains("🔧 Run echo **x**"));
+        Assert.Equal((0, 4), (tool.Rich.Styles[0].Offset, tool.Rich.Styles[0].Length));
+        Assert.Single(tool.Rich.Styles);
+    }
+
+    [Fact]
     public async Task AQuestionHasAButtonPerChoiceAndAPressAnswersIt()
     {
         var call = new ToolCall("c1", "run_command", "{\"command\":\"echo asked\"}");
@@ -483,7 +501,10 @@ public sealed partial class TelegramBotTests
 // Keeps what the bot sent, and changes it as the bot edits it.
 internal sealed class FakeTelegram : ITelegram
 {
-    public sealed record Sent(int Id, long Chat, string Text, IReadOnlyList<Button>? Buttons);
+    public sealed record Sent(int Id, long Chat, string Text, IReadOnlyList<Button>? Buttons)
+    {
+        public Rich Rich { get; init; } = Text;
+    }
 
     private readonly List<Sent> sent = [];
     private readonly List<string> presses = [];
@@ -500,22 +521,22 @@ internal sealed class FakeTelegram : ITelegram
             return [.. presses];
     }
 
-    public Task<int> SendAsync(long chat, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
+    public Task<int> SendAsync(long chat, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
     {
-        Assert.InRange(text.Length, 1, 4096);
+        Assert.InRange(text.Text.Length, 1, 4096);
         lock (sent) {
-            sent.Add(new Sent(sent.Count + 1, chat, text, buttons));
+            sent.Add(new Sent(sent.Count + 1, chat, text.Text, buttons) { Rich = text });
             return Task.FromResult(sent.Count);
         }
     }
 
-    public Task EditAsync(long chat, int message, string text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
+    public Task EditAsync(long chat, int message, Rich text, IReadOnlyList<Button>? buttons = null, CancellationToken cancel = default)
     {
-        Assert.InRange(text.Length, 1, 4096);
+        Assert.InRange(text.Text.Length, 1, 4096);
         lock (sent) {
             // Telegram refuses an edit that changes nothing.
-            Assert.NotEqual(text, sent[message - 1].Text);
-            sent[message - 1] = sent[message - 1] with { Text = text, Buttons = buttons };
+            Assert.False(text.Same(sent[message - 1].Rich));
+            sent[message - 1] = sent[message - 1] with { Text = text.Text, Buttons = buttons, Rich = text };
         }
         return Task.CompletedTask;
     }
